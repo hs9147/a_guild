@@ -15,11 +15,11 @@
 | 웹 | 기본 완료 | 대시보드, 작품 생성·목록, 탐지·사건 현황 |
 | API | 핵심 흐름 완료 | 작품 상태, 탐지 기록·검토, 사건 생성·진행 |
 | 도메인 | 핵심 흐름 완료 | Work, Detection, RightsCase 모델과 상태 규칙 |
-| 저장소 | 개발용 | 작품·탐지·사건의 작업공간 격리 인메모리 저장소 |
+| 저장소 | 완료 | PostgreSQL 어댑터, 마이그레이션, 인메모리 폴백 |
 | 워커 | 기본 완료 | 작업 핸들러 등록·라우팅·오류 처리 |
 | 스케줄러 | 기본 완료 | 정기 작업 생성 프로세스 |
 | 공통 계약 | 기본 완료 | API DTO, 오류, 작업 메시지 |
-| PostgreSQL | 환경만 제공 | 로컬 컨테이너, 어댑터 미구현 |
+| PostgreSQL | 핵심 완료 | 작품·탐지·사건·타임라인 영속화와 통합 테스트 |
 | Vault | 예정 | 서명 업로드, 격리, 해시, 파생본 |
 | Monitoring | 핵심 로직 완료 | URL 정규화, 중복 제거, 일치 유형, 사용자 판정 |
 | Case | 핵심 로직 완료 | 의심 결과 전환, 상태 전이, 타임라인 |
@@ -68,6 +68,8 @@ flowchart LR
 
 상세 규칙: [핵심 권리 관리 흐름 구현](./core-rights-workflow.md)
 
+영속화 상세: [PostgreSQL 영속화 구현](./postgres-persistence.md)
+
 ## 모듈 경계
 
 ```mermaid
@@ -106,12 +108,13 @@ flowchart LR
 - 작품부터 사건 검토까지의 API 통합 테스트
 - 전체 프로덕션 빌드
 - 실행된 API를 대상으로 상태·작품 생성·목록 스모크 테스트
+- 실제 PostgreSQL 17에서 마이그레이션·핵심 흐름·재조회 통합 테스트
 
 ## 의도적으로 남겨둔 경계
 
 ### 저장소
 
-API는 `WorkRepository` 인터페이스만 사용한다. 다음 단계에서 인메모리 저장소를 PostgreSQL 어댑터로 교체해도 도메인 서비스와 API 계약을 유지할 수 있다.
+API는 저장소 인터페이스만 사용한다. `DATABASE_URL`이 있으면 PostgreSQL 어댑터를, 없으면 인메모리 어댑터를 조립하므로 도메인 서비스와 API 계약이 유지된다.
 
 ### 작업 큐
 
@@ -127,12 +130,11 @@ API는 `WorkRepository` 인터페이스만 사용한다. 다음 단계에서 인
 
 ## 다음 마일스톤
 
-`Persistence & Identity`를 다음 마일스톤으로 권장한다.
+`Transactional Messaging & Identity`를 다음 마일스톤으로 권장한다.
 
-1. PostgreSQL 스키마와 마이그레이션
-2. PostgreSQL WorkRepository
-3. 트랜잭션 Outbox
-4. OIDC 인증 미들웨어
-5. Workspace·Membership 모델
-6. PostgreSQL RLS 또는 동등한 방어 계층
-7. 저장소 통합·권한·복구 테스트
+1. 트랜잭션 Outbox와 발행 워커
+2. 관리형 작업 큐 어댑터
+3. OIDC 인증 미들웨어
+4. Workspace·Membership 모델
+5. PostgreSQL RLS 또는 동등한 방어 계층
+6. 저장소 권한·백업·복구 테스트

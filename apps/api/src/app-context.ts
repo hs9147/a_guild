@@ -4,6 +4,7 @@ import {
   WorkService,
 } from "@artist-guild/domain";
 import {
+  type RepositorySet,
   InMemoryCaseRepository,
   InMemoryDetectionRepository,
   InMemoryWorkRepository,
@@ -17,10 +18,18 @@ export interface AppContext {
   workService: WorkService;
 }
 
-export function createAppContext(): AppContext {
-  const works = new InMemoryWorkRepository();
-  const detections = new InMemoryDetectionRepository();
-  const cases = new InMemoryCaseRepository();
+export interface AppContextOptions {
+  repositories?: RepositorySet;
+}
+
+export function createAppContext(
+  options: AppContextOptions = {},
+): AppContext {
+  const repositories = options.repositories ?? {
+    cases: new InMemoryCaseRepository(),
+    detections: new InMemoryDetectionRepository(),
+    works: new InMemoryWorkRepository(),
+  };
   const dependencies = {
     clock: new SystemClock(),
     ids: new RandomIdGenerator(),
@@ -28,16 +37,16 @@ export function createAppContext(): AppContext {
 
   return {
     caseService: new CaseService(
-      works,
-      detections,
-      cases,
+      repositories.works,
+      repositories.detections,
+      repositories.cases,
       dependencies,
     ),
     monitoringService: new MonitoringService(
-      works,
-      detections,
+      repositories.works,
+      repositories.detections,
       dependencies,
     ),
-    workService: new WorkService(works, dependencies),
+    workService: new WorkService(repositories.works, dependencies),
   };
 }

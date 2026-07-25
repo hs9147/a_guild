@@ -17,6 +17,10 @@
   },
   "dependencies": {
     "@artist-guild/contracts": "workspace:*",
-    "@artist-guild/domain": "workspace:*"
+    "@artist-guild/domain": "workspace:*",
+    "pg": "^8.22.0"
+  },
+  "devDependencies": {
+    "@types/pg": "^8.20.0"
   }
 }
