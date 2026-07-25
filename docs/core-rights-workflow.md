@@ -1,0 +1,109 @@
+# 핵심 권리 관리 흐름 구현
+
+| 항목 | 내용 |
+| --- | --- |
+| 기준일 | 2026-07-26 |
+| 구현 범위 | 작품 활성화 → 탐지 정규화·검토 → 사건 전환·진행 |
+| 저장 방식 | 개발용 인메모리 저장소 |
+
+## 구현 목적
+
+외부 이미지 탐지 공급자와 영속 저장소가 정해지기 전에 제품의 핵심 업무 규칙을 독립된 도메인 계층으로 구현했다. 공급자 응답과 API 입력은 공통 계약으로 변환되며, 도메인은 Fastify나 특정 데이터베이스에 의존하지 않는다.
+
+## 처리 흐름
+
+```mermaid
+sequenceDiagram
+    actor User as 사용자
+    participant API as API
+    participant Work as Work Service
+    participant Monitor as Monitoring Service
+    participant Case as Case Service
+    participant Repo as Repository Ports
+
+    User->>API: 작품 활성화
+    API->>Work: Draft → Active
+    Work->>Repo: 작품 상태 저장
+    API->>Monitor: 공급자 탐지 결과 기록
+    Monitor->>Monitor: URL 정규화·중복 키 생성
+    Monitor->>Repo: 신규 생성 또는 반복 발견 갱신
+    User->>API: 탐지 결과 판정
+    API->>Monitor: 무단 사용 의심
+    Monitor->>Repo: 판정·메모·시각 저장
+    User->>API: 사건 생성
+    API->>Case: 판정과 작품 연결 검증
+    Case->>Repo: 사건과 최초 타임라인 저장
+    User->>API: 사건 상태 변경
+    Case->>Repo: 허용 전이와 타임라인 추가
+```
+
+## 핵심 업무 규칙
+
+### 작품과 모니터링
+
+- `active` 작품에만 탐지 결과를 기록할 수 있다.
+- 작품 상태는 `draft → active → archived` 흐름을 기본으로 한다.
+- 보관 작품은 다시 활성화할 수 있지만 활성 작품을 초안으로 되돌릴 수 없다.
+- 모든 조회와 변경은 `workspaceId` 범위에서 수행한다.
+
+### 탐지 결과
+
+- HTTP와 HTTPS URL만 허용한다.
+- URL fragment와 `utm_*`, `fbclid`, `gclid` 등 추적 파라미터를 제거한다.
+- 공급자·작품·정규화 URL 조합으로 반복 결과를 중복 제거한다.
+- 반복 발견 시 기존 결과의 발견 횟수와 마지막 발견 시각을 갱신한다.
+- 더 강한 일치 유형이 들어오면 `similar → partial → exact` 순으로 갱신한다.
+- 공급자 점수는 저장하지만 서로 다른 공급자의 점수를 합치거나 침해 확률로 표현하지 않는다.
+- 사용자 판정은 `정상 사용`, `확인 필요`, `무단 사용 의심`, `제외`로 구분한다.
+
+### 사건
+
+- `무단 사용 의심`으로 판정한 탐지 결과만 사건으로 전환할 수 있다.
+- 하나의 탐지 결과는 같은 작업공간에서 하나의 사건으로만 전환된다.
+- 사건 생성과 상태 변경은 덮어쓰지 않고 타임라인에 추가한다.
+- 외부 연락과 발송을 바로 실행하지 않으며, `검토 → 연락 준비 → 발송 → 응답 대기` 순서를 강제한다.
+- `resolved`와 `closed_no_action`은 현재 구현에서 종료 상태다.
+
+## 사건 상태 전이
+
+```mermaid
+stateDiagram-v2
+    [*] --> new
+    new --> reviewing
+    new --> closed_no_action
+    reviewing --> contact_prepared
+    reviewing --> resolved
+    reviewing --> closed_no_action
+    contact_prepared --> reviewing
+    contact_prepared --> sent
+    contact_prepared --> closed_no_action
+    sent --> waiting
+    sent --> resolved
+    waiting --> contact_prepared
+    waiting --> resolved
+    resolved --> [*]
+    closed_no_action --> [*]
+```
+
+## API
+
+| 메서드 | 경로 | 역할 |
+| --- | --- | --- |
+| `PATCH` | `/v1/works/{workId}/status` | 작품 활성·보관 상태 변경 |
+| `POST` | `/v1/detections` | 정규화된 공급자 결과 기록 |
+| `GET` | `/v1/detections` | 작업공간 또는 작품별 탐지 결과 조회 |
+| `PATCH` | `/v1/detections/{detectionId}/review` | 사용자 판정과 메모 기록 |
+| `POST` | `/v1/cases` | 의심 결과를 사건으로 전환 |
+| `GET` | `/v1/cases` | 작업공간 사건 조회 |
+| `PATCH` | `/v1/cases/{caseId}/status` | 사건 상태 변경과 타임라인 추가 |
+
+`POST /v1/detections`는 현재 개발·통합 검증용 수집 경계다. 실제 배포에서는 인증된 워커만 호출하거나 동일한 `MonitoringService`를 영속 저장소와 직접 연결한다.
+
+## 다음 연결 지점
+
+1. PostgreSQL 저장소와 유일성 제약으로 중복 제거의 동시성 보장
+2. 트랜잭션 Outbox를 통한 탐지·사건 이벤트 발행
+3. 공개용 파생본과 탐지 공급자 어댑터
+4. 허용 도메인·라이선스 대조
+5. 사건 캡처와 증거 manifest
+6. 사용자 승인 기반 대응 문서 발송

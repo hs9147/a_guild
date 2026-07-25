@@ -1,0 +1,98 @@
+import type {
+  RightsCaseResponse,
+  RightsCaseStatus,
+} from "@artist-guild/contracts";
+
+import {
+  DomainConflictError,
+  DomainNotFoundError,
+} from "../errors.js";
+import {
+  RightsCase,
+  type RightsCaseDependencies,
+} from "../model/rights-case.js";
+import type { CaseRepository } from "../ports/case-repository.js";
+import type { DetectionRepository } from "../ports/detection-repository.js";
+import type { WorkRepository } from "../ports/work-repository.js";
+
+export class CaseService {
+  constructor(
+    private readonly works: WorkRepository,
+    private readonly detections: DetectionRepository,
+    private readonly cases: CaseRepository,
+    private readonly dependencies: RightsCaseDependencies,
+  ) {}
+
+  list(workspaceId: string): Promise<RightsCaseResponse[]> {
+    return this.cases.findAllByWorkspace(workspaceId);
+  }
+
+  async createFromDetection(
+    workspaceId: string,
+    detectionId: string,
+    note?: string,
+  ): Promise<RightsCaseResponse> {
+    const existing = await this.cases.findByDetectionId(
+      workspaceId,
+      detectionId,
+    );
+
+    if (existing) {
+      return existing;
+    }
+
+    const detection = await this.detections.findById(
+      workspaceId,
+      detectionId,
+    );
+
+    if (!detection) {
+      throw new DomainNotFoundError("탐지 결과를 찾을 수 없습니다.");
+    }
+
+    if (detection.reviewStatus !== "suspected_infringement") {
+      throw new DomainConflictError(
+        "무단 사용 의심으로 판정한 탐지 결과만 사건으로 전환할 수 있습니다.",
+      );
+    }
+
+    const work = await this.works.findById(workspaceId, detection.workId);
+
+    if (!work) {
+      throw new DomainNotFoundError("연결된 작품을 찾을 수 없습니다.");
+    }
+
+    const rightsCase = RightsCase.create(
+      {
+        detectionId,
+        ...(note ? { note } : {}),
+        subjectUrl: detection.sourceUrl,
+        title: `${work.title} 무단 사용 의심`,
+        workId: work.id,
+        workspaceId,
+      },
+      this.dependencies,
+    );
+
+    await this.cases.save(rightsCase);
+    return rightsCase.snapshot();
+  }
+
+  async changeStatus(
+    workspaceId: string,
+    caseId: string,
+    status: RightsCaseStatus,
+    note?: string,
+  ): Promise<RightsCaseResponse> {
+    const snapshot = await this.cases.findById(workspaceId, caseId);
+
+    if (!snapshot) {
+      throw new DomainNotFoundError("사건을 찾을 수 없습니다.");
+    }
+
+    const rightsCase = RightsCase.restore(snapshot);
+    rightsCase.transitionTo(status, note, this.dependencies);
+    await this.cases.save(rightsCase);
+    return rightsCase.snapshot();
+  }
+}

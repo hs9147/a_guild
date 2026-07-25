@@ -1,0 +1,32 @@
+{
+  "name": "artist-guild",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Artist Guild MVP monorepo",
+  "packageManager": "pnpm@11.9.0",
+  "engines": {
+    "node": ">=24.0.0",
+    "pnpm": ">=11.0.0"
+  },
+  "scripts": {
+    "build": "pnpm -r --workspace-concurrency=1 build",
+    "build:packages": "pnpm -r --filter \"./packages/**\" --workspace-concurrency=1 build",
+    "check": "pnpm typecheck && pnpm test",
+    "dev": "pnpm --parallel --filter @artist-guild/api --filter @artist-guild/web dev",
+    "dev:all": "pnpm -r --parallel --if-present dev",
+    "start:api": "pnpm --filter @artist-guild/api start",
+    "start:web": "pnpm --filter @artist-guild/web start",
+    "start:worker": "pnpm --filter @artist-guild/worker start",
+    "start:scheduler": "pnpm --filter @artist-guild/scheduler start",
+    "test": "pnpm build:packages && pnpm -r --workspace-concurrency=1 --if-present test",
+    "typecheck": "pnpm -r --workspace-concurrency=1 --if-present typecheck"
+  },
+  "devDependencies": {
+    "@types/node": "26.1.1",
+    "@types/react": "19.2.17",
+    "@types/react-dom": "19.2.3",
+    "tsx": "4.23.1",
+    "typescript": "7.0.2",
+    "vitest": "4.1.10"
+  }
+}
