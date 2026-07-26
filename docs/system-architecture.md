@@ -13,7 +13,9 @@
 
 관련 제안: [Artist Guild 솔루션 제안서](./solution-proposal.md)
 
-구현 현황: [Artist Guild 기본 골격 구현 현황](./implementation-skeleton.md)
+구현 현황: [Artist Guild 구현 현황](./implementation-skeleton.md)
+
+데이터 모델: [Artist Guild 데이터베이스 스키마](./database-schema.md)
 
 ---
 
