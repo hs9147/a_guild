@@ -1,5 +1,6 @@
 import type { RightsCaseResponse } from "@artist-guild/contracts";
 
+import type { OutboxEvent } from "../events/outbox-event.js";
 import type { RightsCase } from "../model/rights-case.js";
 
 export interface CaseRepository {
@@ -12,5 +13,8 @@ export interface CaseRepository {
     workspaceId: string,
     caseId: string,
   ): Promise<RightsCaseResponse | null>;
-  save(rightsCase: RightsCase): Promise<void>;
+  save(
+    rightsCase: RightsCase,
+    events?: readonly OutboxEvent[],
+  ): Promise<void>;
 }

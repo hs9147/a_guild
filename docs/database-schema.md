@@ -2,36 +2,60 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.1 |
+| 문서 버전 | v0.5 |
 | 기준일 | 2026-07-26 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
-| 적용 범위 | 작품, 탐지 결과, 사건, 사건 타임라인 |
+| 적용 범위 | Workspace, 작품, Vault, 탐지, 사건, Outbox, Inbox, RLS |
 
 ## 1. 스키마 요약
 
-현재 스키마는 `Work Registry → Monitoring → Case Management` 핵심 흐름을 영속화한다. `workspace_id`를 모든 업무 테이블의 논리적 파티션 키로 사용하고, 테이블 간 연결에도 작업공간 식별자를 포함해 다른 작업공간의 레코드가 연결되지 않도록 한다.
+현재 스키마는 `Identity & Workspace → Work Registry → Monitoring → Case Management` 핵심 흐름을 영속화한다. `workspace_id`를 모든 업무 테이블의 논리적 파티션 키로 사용하고, 테이블 간 연결에도 작업공간 식별자를 포함해 다른 작업공간의 레코드가 연결되지 않도록 한다.
 
-Workspace·Membership 테이블과 데이터베이스 RLS는 아직 구현되지 않았다. 현재 API는 요청의 `x-workspace-id` 헤더를 검증하고 모든 저장소 쿼리에 `workspace_id` 조건을 적용한다.
+Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 작품·Vault·탐지·사건·타임라인에는 애플리케이션의 작업공간 조건과 PostgreSQL RLS를 함께 적용한다.
 
 ### 1.1 테이블 목록
 
 | 테이블 | 역할 | 주요 보존 데이터 |
 | --- | --- | --- |
 | `schema_migrations` | 마이그레이션 이력 | 적용된 마이그레이션과 적용 시각 |
+| `workspaces` | 테넌트 원장 | 이름, 생성 주체, 생성·변경 시각 |
+| `workspace_memberships` | 역할 권한 | 작업공간별 OIDC subject와 역할 |
 | `works` | 작품 원장 | 제목, 설명, 작품 상태 |
+| `vault_files` | 파일 버전·무결성 | 격리 object key, 크기, SHA-256, 처리 상태 |
 | `detections` | 탐지 결과 | 발견 URL, 공급자 정보, 판정, 반복 발견 정보 |
 | `rights_cases` | 권리 사건 | 연결 작품·탐지, 사건 상태, 대상 URL |
 | `case_timeline_events` | 사건 변경 이력 | 생성·상태 변경 이벤트와 메모 |
+| `outbox_events` | 비동기 이벤트 전달 | 버전 payload, claim, 재시도, 발행 상태 |
+| `consumer_event_receipts` | 소비자 멱등 처리 | 소비자별 처리 claim, 완료·실패 상태 |
 
 ## 2. 관계
 
 ```mermaid
 erDiagram
+    WORKSPACES ||--o{ WORKSPACE_MEMBERSHIPS : "workspace_id"
+    WORKSPACES ||--o{ WORKS : "logical tenant scope"
+    WORKS ||--o{ VAULT_FILES : "workspace_id + work_id"
     WORKS ||--o{ DETECTIONS : "workspace_id + work_id"
     WORKS ||--o{ RIGHTS_CASES : "workspace_id + work_id"
     DETECTIONS ||--o| RIGHTS_CASES : "workspace_id + detection_id"
     RIGHTS_CASES ||--o{ CASE_TIMELINE_EVENTS : "workspace_id + case_id"
+
+    WORKSPACES {
+        text id PK
+        text name
+        text created_by_subject
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    WORKSPACE_MEMBERSHIPS {
+        text workspace_id PK, FK
+        text subject PK
+        text role
+        timestamptz created_at
+        timestamptz updated_at
+    }
 
     WORKS {
         text id PK
@@ -40,6 +64,19 @@ erDiagram
         text status
         timestamptz created_at
         timestamptz updated_at
+    }
+
+    VAULT_FILES {
+        text id PK
+        text workspace_id
+        text work_id FK
+        integer version_number
+        text file_kind
+        text object_key
+        bigint expected_size_bytes
+        bigint actual_size_bytes
+        text sha256
+        text status
     }
 
     DETECTIONS {
@@ -71,11 +108,37 @@ erDiagram
         integer sequence_number
         timestamptz occurred_at
     }
+
+    OUTBOX_EVENTS {
+        text id PK
+        text workspace_id
+        text aggregate_type
+        text aggregate_id
+        text event_type
+        jsonb payload
+        integer attempts
+        timestamptz available_at
+        timestamptz published_at
+    }
+
+    CONSUMER_EVENT_RECEIPTS {
+        text consumer_name PK
+        text event_id PK
+        text workspace_id
+        text event_type
+        text status
+        integer attempts
+        timestamptz claimed_until
+        timestamptz processed_at
+    }
 ```
+
+`workspaces → works` 선은 논리적 테넌트 범위를 나타내며 현재 물리적 외래 키는 아니다. 기존 데이터의 임의 작업공간 식별자를 유지하면서 OIDC 모드를 도입하기 위해 업무 테이블에는 RLS를 우선 적용했다.
 
 관계 카디널리티:
 
 - 작품 하나에는 탐지 결과가 0개 이상 존재할 수 있다.
+- 작품 하나에는 순서가 보존되는 Vault 파일 버전이 0개 이상 존재할 수 있다.
 - 탐지 결과 하나는 사건 0개 또는 1개로 전환된다.
 - 사건은 반드시 작품 하나와 탐지 결과 하나를 참조한다.
 - 도메인 서비스는 사건 생성 시 최초 타임라인 이벤트를 함께 저장한다. 외래 키 자체는 사건에 이벤트가 0개인 상태까지 허용한다.
@@ -91,7 +154,36 @@ erDiagram
 
 마이그레이션 실행기는 트랜잭션 advisory lock을 획득한 뒤 이 테이블을 조회해 미적용 항목만 실행한다.
 
-### 3.2 `works`
+### 3.2 `workspaces`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 작업공간 식별자, 기본 키 |
+| `name` | `text` | 불가 | 작업공간 이름, 1~200자 |
+| `created_by_subject` | `text` | 불가 | 생성한 OIDC subject |
+| `created_at` | `timestamptz` | 불가 | 생성 시각 |
+| `updated_at` | `timestamptz` | 불가 | 마지막 변경 시각 |
+
+작업공간 생성과 최초 Owner Membership은 하나의 데이터베이스 트랜잭션으로 저장한다.
+
+### 3.3 `workspace_memberships`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `workspace_id` | `text` | 불가 | 작업공간 외래 키, 복합 기본 키 |
+| `subject` | `text` | 불가 | OIDC `sub`, 복합 기본 키 |
+| `role` | `text` | 불가 | `owner`, `admin`, `editor`, `viewer`, `support` |
+| `created_at` | `timestamptz` | 불가 | 멤버십 생성 시각 |
+| `updated_at` | `timestamptz` | 불가 | 역할 마지막 변경 시각 |
+
+제약과 인덱스:
+
+- 기본 키: `(workspace_id, subject)`
+- 작업공간 삭제 시 멤버십 삭제: `ON DELETE CASCADE`
+- 역할값 CHECK
+- 사용자별 작업공간 조회: `(subject, updated_at DESC)`
+
+### 3.4 `works`
 
 | 컬럼 | 형식 | Null | 설명 |
 | --- | --- | --- | --- |
@@ -113,7 +205,7 @@ erDiagram
 
 `(workspace_id, id)` 유일성은 하위 테이블의 복합 외래 키가 같은 작업공간 안에서만 작품을 참조하도록 하기 위해 유지한다.
 
-### 3.3 `detections`
+### 3.5 `detections`
 
 | 컬럼 | 형식 | Null | 설명 |
 | --- | --- | --- | --- |
@@ -164,7 +256,7 @@ erDiagram
 
 공급자 점수는 공급자마다 의미가 다르므로 데이터베이스에 원본 값만 보존한다. 서로 다른 공급자 점수를 평균하거나 침해 확률로 변환하지 않는다.
 
-### 3.4 `rights_cases`
+### 3.6 `rights_cases`
 
 | 컬럼 | 형식 | Null | 설명 |
 | --- | --- | --- | --- |
@@ -203,7 +295,7 @@ erDiagram
 
 도메인 서비스는 `suspected_infringement` 판정이 있는 탐지만 사건으로 전환하며, 데이터베이스 유일성 제약은 같은 탐지가 중복 사건으로 저장되는 것을 추가로 방지한다.
 
-### 3.5 `case_timeline_events`
+### 3.7 `case_timeline_events`
 
 | 컬럼 | 형식 | Null | 설명 |
 | --- | --- | --- | --- |
@@ -228,6 +320,106 @@ erDiagram
 - 시간 조회 인덱스: `(workspace_id, case_id, occurred_at ASC)`
 
 `from_status`와 `to_status`의 허용 상태값 및 상태 전이 규칙은 현재 도메인 계층에서 검증한다. 데이터베이스에는 두 컬럼의 상태값 CHECK가 아직 없다.
+
+### 3.8 `outbox_events`
+
+| 컬럼 | 형식 | Null | 기본값 | 설명 |
+| --- | --- | --- | --- | --- |
+| `id` | `text` | 불가 | 없음 | 이벤트 식별자, 기본 키와 멱등 키 |
+| `workspace_id` | `text` | 불가 | 없음 | 이벤트 소유 작업공간 |
+| `aggregate_type` | `text` | 불가 | 없음 | `work`, `detection`, `case`, `vault_file` |
+| `aggregate_id` | `text` | 불가 | 없음 | 이벤트를 발생시킨 aggregate |
+| `event_type` | `text` | 불가 | 없음 | 버전과 함께 해석할 이벤트 이름 |
+| `version` | `integer` | 불가 | 없음 | 이벤트 계약 버전, 1 이상 |
+| `payload` | `jsonb` | 불가 | 없음 | 객체 형태의 최소 이벤트 데이터 |
+| `occurred_at` | `timestamptz` | 불가 | 없음 | 업무 이벤트 발생 시각 |
+| `created_at` | `timestamptz` | 불가 | `now()` | Outbox 행 저장 시각 |
+| `published_at` | `timestamptz` | 가능 | 없음 | 발행 완료 시각 |
+| `attempts` | `integer` | 불가 | `0` | claim 시 증가하는 시도 횟수 |
+| `available_at` | `timestamptz` | 불가 | `now()` | 다음 claim 가능 시각 |
+| `claimed_by` | `text` | 가능 | 없음 | 현재 작업자 식별자 |
+| `claimed_until` | `timestamptz` | 가능 | 없음 | claim 임대 만료 시각 |
+| `last_error` | `text` | 가능 | 없음 | 마지막 발행 실패 원인 |
+
+제약과 인덱스:
+
+- payload는 JSON 객체만 허용
+- aggregate 유형과 1 이상의 이벤트 버전 검사
+- 0 이상의 시도 횟수 검사
+- 미발행 poll 인덱스: `(available_at, occurred_at, id) WHERE published_at IS NULL`
+- aggregate 추적 인덱스: `(workspace_id, aggregate_type, aggregate_id, occurred_at)`
+
+`aggregate_id`는 여러 업무 테이블을 가리키는 다형 참조이므로 외래 키를 두지 않는다. 도메인 서비스와 동일 트랜잭션의 저장소 어댑터가 연결 일관성을 보장한다.
+
+### 3.9 `consumer_event_receipts`
+
+| 컬럼 | 형식 | Null | 기본값 | 설명 |
+| --- | --- | --- | --- | --- |
+| `consumer_name` | `text` | 불가 | 없음 | 논리적 소비자 이름, 복합 기본 키 |
+| `event_id` | `text` | 불가 | 없음 | 이벤트 멱등 키, 복합 기본 키 |
+| `workspace_id` | `text` | 불가 | 없음 | 이벤트 작업공간 |
+| `event_type` | `text` | 불가 | 없음 | 처리한 이벤트 유형 |
+| `status` | `text` | 불가 | 없음 | `processing`, `completed`, `failed` |
+| `attempts` | `integer` | 불가 | `0` | 처리 claim 횟수 |
+| `claimed_by` | `text` | 가능 | 없음 | 현재 처리 작업자 |
+| `claimed_until` | `timestamptz` | 가능 | 없음 | 처리 claim 임대 만료 |
+| `processed_at` | `timestamptz` | 가능 | 없음 | 처리 완료 시각 |
+| `last_error` | `text` | 가능 | 없음 | 마지막 handler 오류 |
+| `created_at` | `timestamptz` | 불가 | `now()` | 최초 수신 시각 |
+| `updated_at` | `timestamptz` | 불가 | `now()` | 마지막 상태 변경 시각 |
+
+제약과 인덱스:
+
+- 소비자별 이벤트 유일성: `(consumer_name, event_id)`
+- 처리 상태와 0 이상의 시도 횟수 검사
+- claim 복구 조회: `(consumer_name, status, claimed_until)`
+
+완료된 이벤트가 다시 전달되면 handler를 실행하지 않고 SQS 메시지만 삭제한다. 처리 중 claim이 유효하면 다른 작업자는 메시지를 삭제하지 않으며, 실패 또는 임대 만료 후에는 다시 claim할 수 있다.
+
+### 3.10 `vault_files`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 파일 식별자, 기본 키 |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자 |
+| `work_id` | `text` | 불가 | 대상 작품 |
+| `version_number` | `integer` | 불가 | 작품 내 1부터 시작하는 파일 버전 |
+| `file_kind` | `text` | 불가 | `source`, `public` |
+| `file_name` | `text` | 불가 | 경로가 제거된 원래 파일명 |
+| `content_type` | `text` | 불가 | 업로드 세션에 고정한 MIME 선언 |
+| `object_key` | `text` | 불가 | 사용자 파일명을 포함하지 않는 내부 격리 key |
+| `expected_size_bytes` | `bigint` | 불가 | 세션 생성 시 선언 크기 |
+| `actual_size_bytes` | `bigint` | 가능 | 저장소에서 읽은 실제 바이트 수 |
+| `client_sha256` | `text` | 가능 | 전송 checksum으로 서명한 SHA-256 |
+| `sha256` | `text` | 가능 | 저장소 실제 바이트의 서버 계산 SHA-256 |
+| `status` | `text` | 불가 | `pending_upload`, `quarantined`, `rejected` |
+| `failure_code` | `text` | 가능 | 만료·크기·MIME·checksum 실패 코드 |
+| `expires_at` | `timestamptz` | 불가 | 업로드 세션 만료 시각 |
+| `received_at` | `timestamptz` | 가능 | 실제 객체 검증 시각 |
+| `created_at` | `timestamptz` | 불가 | 세션 생성 시각 |
+| `updated_at` | `timestamptz` | 불가 | 마지막 상태 변경 시각 |
+
+제약과 인덱스:
+
+- 작품 내 버전 유일성: `(workspace_id, work_id, version_number)`
+- 작품 복합 외래 키: `(workspace_id, work_id) → works(workspace_id, id)`
+- 내부 `object_key` 전역 유일성
+- 파일 종류·상태·실패 코드와 SHA-256 형식 CHECK
+- 작품 버전 조회: `(workspace_id, work_id, version_number ASC)`
+- 미처리 파일 조회: `status IN ('pending_upload', 'quarantined')`
+
+정상 완료 파일은 악성 파일 검사 전까지 `quarantined`로 유지한다. `object_key`는 API 응답에 포함하지 않는다.
+
+### 3.11 작업공간 RLS 정책
+
+`works`, `vault_files`, `detections`, `rights_cases`, `case_timeline_events`에는 테이블별 작업공간 격리 정책이 있다.
+
+- `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
+- `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
+- `WITH CHECK`: 다른 작업공간 값의 삽입·변경 거부
+- 기준값: 트랜잭션 로컬 `app.workspace_id`
+
+저장소는 모든 업무 읽기와 쓰기를 트랜잭션으로 실행하고 `set_config('app.workspace_id', workspaceId, true)`를 먼저 호출한다. 운영 런타임 역할은 superuser 또는 `BYPASSRLS` 속성을 가지면 안 된다.
 
 ## 4. 상태 전이
 
@@ -292,6 +484,12 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | --- | --- | --- |
 | 1 | `001_core_rights_workflow` | 핵심 업무 테이블, 외래 키, 상태 CHECK와 조회 인덱스 |
 | 2 | `002_case_timeline_sequence` | 기존 이벤트 순번 채움, NOT NULL과 사건별 순번 유일성 |
+| 3 | `003_transactional_outbox` | Outbox 이벤트, 발행 claim·재시도 상태와 인덱스 |
+| 4 | `004_event_inbox` | 소비자별 이벤트 receipt, 처리 claim·완료·실패 상태 |
+| 5 | `005_identity_workspace` | Workspace·Membership과 역할 제약·조회 인덱스 |
+| 6 | `006_workspace_rls` | 업무 테이블 RLS 활성화·강제와 작업공간 정책 |
+| 7 | `007_vault_files` | 파일 버전·무결성 테이블과 Vault Outbox aggregate |
+| 8 | `008_vault_files_rls` | Vault 파일 작업공간 RLS |
 
 실행 방식:
 
@@ -307,9 +505,15 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 ### 데이터베이스가 보장하는 항목
 
 - 다른 작업공간의 작품·탐지·사건이 외래 키로 잘못 연결되지 않음
+- Workspace별 OIDC subject와 역할의 유일한 Membership
+- 트랜잭션 작업공간과 다른 업무 행의 조회·변경을 RLS로 차단
+- 같은 작품의 Vault 버전·내부 object key 중복 저장 차단
+- Vault 상태 변경과 `vault.file.quarantined` 이벤트의 원자적 커밋
 - 동일 정규화 탐지 키와 동일 탐지 기반 사건의 중복 저장 방지
 - 잘못된 주요 상태값과 0 이하 발견 횟수 거부
 - 사건 타임라인의 결정적 순서
+- 업무 변경과 Outbox 이벤트의 원자적 커밋
+- 소비자 이름과 이벤트 ID 기준 완료 중복 차단
 - 참조 중인 작품·탐지·사건의 우발적 삭제 제한
 
 ### 애플리케이션이 보장하는 항목
@@ -320,15 +524,20 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - 일치 유형 강화 순서
 - 의심 판정 이후에만 사건 생성
 - 모든 업무 조회의 작업공간 조건
+- OIDC subject의 Membership과 역할 권한 검사
+- 모든 PostgreSQL 업무 트랜잭션의 로컬 `app.workspace_id` 설정
+- 실제 저장 객체의 크기·Content-Type·SHA-256 검증
+- Outbox claim 임대, 발행 완료와 지수 백오프 재시도
+- SQS 메시지 검증, 소비 claim과 완료 중복 건너뛰기
 
 ### 아직 구현되지 않은 항목
 
-- Workspace·Membership 테이블과 인증 주체 연결
-- PostgreSQL RLS와 역할별 데이터베이스 권한
+- 배포 환경의 비-superuser 런타임 데이터베이스 역할 자동 구성
 - 탐지 중복 기록 경쟁 상황의 원자적 upsert
-- 트랜잭션 Outbox
+- handler 부수 효과와 Inbox 완료 기록의 동일 트랜잭션 처리
+- DLQ redrive 운영 자동화
 - 소프트 삭제·보존 기한·파기 작업
-- Vault 파일·버전·무결성 테이블
+- Vault 파일 실제 형식·악성 여부와 공개 파생본 상태
 - 감사 로그와 관리자 접근 기록
 - 백업·복구 및 롤백 자동화
 
@@ -338,3 +547,6 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - [PostgreSQL 영속화](./postgres-persistence.md)
 - [핵심 권리 관리 흐름](./core-rights-workflow.md)
 - [시스템 아키텍처](./system-architecture.md)
+- [Transactional Outbox](./transactional-outbox.md)
+- [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
+- [Vault 업로드·무결성](./vault-upload.md)

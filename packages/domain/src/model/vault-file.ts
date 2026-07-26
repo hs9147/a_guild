@@ -1,0 +1,231 @@
+import type {
+  VaultFileFailureCode,
+  VaultFileKind,
+  VaultFileResponse,
+} from "@artist-guild/contracts";
+
+import { DomainValidationError } from "../errors.js";
+import type { WorkDependencies } from "./work.js";
+
+export interface CreateVaultFileCommand {
+  clientSha256?: string;
+  contentType: string;
+  expectedSizeBytes: number;
+  expiresAt: string;
+  fileKind: VaultFileKind;
+  fileName: string;
+  objectKey: string;
+  versionNumber: number;
+  workId: string;
+  workspaceId: string;
+}
+
+export interface VaultFileInspection {
+  contentType: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
+export interface VaultFileSnapshot extends VaultFileResponse {
+  objectKey: string;
+}
+
+export type VaultFileDependencies = WorkDependencies;
+
+export class VaultFile {
+  private constructor(private readonly state: VaultFileSnapshot) {}
+
+  static create(
+    command: CreateVaultFileCommand,
+    dependencies: VaultFileDependencies,
+  ): VaultFile {
+    const now = dependencies.clock.now().toISOString();
+    const fileName = normalizeFileName(command.fileName);
+    const contentType = normalizeContentType(command.contentType);
+    const clientSha256 = command.clientSha256?.trim().toLowerCase();
+
+    if (
+      !Number.isSafeInteger(command.expectedSizeBytes) ||
+      command.expectedSizeBytes <= 0
+    ) {
+      throw new DomainValidationError(
+        "파일 크기는 안전한 정수여야 합니다.",
+      );
+    }
+
+    if (
+      !Number.isSafeInteger(command.versionNumber) ||
+      command.versionNumber <= 0
+    ) {
+      throw new DomainValidationError(
+        "파일 버전은 안전한 정수여야 합니다.",
+      );
+    }
+
+    if (clientSha256 && !SHA256_PATTERN.test(clientSha256)) {
+      throw new DomainValidationError(
+        "클라이언트 SHA-256은 64자리 16진수여야 합니다.",
+      );
+    }
+
+    const expiresAt = new Date(command.expiresAt);
+
+    if (Number.isNaN(expiresAt.getTime())) {
+      throw new DomainValidationError(
+        "업로드 만료 시각이 올바르지 않습니다.",
+      );
+    }
+
+    const state: VaultFileSnapshot = {
+      contentType,
+      createdAt: now,
+      expectedSizeBytes: command.expectedSizeBytes,
+      expiresAt: expiresAt.toISOString(),
+      fileKind: command.fileKind,
+      fileName,
+      id: dependencies.ids.next(),
+      objectKey: requiredText(command.objectKey, "객체 키"),
+      status: "pending_upload",
+      updatedAt: now,
+      versionNumber: command.versionNumber,
+      workId: requiredText(command.workId, "작품 식별자"),
+      workspaceId: requiredText(
+        command.workspaceId,
+        "작업공간 식별자",
+      ),
+    };
+
+    if (clientSha256) {
+      state.clientSha256 = clientSha256;
+    }
+
+    return new VaultFile(state);
+  }
+
+  static restore(snapshot: VaultFileSnapshot): VaultFile {
+    return new VaultFile(structuredClone(snapshot));
+  }
+
+  isPending(): boolean {
+    return this.state.status === "pending_upload";
+  }
+
+  rejectIfExpired(dependencies: VaultFileDependencies): boolean {
+    const now = dependencies.clock.now();
+
+    if (
+      this.isPending() &&
+      now.getTime() > new Date(this.state.expiresAt).getTime()
+    ) {
+      this.state.updatedAt = now.toISOString();
+      this.reject("upload_expired");
+      return true;
+    }
+
+    return false;
+  }
+
+  recordInspection(
+    inspection: VaultFileInspection,
+    dependencies: VaultFileDependencies,
+  ): void {
+    if (!this.isPending()) {
+      return;
+    }
+
+    const now = dependencies.clock.now();
+    const receivedAt = now.toISOString();
+    const actualContentType = normalizeContentType(
+      inspection.contentType,
+    );
+    const sha256 = inspection.sha256.trim().toLowerCase();
+
+    if (
+      !Number.isSafeInteger(inspection.sizeBytes) ||
+      inspection.sizeBytes < 0
+    ) {
+      throw new DomainValidationError(
+        "저장소 파일 크기가 올바르지 않습니다.",
+      );
+    }
+
+    if (!SHA256_PATTERN.test(sha256)) {
+      throw new DomainValidationError(
+        "저장소 SHA-256 값이 올바르지 않습니다.",
+      );
+    }
+
+    this.state.actualSizeBytes = inspection.sizeBytes;
+    this.state.receivedAt = receivedAt;
+    this.state.sha256 = sha256;
+    this.state.updatedAt = receivedAt;
+
+    if (
+      inspection.sizeBytes !== this.state.expectedSizeBytes
+    ) {
+      this.reject("size_mismatch");
+    } else if (actualContentType !== this.state.contentType) {
+      this.reject("content_type_mismatch");
+    } else if (
+      this.state.clientSha256 &&
+      this.state.clientSha256 !== sha256
+    ) {
+      this.reject("checksum_mismatch");
+    } else {
+      this.state.status = "quarantined";
+    }
+  }
+
+  snapshot(): VaultFileSnapshot {
+    return structuredClone(this.state);
+  }
+
+  response(): VaultFileResponse {
+    const { objectKey: _objectKey, ...response } = this.snapshot();
+    return response;
+  }
+
+  private reject(failureCode: VaultFileFailureCode): void {
+    this.state.failureCode = failureCode;
+    this.state.status = "rejected";
+  }
+}
+
+const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+
+function normalizeFileName(value: string): string {
+  const segments = value.trim().replaceAll("\\", "/").split("/");
+  const fileName = segments.at(-1)?.trim() ?? "";
+
+  if (
+    fileName.length === 0 ||
+    fileName.length > 255 ||
+    /[\u0000-\u001f\u007f]/.test(fileName)
+  ) {
+    throw new DomainValidationError("파일명이 올바르지 않습니다.");
+  }
+
+  return fileName;
+}
+
+function normalizeContentType(value: string): string {
+  const contentType = value.split(";", 1)[0]?.trim().toLowerCase() ?? "";
+
+  if (contentType.length === 0 || contentType.length > 255) {
+    throw new DomainValidationError(
+      "파일 Content-Type이 올바르지 않습니다.",
+    );
+  }
+
+  return contentType;
+}
+
+function requiredText(value: string, field: string): string {
+  const normalized = value.trim();
+
+  if (normalized.length === 0) {
+    throw new DomainValidationError(`${field}가 필요합니다.`);
+  }
+
+  return normalized;
+}

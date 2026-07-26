@@ -1,5 +1,6 @@
 import type { DetectionResponse } from "@artist-guild/contracts";
 
+import type { OutboxEvent } from "../events/outbox-event.js";
 import type { Detection } from "../model/detection.js";
 
 export interface DetectionRepository {
@@ -15,5 +16,8 @@ export interface DetectionRepository {
     workspaceId: string,
     detectionId: string,
   ): Promise<DetectionResponse | null>;
-  save(detection: Detection): Promise<void>;
+  save(
+    detection: Detection,
+    events?: readonly OutboxEvent[],
+  ): Promise<void>;
 }

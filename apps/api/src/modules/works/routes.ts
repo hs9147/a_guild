@@ -1,11 +1,10 @@
 import type {
-  ApiErrorResponse,
   CreateWorkRequest,
   ListWorksResponse,
   UpdateWorkStatusRequest,
   WorkResponse,
 } from "@artist-guild/contracts";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
 import type { AppContext } from "../../app-context.js";
@@ -27,7 +26,11 @@ export function registerWorkRoutes(
   context: AppContext,
 ): void {
   app.get("/v1/works", async (request): Promise<ListWorksResponse> => {
-    const workspaceId = requireWorkspaceId(request);
+    const { workspaceId } =
+      await context.workspaceAccess.requireWorkspacePermission(
+        request,
+        "read",
+      );
     const items = await context.workService.list(workspaceId);
 
     return {
@@ -39,7 +42,11 @@ export function registerWorkRoutes(
   app.post<{ Body: CreateWorkRequest }>(
     "/v1/works",
     async (request, reply): Promise<WorkResponse> => {
-      const workspaceId = requireWorkspaceId(request);
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
       const input = createWorkSchema.parse(request.body);
       const work = await context.workService.create({
         ...(input.createdAt ? { createdAt: input.createdAt } : {}),
@@ -58,7 +65,11 @@ export function registerWorkRoutes(
   }>(
     "/v1/works/:workId/status",
     async (request): Promise<WorkResponse> => {
-      const workspaceId = requireWorkspaceId(request);
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
       const { workId } = workParamsSchema.parse(request.params);
       const { status } = updateWorkStatusSchema.parse(request.body);
 
@@ -69,41 +80,4 @@ export function registerWorkRoutes(
       );
     },
   );
-}
-
-export class HttpRequestError extends Error {
-  override readonly name = "HttpRequestError";
-
-  constructor(
-    readonly statusCode: number,
-    readonly code: string,
-    message: string,
-  ) {
-    super(message);
-  }
-}
-
-export function toApiError(
-  error: HttpRequestError,
-  requestId: string,
-): ApiErrorResponse {
-  return {
-    code: error.code,
-    message: error.message,
-    requestId,
-  };
-}
-
-export function requireWorkspaceId(request: FastifyRequest): string {
-  const workspaceId = request.headers["x-workspace-id"];
-
-  if (typeof workspaceId !== "string" || workspaceId.trim().length === 0) {
-    throw new HttpRequestError(
-      400,
-      "workspace_header_required",
-      "x-workspace-id 헤더가 필요합니다.",
-    );
-  }
-
-  return workspaceId.trim();
 }

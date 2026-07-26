@@ -2,10 +2,16 @@ import type {
   WorkResponse,
   WorkStatus,
 } from "@artist-guild/contracts";
-import type { Work, WorkRepository } from "@artist-guild/domain";
+import type {
+  OutboxEvent,
+  Work,
+  WorkRepository,
+} from "@artist-guild/domain";
 import type { Pool, QueryResultRow } from "pg";
 
+import { insertOutboxEvents } from "./outbox-writer.js";
 import { toIsoString } from "./rows.js";
+import { withWorkspaceTransaction } from "./workspace-transaction.js";
 
 interface WorkRow extends QueryResultRow {
   created_at: Date | string;
@@ -21,67 +27,88 @@ export class PostgresWorkRepository implements WorkRepository {
   constructor(private readonly pool: Pool) {}
 
   async findAllByWorkspace(workspaceId: string): Promise<WorkResponse[]> {
-    const result = await this.pool.query<WorkRow>(
-      `
-        SELECT id, workspace_id, title, description, status, created_at, updated_at
-        FROM works
-        WHERE workspace_id = $1
-        ORDER BY updated_at DESC
-      `,
-      [workspaceId],
-    );
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = await client.query<WorkRow>(
+          `
+            SELECT id, workspace_id, title, description, status, created_at, updated_at
+            FROM works
+            WHERE workspace_id = $1
+            ORDER BY updated_at DESC
+          `,
+          [workspaceId],
+        );
 
-    return result.rows.map(mapWork);
+        return result.rows.map(mapWork);
+      },
+    );
   }
 
   async findById(
     workspaceId: string,
     id: string,
   ): Promise<WorkResponse | null> {
-    const result = await this.pool.query<WorkRow>(
-      `
-        SELECT id, workspace_id, title, description, status, created_at, updated_at
-        FROM works
-        WHERE workspace_id = $1 AND id = $2
-      `,
-      [workspaceId, id],
-    );
-    const row = result.rows[0];
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = await client.query<WorkRow>(
+          `
+            SELECT id, workspace_id, title, description, status, created_at, updated_at
+            FROM works
+            WHERE workspace_id = $1 AND id = $2
+          `,
+          [workspaceId, id],
+        );
+        const row = result.rows[0];
 
-    return row ? mapWork(row) : null;
+        return row ? mapWork(row) : null;
+      },
+    );
   }
 
-  async save(work: Work): Promise<void> {
+  async save(
+    work: Work,
+    events: readonly OutboxEvent[] = [],
+  ): Promise<void> {
     const snapshot = work.snapshot();
-
-    await this.pool.query(
-      `
-        INSERT INTO works (
-          id,
-          workspace_id,
-          title,
-          description,
-          status,
-          created_at,
-          updated_at
-        )
-        VALUES ($1, $2, $3, $4, $5, $6, $7)
-        ON CONFLICT (id) DO UPDATE SET
-          title = EXCLUDED.title,
-          description = EXCLUDED.description,
-          status = EXCLUDED.status,
-          updated_at = EXCLUDED.updated_at
-        WHERE works.workspace_id = EXCLUDED.workspace_id
-      `,
-      [
-        snapshot.id,
-        snapshot.workspaceId,
-        snapshot.title,
-        snapshot.description ?? null,
-        snapshot.status,
-        snapshot.createdAt,
-        snapshot.updatedAt,
-      ],
+    await withWorkspaceTransaction(
+      this.pool,
+      snapshot.workspaceId,
+      async (client) => {
+        await client.query(
+          `
+            INSERT INTO works (
+              id,
+              workspace_id,
+              title,
+              description,
+              status,
+              created_at,
+              updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            ON CONFLICT (id) DO UPDATE SET
+              title = EXCLUDED.title,
+              description = EXCLUDED.description,
+              status = EXCLUDED.status,
+              updated_at = EXCLUDED.updated_at
+            WHERE works.workspace_id = EXCLUDED.workspace_id
+          `,
+          [
+            snapshot.id,
+            snapshot.workspaceId,
+            snapshot.title,
+            snapshot.description ?? null,
+            snapshot.status,
+            snapshot.createdAt,
+            snapshot.updatedAt,
+          ],
+        );
+        await insertOutboxEvents(client, events);
+      },
     );
   }
 }

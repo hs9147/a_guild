@@ -1,5 +1,6 @@
 import {
   DomainConflictError,
+  DomainForbiddenError,
   DomainNotFoundError,
   DomainValidationError,
 } from "@artist-guild/domain";
@@ -7,14 +8,13 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { ZodError } from "zod";
 
 import { createAppContext, type AppContext } from "./app-context.js";
+import { HttpRequestError, toApiError } from "./http-errors.js";
 import { registerCaseRoutes } from "./modules/cases/routes.js";
 import { registerHealthRoutes } from "./modules/health/routes.js";
+import { registerIdentityRoutes } from "./modules/identity/routes.js";
 import { registerMonitoringRoutes } from "./modules/monitoring/routes.js";
-import {
-  HttpRequestError,
-  registerWorkRoutes,
-  toApiError,
-} from "./modules/works/routes.js";
+import { registerVaultRoutes } from "./modules/vault/routes.js";
+import { registerWorkRoutes } from "./modules/works/routes.js";
 
 export interface ServerOptions {
   context?: AppContext;
@@ -29,9 +29,11 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
   const context = options.context ?? createAppContext();
 
   registerHealthRoutes(app);
+  registerIdentityRoutes(app, context);
   registerWorkRoutes(app, context);
   registerMonitoringRoutes(app, context);
   registerCaseRoutes(app, context);
+  registerVaultRoutes(app, context);
 
   app.setNotFoundHandler((request, reply) => {
     return reply.code(404).send({
@@ -43,6 +45,10 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
 
   app.setErrorHandler((error, request, reply) => {
     if (error instanceof HttpRequestError) {
+      if (error.statusCode === 401) {
+        reply.header("www-authenticate", "Bearer");
+      }
+
       return reply
         .code(error.statusCode)
         .send(toApiError(error, request.id));
@@ -62,6 +68,14 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
     if (error instanceof DomainNotFoundError) {
       return reply.code(404).send({
         code: "resource_not_found",
+        message: error.message,
+        requestId: request.id,
+      });
+    }
+
+    if (error instanceof DomainForbiddenError) {
+      return reply.code(403).send({
+        code: "permission_denied",
         message: error.message,
         requestId: request.id,
       });

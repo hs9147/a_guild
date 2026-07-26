@@ -11,6 +11,8 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@artist-guild/contracts": "workspace:*"
+    "@artist-guild/contracts": "workspace:*",
+    "@artist-guild/domain": "workspace:*",
+    "@artist-guild/infrastructure": "workspace:*"
   }
 }
