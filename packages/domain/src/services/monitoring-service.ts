@@ -7,6 +7,7 @@ import {
   DomainConflictError,
   DomainNotFoundError,
 } from "../errors.js";
+import { createOutboxEvent } from "../events/outbox-event.js";
 import {
   Detection,
   detectionDedupeKey,
@@ -53,8 +54,28 @@ export class MonitoringService {
       detection.recordOccurrence(command, this.dependencies.clock);
     }
 
-    await this.detections.save(detection);
-    return detection.snapshot();
+    const snapshot = detection.snapshot();
+    const event = createOutboxEvent(
+      {
+        aggregateId: snapshot.id,
+        aggregateType: "detection",
+        occurredAt: existing
+          ? snapshot.lastSeenAt
+          : snapshot.createdAt,
+        payload: {
+          matchType: snapshot.matchType,
+          occurrenceCount: snapshot.occurrenceCount,
+          provider: snapshot.provider,
+          workId: snapshot.workId,
+        },
+        type: existing ? "detection.seen" : "detection.created",
+        workspaceId: snapshot.workspaceId,
+      },
+      this.dependencies,
+    );
+
+    await this.detections.save(detection, [event]);
+    return snapshot;
   }
 
   list(
@@ -78,7 +99,23 @@ export class MonitoringService {
 
     const detection = Detection.restore(snapshot);
     detection.review(status, note, this.dependencies.clock);
-    await this.detections.save(detection);
-    return detection.snapshot();
+    const updated = detection.snapshot();
+    const event = createOutboxEvent(
+      {
+        aggregateId: updated.id,
+        aggregateType: "detection",
+        occurredAt: updated.updatedAt,
+        payload: {
+          reviewStatus: updated.reviewStatus,
+          workId: updated.workId,
+        },
+        type: "detection.reviewed",
+        workspaceId: updated.workspaceId,
+      },
+      this.dependencies,
+    );
+
+    await this.detections.save(detection, [event]);
+    return updated;
   }
 }

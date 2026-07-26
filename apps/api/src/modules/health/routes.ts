@@ -20,9 +20,9 @@ export function registerHealthRoutes(app: FastifyInstance): void {
       return {
         architecture: "modular-monolith",
         capabilities: [
-          { id: "identity", status: "skeleton" },
+          { id: "identity", status: "implemented" },
           { id: "work-registry", status: "skeleton" },
-          { id: "vault", status: "planned" },
+          { id: "vault", status: "skeleton" },
           { id: "monitoring", status: "skeleton" },
           { id: "case-management", status: "skeleton" },
           { id: "licensing", status: "planned" },

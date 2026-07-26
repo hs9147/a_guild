@@ -4,6 +4,7 @@ import {
   DomainConflictError,
   DomainNotFoundError,
 } from "../errors.js";
+import { createOutboxEvent } from "../events/outbox-event.js";
 import {
   Work,
   type CreateWorkCommand,
@@ -19,8 +20,21 @@ export class WorkService {
 
   async create(command: CreateWorkCommand): Promise<WorkResponse> {
     const work = Work.create(command, this.dependencies);
-    await this.repository.save(work);
-    return work.snapshot();
+    const snapshot = work.snapshot();
+    const event = createOutboxEvent(
+      {
+        aggregateId: snapshot.id,
+        aggregateType: "work",
+        occurredAt: snapshot.createdAt,
+        payload: { status: snapshot.status },
+        type: "work.created",
+        workspaceId: snapshot.workspaceId,
+      },
+      this.dependencies,
+    );
+
+    await this.repository.save(work, [event]);
+    return snapshot;
   }
 
   list(workspaceId: string): Promise<WorkResponse[]> {
@@ -39,6 +53,7 @@ export class WorkService {
     }
 
     const work = Work.restore(snapshot);
+    const changed = snapshot.status !== status;
 
     if (status === "draft") {
       if (snapshot.status !== "draft") {
@@ -52,7 +67,30 @@ export class WorkService {
       work.archive(this.dependencies.clock);
     }
 
-    await this.repository.save(work);
-    return work.snapshot();
+    const updated = work.snapshot();
+    const events = changed
+      ? [
+          createOutboxEvent(
+            {
+              aggregateId: updated.id,
+              aggregateType: "work",
+              occurredAt: updated.updatedAt,
+              payload: {
+                fromStatus: snapshot.status,
+                toStatus: updated.status,
+              },
+              type:
+                updated.status === "active"
+                  ? "work.activated"
+                  : "work.archived",
+              workspaceId: updated.workspaceId,
+            },
+            this.dependencies,
+          ),
+        ]
+      : [];
+
+    await this.repository.save(work, events);
+    return updated;
   }
 }

@@ -1,0 +1,46 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Artist Guild Outbox event queue and dead-letter queue
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedPattern: "^[a-z0-9-]+$"
+
+Resources:
+  OutboxDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${EnvironmentName}-artist-guild-events-dlq"
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      Tags:
+        - Key: application
+          Value: artist-guild
+        - Key: environment
+          Value: !Ref EnvironmentName
+
+  OutboxQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${EnvironmentName}-artist-guild-events"
+      MessageRetentionPeriod: 345600
+      ReceiveMessageWaitTimeSeconds: 20
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt OutboxDeadLetterQueue.Arn
+        maxReceiveCount: 5
+      SqsManagedSseEnabled: true
+      VisibilityTimeout: 60
+      Tags:
+        - Key: application
+          Value: artist-guild
+        - Key: environment
+          Value: !Ref EnvironmentName
+
+Outputs:
+  OutboxDeadLetterQueueArn:
+    Value: !GetAtt OutboxDeadLetterQueue.Arn
+  OutboxQueueArn:
+    Value: !GetAtt OutboxQueue.Arn
+  OutboxQueueUrl:
+    Value: !Ref OutboxQueue

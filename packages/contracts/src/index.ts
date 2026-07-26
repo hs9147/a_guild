@@ -19,12 +19,58 @@ export interface SystemCapability {
     | "notifications"
     | "subscription"
     | "audit";
-  status: "skeleton" | "planned";
+  status: "implemented" | "skeleton" | "planned";
 }
 
 export interface CapabilitiesResponse {
   architecture: "modular-monolith";
   capabilities: SystemCapability[];
+}
+
+export type WorkspaceRole =
+  | "owner"
+  | "admin"
+  | "editor"
+  | "viewer"
+  | "support";
+
+export interface CreateWorkspaceRequest {
+  name: string;
+}
+
+export interface WorkspaceResponse {
+  createdAt: string;
+  createdBySubject: string;
+  id: string;
+  name: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceMembershipResponse {
+  createdAt: string;
+  role: WorkspaceRole;
+  subject: string;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface WorkspaceMembershipView {
+  membership: WorkspaceMembershipResponse;
+  workspace: WorkspaceResponse;
+}
+
+export interface ListWorkspacesResponse {
+  items: WorkspaceMembershipView[];
+  nextCursor: null | string;
+}
+
+export interface ListWorkspaceMembershipsResponse {
+  items: WorkspaceMembershipResponse[];
+  nextCursor: null | string;
+}
+
+export interface UpsertWorkspaceMembershipRequest {
+  role: WorkspaceRole;
 }
 
 export type WorkStatus = "draft" | "active" | "archived";
@@ -52,6 +98,64 @@ export interface ListWorksResponse {
 
 export interface UpdateWorkStatusRequest {
   status: WorkStatus;
+}
+
+export type VaultFileKind = "public" | "source";
+
+export type VaultFileStatus =
+  | "pending_upload"
+  | "quarantined"
+  | "rejected";
+
+export type VaultFileFailureCode =
+  | "upload_expired"
+  | "size_mismatch"
+  | "content_type_mismatch"
+  | "checksum_mismatch";
+
+export interface CreateVaultUploadRequest {
+  clientSha256: string;
+  contentType: string;
+  fileKind: VaultFileKind;
+  fileName: string;
+  sizeBytes: number;
+}
+
+export interface VaultFileResponse {
+  actualSizeBytes?: number;
+  clientSha256?: string;
+  contentType: string;
+  createdAt: string;
+  expectedSizeBytes: number;
+  expiresAt: string;
+  failureCode?: VaultFileFailureCode;
+  fileKind: VaultFileKind;
+  fileName: string;
+  id: string;
+  receivedAt?: string;
+  sha256?: string;
+  status: VaultFileStatus;
+  updatedAt: string;
+  versionNumber: number;
+  workId: string;
+  workspaceId: string;
+}
+
+export interface VaultUploadTargetResponse {
+  expiresAt: string;
+  headers: Record<string, string>;
+  method: "PUT";
+  url: string;
+}
+
+export interface CreateVaultUploadResponse {
+  file: VaultFileResponse;
+  target: VaultUploadTargetResponse;
+}
+
+export interface ListVaultFilesResponse {
+  items: VaultFileResponse[];
+  nextCursor: null | string;
 }
 
 export type DetectionMatchType = "exact" | "partial" | "similar";

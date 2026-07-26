@@ -7,10 +7,13 @@ import {
   detectionDedupeKey,
   type Detection,
   type DetectionRepository,
+  type OutboxEvent,
 } from "@artist-guild/domain";
 import type { Pool, QueryResultRow } from "pg";
 
+import { insertOutboxEvents } from "./outbox-writer.js";
 import { toIsoString } from "./rows.js";
+import { withWorkspaceTransaction } from "./workspace-transaction.js";
 
 interface DetectionRow extends QueryResultRow {
   created_at: Date | string;
@@ -65,137 +68,164 @@ export class PostgresDetectionRepository implements DetectionRepository {
     workspaceId: string,
     workId?: string,
   ): Promise<DetectionResponse[]> {
-    const result = workId
-      ? await this.pool.query<DetectionRow>(
-          `
-            SELECT ${DETECTION_COLUMNS}
-            FROM detections
-            WHERE workspace_id = $1 AND work_id = $2
-            ORDER BY last_seen_at DESC
-          `,
-          [workspaceId, workId],
-        )
-      : await this.pool.query<DetectionRow>(
-          `
-            SELECT ${DETECTION_COLUMNS}
-            FROM detections
-            WHERE workspace_id = $1
-            ORDER BY last_seen_at DESC
-          `,
-          [workspaceId],
-        );
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = workId
+          ? await client.query<DetectionRow>(
+              `
+                SELECT ${DETECTION_COLUMNS}
+                FROM detections
+                WHERE workspace_id = $1 AND work_id = $2
+                ORDER BY last_seen_at DESC
+              `,
+              [workspaceId, workId],
+            )
+          : await client.query<DetectionRow>(
+              `
+                SELECT ${DETECTION_COLUMNS}
+                FROM detections
+                WHERE workspace_id = $1
+                ORDER BY last_seen_at DESC
+              `,
+              [workspaceId],
+            );
 
-    return result.rows.map(mapDetection);
+        return result.rows.map(mapDetection);
+      },
+    );
   }
 
   async findByDedupeKey(
     workspaceId: string,
     dedupeKey: string,
   ): Promise<DetectionResponse | null> {
-    const result = await this.pool.query<DetectionRow>(
-      `
-        SELECT ${DETECTION_COLUMNS}
-        FROM detections
-        WHERE workspace_id = $1 AND dedupe_key = $2
-      `,
-      [workspaceId, dedupeKey],
-    );
-    const row = result.rows[0];
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = await client.query<DetectionRow>(
+          `
+            SELECT ${DETECTION_COLUMNS}
+            FROM detections
+            WHERE workspace_id = $1 AND dedupe_key = $2
+          `,
+          [workspaceId, dedupeKey],
+        );
+        const row = result.rows[0];
 
-    return row ? mapDetection(row) : null;
+        return row ? mapDetection(row) : null;
+      },
+    );
   }
 
   async findById(
     workspaceId: string,
     detectionId: string,
   ): Promise<DetectionResponse | null> {
-    const result = await this.pool.query<DetectionRow>(
-      `
-        SELECT ${DETECTION_COLUMNS}
-        FROM detections
-        WHERE workspace_id = $1 AND id = $2
-      `,
-      [workspaceId, detectionId],
-    );
-    const row = result.rows[0];
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = await client.query<DetectionRow>(
+          `
+            SELECT ${DETECTION_COLUMNS}
+            FROM detections
+            WHERE workspace_id = $1 AND id = $2
+          `,
+          [workspaceId, detectionId],
+        );
+        const row = result.rows[0];
 
-    return row ? mapDetection(row) : null;
+        return row ? mapDetection(row) : null;
+      },
+    );
   }
 
-  async save(detection: Detection): Promise<void> {
+  async save(
+    detection: Detection,
+    events: readonly OutboxEvent[] = [],
+  ): Promise<void> {
     const snapshot = detection.snapshot();
     const dedupeKey = detectionDedupeKey(
       snapshot.provider,
       snapshot.workId,
       snapshot.sourceUrl,
     );
-
-    await this.pool.query(
-      `
-        INSERT INTO detections (
-          id,
-          workspace_id,
-          work_id,
-          dedupe_key,
-          provider,
-          provider_result_id,
-          provider_score,
-          source_url,
-          image_url,
-          domain,
-          fingerprint,
-          match_type,
-          review_status,
-          review_note,
-          reviewed_at,
-          detected_at,
-          first_seen_at,
-          last_seen_at,
-          occurrence_count,
-          created_at,
-          updated_at
-        )
-        VALUES (
-          $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-          $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
-        )
-        ON CONFLICT (id) DO UPDATE SET
-          provider_result_id = EXCLUDED.provider_result_id,
-          provider_score = EXCLUDED.provider_score,
-          image_url = EXCLUDED.image_url,
-          fingerprint = EXCLUDED.fingerprint,
-          match_type = EXCLUDED.match_type,
-          review_status = EXCLUDED.review_status,
-          review_note = EXCLUDED.review_note,
-          reviewed_at = EXCLUDED.reviewed_at,
-          last_seen_at = EXCLUDED.last_seen_at,
-          occurrence_count = EXCLUDED.occurrence_count,
-          updated_at = EXCLUDED.updated_at
-        WHERE detections.workspace_id = EXCLUDED.workspace_id
-      `,
-      [
-        snapshot.id,
-        snapshot.workspaceId,
-        snapshot.workId,
-        dedupeKey,
-        snapshot.provider,
-        snapshot.providerResultId ?? null,
-        snapshot.providerScore ?? null,
-        snapshot.sourceUrl,
-        snapshot.imageUrl ?? null,
-        snapshot.domain,
-        snapshot.fingerprint ?? null,
-        snapshot.matchType,
-        snapshot.reviewStatus,
-        snapshot.reviewNote ?? null,
-        snapshot.reviewedAt ?? null,
-        snapshot.detectedAt,
-        snapshot.firstSeenAt,
-        snapshot.lastSeenAt,
-        snapshot.occurrenceCount,
-        snapshot.createdAt,
-        snapshot.updatedAt,
-      ],
+    await withWorkspaceTransaction(
+      this.pool,
+      snapshot.workspaceId,
+      async (client) => {
+        await client.query(
+          `
+            INSERT INTO detections (
+              id,
+              workspace_id,
+              work_id,
+              dedupe_key,
+              provider,
+              provider_result_id,
+              provider_score,
+              source_url,
+              image_url,
+              domain,
+              fingerprint,
+              match_type,
+              review_status,
+              review_note,
+              reviewed_at,
+              detected_at,
+              first_seen_at,
+              last_seen_at,
+              occurrence_count,
+              created_at,
+              updated_at
+            )
+            VALUES (
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+              $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+            )
+            ON CONFLICT (id) DO UPDATE SET
+              provider_result_id = EXCLUDED.provider_result_id,
+              provider_score = EXCLUDED.provider_score,
+              image_url = EXCLUDED.image_url,
+              fingerprint = EXCLUDED.fingerprint,
+              match_type = EXCLUDED.match_type,
+              review_status = EXCLUDED.review_status,
+              review_note = EXCLUDED.review_note,
+              reviewed_at = EXCLUDED.reviewed_at,
+              last_seen_at = EXCLUDED.last_seen_at,
+              occurrence_count = EXCLUDED.occurrence_count,
+              updated_at = EXCLUDED.updated_at
+            WHERE detections.workspace_id = EXCLUDED.workspace_id
+          `,
+          [
+            snapshot.id,
+            snapshot.workspaceId,
+            snapshot.workId,
+            dedupeKey,
+            snapshot.provider,
+            snapshot.providerResultId ?? null,
+            snapshot.providerScore ?? null,
+            snapshot.sourceUrl,
+            snapshot.imageUrl ?? null,
+            snapshot.domain,
+            snapshot.fingerprint ?? null,
+            snapshot.matchType,
+            snapshot.reviewStatus,
+            snapshot.reviewNote ?? null,
+            snapshot.reviewedAt ?? null,
+            snapshot.detectedAt,
+            snapshot.firstSeenAt,
+            snapshot.lastSeenAt,
+            snapshot.occurrenceCount,
+            snapshot.createdAt,
+            snapshot.updatedAt,
+          ],
+        );
+        await insertOutboxEvents(client, events);
+      },
     );
   }
 }

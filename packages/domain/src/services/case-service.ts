@@ -7,6 +7,7 @@ import {
   DomainConflictError,
   DomainNotFoundError,
 } from "../errors.js";
+import { createOutboxEvent } from "../events/outbox-event.js";
 import {
   RightsCase,
   type RightsCaseDependencies,
@@ -74,8 +75,25 @@ export class CaseService {
       this.dependencies,
     );
 
-    await this.cases.save(rightsCase);
-    return rightsCase.snapshot();
+    const snapshot = rightsCase.snapshot();
+    const event = createOutboxEvent(
+      {
+        aggregateId: snapshot.id,
+        aggregateType: "case",
+        occurredAt: snapshot.createdAt,
+        payload: {
+          detectionId: snapshot.detectionId,
+          status: snapshot.status,
+          workId: snapshot.workId,
+        },
+        type: "case.created",
+        workspaceId: snapshot.workspaceId,
+      },
+      this.dependencies,
+    );
+
+    await this.cases.save(rightsCase, [event]);
+    return snapshot;
   }
 
   async changeStatus(
@@ -92,7 +110,29 @@ export class CaseService {
 
     const rightsCase = RightsCase.restore(snapshot);
     rightsCase.transitionTo(status, note, this.dependencies);
-    await this.cases.save(rightsCase);
-    return rightsCase.snapshot();
+    const updated = rightsCase.snapshot();
+    const events =
+      snapshot.status === updated.status
+        ? []
+        : [
+            createOutboxEvent(
+              {
+                aggregateId: updated.id,
+                aggregateType: "case",
+                occurredAt: updated.updatedAt,
+                payload: {
+                  fromStatus: snapshot.status,
+                  toStatus: updated.status,
+                  workId: updated.workId,
+                },
+                type: "case.status.changed",
+                workspaceId: updated.workspaceId,
+              },
+              this.dependencies,
+            ),
+          ];
+
+    await this.cases.save(rightsCase, events);
+    return updated;
   }
 }

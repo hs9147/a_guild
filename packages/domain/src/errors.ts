@@ -9,3 +9,7 @@ export class DomainNotFoundError extends Error {
 export class DomainConflictError extends Error {
   override readonly name = "DomainConflictError";
 }
+
+export class DomainForbiddenError extends Error {
+  override readonly name = "DomainForbiddenError";
+}

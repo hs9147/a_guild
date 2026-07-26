@@ -1,0 +1,243 @@
+import type {
+  VaultFileFailureCode,
+  VaultFileKind,
+  VaultFileStatus,
+} from "@artist-guild/contracts";
+import type {
+  OutboxEvent,
+  VaultFile,
+  VaultFileRepository,
+  VaultFileSnapshot,
+} from "@artist-guild/domain";
+import type { Pool, QueryResultRow } from "pg";
+
+import { insertOutboxEvents } from "./outbox-writer.js";
+import { toIsoString } from "./rows.js";
+import { withWorkspaceTransaction } from "./workspace-transaction.js";
+
+interface VaultFileRow extends QueryResultRow {
+  actual_size_bytes: null | number | string;
+  client_sha256: null | string;
+  content_type: string;
+  created_at: Date | string;
+  expected_size_bytes: number | string;
+  expires_at: Date | string;
+  failure_code: null | VaultFileFailureCode;
+  file_kind: VaultFileKind;
+  file_name: string;
+  id: string;
+  object_key: string;
+  received_at: Date | null | string;
+  sha256: null | string;
+  status: VaultFileStatus;
+  updated_at: Date | string;
+  version_number: number;
+  work_id: string;
+  workspace_id: string;
+}
+
+const VAULT_FILE_COLUMNS = `
+  id,
+  workspace_id,
+  work_id,
+  version_number,
+  file_kind,
+  file_name,
+  content_type,
+  object_key,
+  expected_size_bytes,
+  actual_size_bytes,
+  client_sha256,
+  sha256,
+  status,
+  failure_code,
+  expires_at,
+  received_at,
+  created_at,
+  updated_at
+`;
+
+export class PostgresVaultFileRepository
+  implements VaultFileRepository
+{
+  constructor(private readonly pool: Pool) {}
+
+  async findAllByWork(
+    workspaceId: string,
+    workId: string,
+  ): Promise<VaultFileSnapshot[]> {
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = await client.query<VaultFileRow>(
+          `
+            SELECT ${VAULT_FILE_COLUMNS}
+            FROM vault_files
+            WHERE workspace_id = $1 AND work_id = $2
+            ORDER BY version_number ASC, created_at ASC
+          `,
+          [workspaceId, workId],
+        );
+
+        return result.rows.map(mapVaultFile);
+      },
+    );
+  }
+
+  async findById(
+    workspaceId: string,
+    fileId: string,
+  ): Promise<VaultFileSnapshot | null> {
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = await client.query<VaultFileRow>(
+          `
+            SELECT ${VAULT_FILE_COLUMNS}
+            FROM vault_files
+            WHERE workspace_id = $1 AND id = $2
+          `,
+          [workspaceId, fileId],
+        );
+        const row = result.rows[0];
+        return row ? mapVaultFile(row) : null;
+      },
+    );
+  }
+
+  async nextVersionNumber(
+    workspaceId: string,
+    workId: string,
+  ): Promise<number> {
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = await client.query<{ next_version: number }>(
+          `
+            SELECT COALESCE(MAX(version_number), 0)::integer + 1
+              AS next_version
+            FROM vault_files
+            WHERE workspace_id = $1 AND work_id = $2
+          `,
+          [workspaceId, workId],
+        );
+
+        return result.rows[0]?.next_version ?? 1;
+      },
+    );
+  }
+
+  async save(
+    file: VaultFile,
+    events: readonly OutboxEvent[] = [],
+  ): Promise<void> {
+    const snapshot = file.snapshot();
+
+    await withWorkspaceTransaction(
+      this.pool,
+      snapshot.workspaceId,
+      async (client) => {
+        await client.query(
+          `
+            INSERT INTO vault_files (
+              id,
+              workspace_id,
+              work_id,
+              version_number,
+              file_kind,
+              file_name,
+              content_type,
+              object_key,
+              expected_size_bytes,
+              actual_size_bytes,
+              client_sha256,
+              sha256,
+              status,
+              failure_code,
+              expires_at,
+              received_at,
+              created_at,
+              updated_at
+            )
+            VALUES (
+              $1, $2, $3, $4, $5, $6, $7, $8, $9,
+              $10, $11, $12, $13, $14, $15, $16, $17, $18
+            )
+            ON CONFLICT (id) DO UPDATE SET
+              actual_size_bytes = EXCLUDED.actual_size_bytes,
+              sha256 = EXCLUDED.sha256,
+              status = EXCLUDED.status,
+              failure_code = EXCLUDED.failure_code,
+              received_at = EXCLUDED.received_at,
+              updated_at = EXCLUDED.updated_at
+            WHERE vault_files.workspace_id = EXCLUDED.workspace_id
+          `,
+          [
+            snapshot.id,
+            snapshot.workspaceId,
+            snapshot.workId,
+            snapshot.versionNumber,
+            snapshot.fileKind,
+            snapshot.fileName,
+            snapshot.contentType,
+            snapshot.objectKey,
+            snapshot.expectedSizeBytes,
+            snapshot.actualSizeBytes ?? null,
+            snapshot.clientSha256 ?? null,
+            snapshot.sha256 ?? null,
+            snapshot.status,
+            snapshot.failureCode ?? null,
+            snapshot.expiresAt,
+            snapshot.receivedAt ?? null,
+            snapshot.createdAt,
+            snapshot.updatedAt,
+          ],
+        );
+        await insertOutboxEvents(client, events);
+      },
+    );
+  }
+}
+
+function mapVaultFile(row: VaultFileRow): VaultFileSnapshot {
+  const file: VaultFileSnapshot = {
+    contentType: row.content_type,
+    createdAt: toIsoString(row.created_at),
+    expectedSizeBytes: Number(row.expected_size_bytes),
+    expiresAt: toIsoString(row.expires_at),
+    fileKind: row.file_kind,
+    fileName: row.file_name,
+    id: row.id,
+    objectKey: row.object_key,
+    status: row.status,
+    updatedAt: toIsoString(row.updated_at),
+    versionNumber: row.version_number,
+    workId: row.work_id,
+    workspaceId: row.workspace_id,
+  };
+
+  if (row.actual_size_bytes !== null) {
+    file.actualSizeBytes = Number(row.actual_size_bytes);
+  }
+
+  if (row.client_sha256) {
+    file.clientSha256 = row.client_sha256;
+  }
+
+  if (row.failure_code) {
+    file.failureCode = row.failure_code;
+  }
+
+  if (row.received_at) {
+    file.receivedAt = toIsoString(row.received_at);
+  }
+
+  if (row.sha256) {
+    file.sha256 = row.sha256;
+  }
+
+  return file;
+}

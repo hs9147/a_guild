@@ -8,7 +8,6 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
 import type { AppContext } from "../../app-context.js";
-import { requireWorkspaceId } from "../works/routes.js";
 
 const recordDetectionSchema = z.object({
   detectedAt: z.iso.datetime().optional(),
@@ -44,7 +43,11 @@ export function registerMonitoringRoutes(
   app.get<{ Querystring: { workId?: string } }>(
     "/v1/detections",
     async (request): Promise<ListDetectionsResponse> => {
-      const workspaceId = requireWorkspaceId(request);
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
       const query = listDetectionsSchema.parse(request.query);
       const items = await context.monitoringService.list(
         workspaceId,
@@ -58,7 +61,11 @@ export function registerMonitoringRoutes(
   app.post<{ Body: RecordDetectionRequest }>(
     "/v1/detections",
     async (request, reply): Promise<DetectionResponse> => {
-      const workspaceId = requireWorkspaceId(request);
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
       const input = recordDetectionSchema.parse(request.body);
       const detection = await context.monitoringService.record({
         ...(input.detectedAt ? { detectedAt: input.detectedAt } : {}),
@@ -89,7 +96,11 @@ export function registerMonitoringRoutes(
   }>(
     "/v1/detections/:detectionId/review",
     async (request): Promise<DetectionResponse> => {
-      const workspaceId = requireWorkspaceId(request);
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
       const { detectionId } = detectionParamsSchema.parse(request.params);
       const input = reviewDetectionSchema.parse(request.body);
 

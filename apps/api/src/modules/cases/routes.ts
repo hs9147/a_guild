@@ -8,7 +8,6 @@ import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 
 import type { AppContext } from "../../app-context.js";
-import { requireWorkspaceId } from "../works/routes.js";
 
 const createCaseSchema = z.object({
   detectionId: z.string().min(1).max(200),
@@ -37,7 +36,11 @@ export function registerCaseRoutes(
   app.get(
     "/v1/cases",
     async (request): Promise<ListCasesResponse> => {
-      const workspaceId = requireWorkspaceId(request);
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
       const items = await context.caseService.list(workspaceId);
 
       return { items, nextCursor: null };
@@ -47,7 +50,11 @@ export function registerCaseRoutes(
   app.post<{ Body: CreateCaseRequest }>(
     "/v1/cases",
     async (request, reply): Promise<RightsCaseResponse> => {
-      const workspaceId = requireWorkspaceId(request);
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
       const input = createCaseSchema.parse(request.body);
       const existingCases = await context.caseService.list(workspaceId);
       const existed = existingCases.some(
@@ -69,7 +76,11 @@ export function registerCaseRoutes(
   }>(
     "/v1/cases/:caseId/status",
     async (request): Promise<RightsCaseResponse> => {
-      const workspaceId = requireWorkspaceId(request);
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
       const { caseId } = caseParamsSchema.parse(request.params);
       const input = updateCaseStatusSchema.parse(request.body);
 

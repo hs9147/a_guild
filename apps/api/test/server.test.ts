@@ -1,4 +1,7 @@
+import { createHash } from "node:crypto";
+
 import type {
+  CreateVaultUploadResponse,
   DetectionResponse,
   RightsCaseResponse,
   WorkResponse,
@@ -165,6 +168,80 @@ describe("API server", () => {
       timeline: expect.arrayContaining([
         expect.objectContaining({ toStatus: "reviewing" }),
       ]),
+    });
+  });
+
+  it("creates, receives and verifies a quarantined Vault file", async () => {
+    const app = createServer();
+    apps.push(app);
+    const workspaceHeaders = {
+      "x-workspace-id": "workspace-vault",
+    };
+    const createdWork = await app.inject({
+      body: { title: "원본 보관 작품" },
+      headers: workspaceHeaders,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const work = createdWork.json<WorkResponse>();
+    const bytes = Buffer.from("verified-image-bytes");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const createdUpload = await app.inject({
+      body: {
+        clientSha256: sha256,
+        contentType: "image/png",
+        fileKind: "source",
+        fileName: "../원본.png",
+        sizeBytes: bytes.byteLength,
+      },
+      headers: workspaceHeaders,
+      method: "POST",
+      url: `/v1/works/${work.id}/uploads`,
+    });
+    const upload =
+      createdUpload.json<CreateVaultUploadResponse>();
+    const transferred = await app.inject({
+      headers: {
+        "content-type": "application/octet-stream",
+        ...workspaceHeaders,
+      },
+      method: "PUT",
+      payload: bytes,
+      url: upload.target.url,
+    });
+    const completed = await app.inject({
+      headers: workspaceHeaders,
+      method: "POST",
+      url: `/v1/vault/uploads/${upload.file.id}/complete`,
+    });
+    const listed = await app.inject({
+      headers: workspaceHeaders,
+      method: "GET",
+      url: `/v1/works/${work.id}/files`,
+    });
+
+    expect(createdUpload.statusCode).toBe(201);
+    expect(upload.target).toMatchObject({
+      headers: { "content-type": "application/octet-stream" },
+      method: "PUT",
+    });
+    expect(transferred.statusCode).toBe(204);
+    expect(completed.statusCode).toBe(200);
+    expect(completed.json()).toMatchObject({
+      actualSizeBytes: bytes.byteLength,
+      fileName: "원본.png",
+      sha256,
+      status: "quarantined",
+    });
+    expect(completed.json()).not.toHaveProperty("objectKey");
+    expect(listed.json()).toMatchObject({
+      items: [
+        expect.objectContaining({
+          id: upload.file.id,
+          status: "quarantined",
+        }),
+      ],
+      nextCursor: null,
     });
   });
 });
