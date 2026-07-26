@@ -131,13 +131,14 @@ apps/
 packages/
 ├── contracts/       API·작업 메시지 계약
 ├── domain/          작품·탐지·사건 모델, 서비스와 포트
-└── infrastructure/  개발용 인메모리 어댑터
+└── infrastructure/  인메모리·PostgreSQL 어댑터와 마이그레이션
 
 docs/
 ├── artist-guild-product-plan.md
 ├── solution-proposal.md
 ├── system-architecture.md
 ├── core-rights-workflow.md
+├── database-schema.md
 ├── postgres-persistence.md
 └── implementation-skeleton.md
 ```
@@ -157,5 +158,6 @@ docs/
 - [솔루션 제안서](./docs/solution-proposal.md)
 - [시스템 아키텍처](./docs/system-architecture.md)
 - [핵심 권리 관리 흐름](./docs/core-rights-workflow.md)
+- [데이터베이스 스키마](./docs/database-schema.md)
 - [PostgreSQL 영속화](./docs/postgres-persistence.md)
-- [기본 골격 구현 현황](./docs/implementation-skeleton.md)
+- [구현 현황](./docs/implementation-skeleton.md)

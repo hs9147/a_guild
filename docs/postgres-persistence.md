@@ -7,6 +7,8 @@
 | 드라이버 | node-postgres |
 | 로컬 버전 | PostgreSQL 17 |
 
+컬럼·관계·제약조건의 전체 데이터 사전은 [데이터베이스 스키마](./database-schema.md)를 참고한다.
+
 ## 구성
 
 API는 `DATABASE_URL` 유무에 따라 저장소를 선택한다.
@@ -47,7 +49,7 @@ flowchart LR
 
 - `schema_migrations` 테이블로 적용 이력 관리
 - PostgreSQL advisory transaction lock으로 동시 실행 직렬화
-- 마이그레이션 단위 트랜잭션
+- 미적용 마이그레이션 실행 배치의 단일 트랜잭션
 - 이미 적용된 마이그레이션 건너뛰기
 
 현재 마이그레이션:
@@ -91,3 +93,9 @@ pnpm test:postgres
 3. 데이터베이스 역할과 작업공간 RLS
 4. 연결 실패·마이그레이션 실패에 대한 배포 상태 검사
 5. 백업·복구와 마이그레이션 롤백 운영 절차
+
+## 관련 문서
+
+- [구현 현황](./implementation-skeleton.md)
+- [데이터베이스 스키마](./database-schema.md)
+- [핵심 권리 관리 흐름](./core-rights-workflow.md)
