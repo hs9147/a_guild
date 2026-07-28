@@ -184,7 +184,12 @@ describe("API server", () => {
       url: "/v1/works",
     });
     const work = createdWork.json<WorkResponse>();
-    const bytes = Buffer.from("verified-image-bytes");
+    const bytes = Buffer.concat([
+      Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      ]),
+      Buffer.from("verified-image-bytes"),
+    ]);
     const sha256 = createHash("sha256").update(bytes).digest("hex");
     const createdUpload = await app.inject({
       body: {
@@ -229,6 +234,7 @@ describe("API server", () => {
     expect(completed.statusCode).toBe(200);
     expect(completed.json()).toMatchObject({
       actualSizeBytes: bytes.byteLength,
+      detectedContentType: "image/png",
       fileName: "원본.png",
       sha256,
       status: "quarantined",
@@ -242,6 +248,59 @@ describe("API server", () => {
         }),
       ],
       nextCursor: null,
+    });
+  });
+
+  it("rejects a file whose signature differs from its declared MIME", async () => {
+    const app = createServer();
+    apps.push(app);
+    const workspaceHeaders = {
+      "x-workspace-id": "workspace-vault-signature",
+    };
+    const createdWork = await app.inject({
+      body: { title: "시그니처 검사 작품" },
+      headers: workspaceHeaders,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const work = createdWork.json<WorkResponse>();
+    const bytes = Buffer.from("%PDF-1.7\ncontent");
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const createdUpload = await app.inject({
+      body: {
+        clientSha256: sha256,
+        contentType: "image/png",
+        fileKind: "source",
+        fileName: "disguised.png",
+        sizeBytes: bytes.byteLength,
+      },
+      headers: workspaceHeaders,
+      method: "POST",
+      url: `/v1/works/${work.id}/uploads`,
+    });
+    const upload =
+      createdUpload.json<CreateVaultUploadResponse>();
+
+    await app.inject({
+      headers: {
+        "content-type": "application/octet-stream",
+        ...workspaceHeaders,
+      },
+      method: "PUT",
+      payload: bytes,
+      url: upload.target.url,
+    });
+    const completed = await app.inject({
+      headers: workspaceHeaders,
+      method: "POST",
+      url: `/v1/vault/uploads/${upload.file.id}/complete`,
+    });
+
+    expect(completed.statusCode).toBe(200);
+    expect(completed.json()).toMatchObject({
+      detectedContentType: "application/pdf",
+      failureCode: "file_signature_mismatch",
+      status: "rejected",
     });
   });
 });

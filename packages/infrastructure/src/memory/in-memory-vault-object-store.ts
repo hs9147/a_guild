@@ -6,7 +6,10 @@ import type {
   VaultObjectInspection,
   VaultObjectStore,
 } from "@artist-guild/domain";
-import { VaultObjectNotFoundError } from "@artist-guild/domain";
+import {
+  VAULT_SIGNATURE_SAMPLE_SIZE,
+  VaultObjectNotFoundError,
+} from "@artist-guild/domain";
 import type { VaultUploadTargetResponse } from "@artist-guild/contracts";
 
 interface StoredObject {
@@ -43,9 +46,28 @@ export class InMemoryVaultObjectStore implements VaultObjectStore {
 
     return {
       contentType: object.contentType,
+      headBytes: object.body.slice(0, VAULT_SIGNATURE_SAMPLE_SIZE),
       sha256: createHash("sha256").update(object.body).digest("hex"),
       sizeBytes: object.body.byteLength,
     };
+  }
+
+  async readObject(
+    objectKey: string,
+  ): Promise<AsyncIterable<Uint8Array>> {
+    const object = this.objects.get(objectKey);
+
+    if (!object) {
+      throw new VaultObjectNotFoundError(
+        "인메모리 Vault 객체를 찾을 수 없습니다.",
+      );
+    }
+
+    const body = Uint8Array.from(object.body);
+
+    return (async function* () {
+      yield body;
+    })();
   }
 
   async putObject(input: PutVaultObjectInput): Promise<void> {

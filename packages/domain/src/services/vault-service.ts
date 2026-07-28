@@ -20,6 +20,7 @@ import {
   type VaultObjectStore,
 } from "../ports/vault-object-store.js";
 import type { WorkRepository } from "../ports/work-repository.js";
+import { detectVaultContentType } from "./vault-file-signature.js";
 
 export interface CreateVaultUploadCommand
   extends CreateVaultUploadRequest {
@@ -184,7 +185,18 @@ export class VaultService {
       throw error;
     }
 
-    file.recordInspection(inspection, this.dependencies);
+    const detectedContentType = detectVaultContentType(
+      inspection.headBytes,
+    );
+    file.recordInspection(
+      {
+        contentType: inspection.contentType,
+        detectedContentType,
+        sha256: inspection.sha256,
+        sizeBytes: inspection.sizeBytes,
+      },
+      this.dependencies,
+    );
     const updated = file.snapshot();
     const events =
       updated.status === "quarantined" &&
@@ -197,6 +209,8 @@ export class VaultService {
                 aggregateType: "vault_file",
                 occurredAt: updated.receivedAt,
                 payload: {
+                  detectedContentType:
+                    updated.detectedContentType,
                   fileKind: updated.fileKind,
                   workId: updated.workId,
                 },

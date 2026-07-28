@@ -9,6 +9,14 @@ export const IDENTITY_WORKSPACE_MIGRATION_ID =
 export const WORKSPACE_RLS_MIGRATION_ID = "006_workspace_rls";
 export const VAULT_FILES_MIGRATION_ID = "007_vault_files";
 export const VAULT_FILES_RLS_MIGRATION_ID = "008_vault_files_rls";
+export const VAULT_SIGNATURE_MIGRATION_ID =
+  "009_vault_file_signatures";
+export const VAULT_MALWARE_SCAN_MIGRATION_ID =
+  "010_vault_malware_scan";
+export const VAULT_FORMAT_VALIDATION_MIGRATION_ID =
+  "011_vault_format_validation";
+export const VAULT_FORMAT_BACKFILL_MIGRATION_ID =
+  "012_vault_format_backfill";
 
 export const CORE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS works (
@@ -285,6 +293,23 @@ CREATE TABLE IF NOT EXISTS vault_files (
   file_kind text NOT NULL CHECK (file_kind IN ('source', 'public')),
   file_name text NOT NULL CHECK (char_length(file_name) BETWEEN 1 AND 255),
   content_type text NOT NULL,
+  detected_content_type text CHECK (
+    detected_content_type IS NULL OR
+    char_length(detected_content_type) BETWEEN 1 AND 255
+  ),
+  format_validation_completed_at timestamptz,
+  format_validator text CHECK (
+    format_validator IS NULL OR
+    char_length(format_validator) BETWEEN 1 AND 100
+  ),
+  malware_scan_completed_at timestamptz,
+  malware_scanner text CHECK (
+    malware_scanner IS NULL OR char_length(malware_scanner) BETWEEN 1 AND 100
+  ),
+  malware_threat_name text CHECK (
+    malware_threat_name IS NULL OR
+    char_length(malware_threat_name) BETWEEN 1 AND 255
+  ),
   object_key text NOT NULL UNIQUE,
   expected_size_bytes bigint NOT NULL CHECK (expected_size_bytes > 0),
   actual_size_bytes bigint CHECK (
@@ -297,20 +322,84 @@ CREATE TABLE IF NOT EXISTS vault_files (
     sha256 IS NULL OR sha256 ~ '^[0-9a-f]{64}$'
   ),
   status text NOT NULL CHECK (
-    status IN ('pending_upload', 'quarantined', 'rejected')
+    status IN (
+      'pending_upload',
+      'quarantined',
+      'verified',
+      'validated',
+      'rejected'
+    )
   ),
   failure_code text CHECK (
     failure_code IS NULL OR failure_code IN (
       'upload_expired',
       'size_mismatch',
       'content_type_mismatch',
-      'checksum_mismatch'
+      'checksum_mismatch',
+      'file_signature_unrecognized',
+      'file_signature_mismatch',
+      'malware_detected',
+      'file_structure_invalid',
+      'polyglot_suspected'
     )
   ),
   expires_at timestamptz NOT NULL,
   received_at timestamptz,
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL,
+  CONSTRAINT vault_files_malware_scan_result_check CHECK (
+    (
+      status NOT IN ('verified', 'validated') OR (
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        failure_code IS NULL
+      )
+    ) AND (
+      failure_code <> 'malware_detected' OR (
+        status = 'rejected' AND
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        malware_threat_name IS NOT NULL
+      )
+    )
+  ),
+  CONSTRAINT vault_files_format_validation_result_check CHECK (
+    (
+      (
+        format_validation_completed_at IS NULL AND
+        format_validator IS NULL
+      ) OR (
+        format_validation_completed_at IS NOT NULL AND
+        format_validator IS NOT NULL
+      )
+    ) AND (
+      status <> 'validated' OR (
+        format_validation_completed_at IS NOT NULL AND
+        format_validator IS NOT NULL AND
+        failure_code IS NULL
+      )
+    ) AND (
+      format_validation_completed_at IS NULL OR
+      status = 'validated' OR (
+        status = 'rejected' AND
+        failure_code IN (
+          'file_structure_invalid',
+          'polyglot_suspected'
+        )
+      )
+    ) AND (
+      failure_code NOT IN (
+        'file_structure_invalid',
+        'polyglot_suspected'
+      ) OR (
+        status = 'rejected' AND
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        format_validation_completed_at IS NOT NULL AND
+        format_validator IS NOT NULL
+      )
+    )
+  ),
   UNIQUE (workspace_id, id),
   UNIQUE (workspace_id, work_id, version_number),
   FOREIGN KEY (workspace_id, work_id)
@@ -323,7 +412,7 @@ CREATE INDEX IF NOT EXISTS vault_files_work_version_idx
 
 CREATE INDEX IF NOT EXISTS vault_files_processing_idx
   ON vault_files (status, updated_at ASC)
-  WHERE status IN ('pending_upload', 'quarantined');
+  WHERE status IN ('pending_upload', 'quarantined', 'verified');
 
 ALTER TABLE outbox_events
   DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
@@ -344,4 +433,232 @@ CREATE POLICY vault_files_workspace_isolation ON vault_files
   WITH CHECK (
     workspace_id = nullif(current_setting('app.workspace_id', true), '')
   );
+`;
+
+export const VAULT_SIGNATURE_SQL = `
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS detected_content_type text;
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_detected_content_type_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_detected_content_type_check CHECK (
+    detected_content_type IS NULL OR
+    char_length(detected_content_type) BETWEEN 1 AND 255
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_failure_code_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_failure_code_check CHECK (
+    failure_code IS NULL OR failure_code IN (
+      'upload_expired',
+      'size_mismatch',
+      'content_type_mismatch',
+      'checksum_mismatch',
+      'file_signature_unrecognized',
+      'file_signature_mismatch'
+    )
+  );
+`;
+
+export const VAULT_MALWARE_SCAN_SQL = `
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS malware_scan_completed_at timestamptz;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS malware_scanner text;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS malware_threat_name text;
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_malware_scanner_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_malware_scanner_check CHECK (
+    malware_scanner IS NULL OR
+    char_length(malware_scanner) BETWEEN 1 AND 100
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_malware_threat_name_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_malware_threat_name_check CHECK (
+    malware_threat_name IS NULL OR
+    char_length(malware_threat_name) BETWEEN 1 AND 255
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_status_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_status_check CHECK (
+    status IN ('pending_upload', 'quarantined', 'verified', 'rejected')
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_failure_code_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_failure_code_check CHECK (
+    failure_code IS NULL OR failure_code IN (
+      'upload_expired',
+      'size_mismatch',
+      'content_type_mismatch',
+      'checksum_mismatch',
+      'file_signature_unrecognized',
+      'file_signature_mismatch',
+      'malware_detected'
+    )
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_malware_scan_result_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_malware_scan_result_check CHECK (
+    (
+      status <> 'verified' OR (
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        failure_code IS NULL
+      )
+    ) AND (
+      failure_code <> 'malware_detected' OR (
+        status = 'rejected' AND
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        malware_threat_name IS NOT NULL
+      )
+    )
+  );
+`;
+
+export const VAULT_FORMAT_VALIDATION_SQL = `
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS format_validation_completed_at timestamptz;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS format_validator text;
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_format_validator_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_format_validator_check CHECK (
+    format_validator IS NULL OR
+    char_length(format_validator) BETWEEN 1 AND 100
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_status_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_status_check CHECK (
+    status IN (
+      'pending_upload',
+      'quarantined',
+      'verified',
+      'validated',
+      'rejected'
+    )
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_failure_code_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_failure_code_check CHECK (
+    failure_code IS NULL OR failure_code IN (
+      'upload_expired',
+      'size_mismatch',
+      'content_type_mismatch',
+      'checksum_mismatch',
+      'file_signature_unrecognized',
+      'file_signature_mismatch',
+      'malware_detected',
+      'file_structure_invalid',
+      'polyglot_suspected'
+    )
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_malware_scan_result_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_malware_scan_result_check CHECK (
+    (
+      status NOT IN ('verified', 'validated') OR (
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        failure_code IS NULL
+      )
+    ) AND (
+      failure_code <> 'malware_detected' OR (
+        status = 'rejected' AND
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        malware_threat_name IS NOT NULL
+      )
+    )
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_format_validation_result_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_format_validation_result_check CHECK (
+    (
+      (
+        format_validation_completed_at IS NULL AND
+        format_validator IS NULL
+      ) OR (
+        format_validation_completed_at IS NOT NULL AND
+        format_validator IS NOT NULL
+      )
+    ) AND (
+      status <> 'validated' OR (
+        format_validation_completed_at IS NOT NULL AND
+        format_validator IS NOT NULL AND
+        failure_code IS NULL
+      )
+    ) AND (
+      format_validation_completed_at IS NULL OR
+      status = 'validated' OR (
+        status = 'rejected' AND
+        failure_code IN (
+          'file_structure_invalid',
+          'polyglot_suspected'
+        )
+      )
+    ) AND (
+      failure_code NOT IN (
+        'file_structure_invalid',
+        'polyglot_suspected'
+      ) OR (
+        status = 'rejected' AND
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        format_validation_completed_at IS NOT NULL AND
+        format_validator IS NOT NULL
+      )
+    )
+  );
+
+DROP INDEX IF EXISTS vault_files_processing_idx;
+
+CREATE INDEX vault_files_processing_idx
+  ON vault_files (status, updated_at ASC)
+  WHERE status IN ('pending_upload', 'quarantined', 'verified');
+`;
+
+export const VAULT_FORMAT_BACKFILL_SQL = `
+CREATE INDEX IF NOT EXISTS outbox_vault_verified_backfill_idx
+  ON outbox_events (occurred_at ASC, id ASC)
+  WHERE event_type = 'vault.file.verified'
+    AND aggregate_type = 'vault_file';
 `;

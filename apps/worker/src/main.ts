@@ -1,20 +1,36 @@
 import {
   IdempotentEventConsumer,
   OutboxDispatcher,
-  type OutboxEvent,
+  VaultFormatValidationBackfill,
+  VaultFormatValidationService,
+  VaultMalwareScanService,
+  type OutboxEventHandler,
   type OutboxPublisher,
 } from "@artist-guild/domain";
 import {
+  ClamAvMalwareScanner,
   createPostgresPool,
+  JpegStructureValidator,
+  PdfSandboxServiceValidator,
+  PdfSandboxValidator,
   PostgresInboxRepository,
   PostgresOutboxRepository,
+  PostgresVaultFileRepository,
+  PostgresVaultFormatValidationBackfillRepository,
+  PngStructureValidator,
+  PsdStructureValidator,
+  RandomIdGenerator,
   runPostgresMigrations,
+  S3VaultObjectStore,
   SystemClock,
+  TiffStructureValidator,
+  WebpStructureValidator,
 } from "@artist-guild/infrastructure";
 import { SqsOutboxConsumer } from "@artist-guild/infrastructure/aws/sqs-outbox-consumer";
 import { SqsOutboxPublisher } from "@artist-guild/infrastructure/aws/sqs-outbox-publisher";
 
 import { handleMonitorWork } from "./handlers/monitor-work.js";
+import { createIntegrationEventHandler } from "./integration-event-handler.js";
 import { JsonLineOutboxPublisher } from "./outbox-publisher.js";
 import { WorkerRuntime } from "./runtime.js";
 
@@ -31,18 +47,56 @@ const outboxPublisherName = process.env.OUTBOX_QUEUE_URL
   : "json-lines";
 const workerId =
   process.env.OUTBOX_WORKER_ID ?? `worker-${process.pid}`;
+const consumerName =
+  process.env.INBOX_CONSUMER_NAME ?? "artist-guild-worker";
 let pool: ReturnType<typeof createPostgresPool> | undefined;
 let inboxPollingTimer: NodeJS.Timeout | undefined;
 let outboxPollingTimer: NodeJS.Timeout | undefined;
+let vaultFormatBackfillPollingTimer:
+  | NodeJS.Timeout
+  | undefined;
 let heartbeat: NodeJS.Timeout | undefined;
 let shuttingDown = false;
 
 const dispatcher = databaseUrl
   ? await createDispatcher(databaseUrl)
   : undefined;
+const vaultScanService = pool
+  ? createVaultMalwareScanService(pool)
+  : undefined;
+const vaultFormatValidationService = pool
+  ? createVaultFormatValidationService(pool)
+  : undefined;
+const integrationEventHandler = createIntegrationEventHandler({
+  log: (entry) => {
+    process.stdout.write(`${JSON.stringify(entry)}\n`);
+  },
+  ...(vaultFormatValidationService
+    ? { vaultFormatValidationService }
+    : {}),
+  ...(vaultScanService ? { vaultScanService } : {}),
+});
+const integrationEventProcessor = pool
+  ? createIntegrationEventProcessor(
+      pool,
+      integrationEventHandler,
+    )
+  : undefined;
 const inboxConsumer =
-  pool && inboxQueueUrl
-    ? createInboxConsumer(pool, inboxQueueUrl)
+  integrationEventProcessor && inboxQueueUrl
+    ? createInboxConsumer(
+        inboxQueueUrl,
+        integrationEventProcessor,
+      )
+    : undefined;
+const vaultFormatBackfill =
+  pool &&
+  integrationEventProcessor &&
+  vaultFormatValidationService
+    ? createVaultFormatBackfill(
+        pool,
+        integrationEventProcessor,
+      )
     : undefined;
 
 process.stdout.write(
@@ -53,6 +107,16 @@ process.stdout.write(
     outboxEnabled: Boolean(dispatcher),
     outboxPublisher: dispatcher ? outboxPublisherName : "disabled",
     pollIntervalMs,
+    vaultFormatBackfillEnabled: Boolean(vaultFormatBackfill),
+    vaultScanEnabled: Boolean(vaultScanService),
+    pdfSandbox: vaultFormatValidationService
+      ? process.env.PDF_SANDBOX_SERVICE_URL?.trim()
+        ? "container"
+        : "local-process"
+      : "disabled",
+    vaultFormatValidationEnabled: Boolean(
+      vaultFormatValidationService,
+    ),
   })}\n`,
 );
 
@@ -62,6 +126,10 @@ if (dispatcher) {
 
 if (inboxConsumer) {
   scheduleInboxPoll(inboxConsumer, 0);
+}
+
+if (vaultFormatBackfill) {
+  scheduleVaultFormatBackfillPoll(vaultFormatBackfill, 0);
 }
 
 heartbeat = setInterval(() => {
@@ -108,16 +176,16 @@ async function createDispatcher(
   );
 }
 
-function createInboxConsumer(
+function createIntegrationEventProcessor(
   databasePool: ReturnType<typeof createPostgresPool>,
-  queueUrl: string,
-): SqsOutboxConsumer {
-  const processor = new IdempotentEventConsumer(
+  handler: OutboxEventHandler,
+): IdempotentEventConsumer {
+  return new IdempotentEventConsumer(
     new PostgresInboxRepository(databasePool),
-    handleIntegrationEvent,
+    handler,
     new SystemClock(),
-    process.env.INBOX_CONSUMER_NAME ?? "artist-guild-worker",
-    `${workerId}-inbox`,
+    consumerName,
+    `${workerId}-events`,
     {
       leaseDurationMs: positiveInteger(
         process.env.INBOX_LEASE_DURATION_MS,
@@ -125,7 +193,12 @@ function createInboxConsumer(
       ),
     },
   );
+}
 
+function createInboxConsumer(
+  queueUrl: string,
+  processor: IdempotentEventConsumer,
+): SqsOutboxConsumer {
   return new SqsOutboxConsumer(queueUrl, processor, {
     ...(process.env.AWS_REGION
       ? { region: process.env.AWS_REGION }
@@ -158,15 +231,331 @@ function createInboxConsumer(
   });
 }
 
-async function handleIntegrationEvent(
-  event: OutboxEvent,
-): Promise<void> {
-  process.stdout.write(
-    `${JSON.stringify({
-      event: "integration_event_handled",
-      message: event,
-    })}\n`,
+function createVaultFormatBackfill(
+  databasePool: ReturnType<typeof createPostgresPool>,
+  processor: IdempotentEventConsumer,
+): VaultFormatValidationBackfill {
+  return new VaultFormatValidationBackfill(
+    new PostgresVaultFormatValidationBackfillRepository(
+      databasePool,
+    ),
+    processor,
+    new SystemClock(),
+    consumerName,
+    {
+      batchSize: positiveInteger(
+        process.env.VAULT_FORMAT_BACKFILL_BATCH_SIZE,
+        10,
+      ),
+      maxAttempts: positiveInteger(
+        process.env.VAULT_FORMAT_BACKFILL_MAX_ATTEMPTS,
+        5,
+      ),
+      onError: (error, eventId) => {
+        process.stderr.write(
+          `${JSON.stringify({
+            error:
+              error instanceof Error
+                ? error.message
+                : String(error),
+            event: "vault_format_backfill_event_failed",
+            eventId,
+          })}\n`,
+        );
+      },
+      retryDelayMs: positiveInteger(
+        process.env.VAULT_FORMAT_BACKFILL_RETRY_DELAY_MS,
+        30_000,
+      ),
+    },
   );
+}
+
+function createVaultMalwareScanService(
+  databasePool: ReturnType<typeof createPostgresPool>,
+): VaultMalwareScanService | undefined {
+  const bucket = process.env.VAULT_SOURCE_BUCKET?.trim();
+  const clamAvHost = process.env.CLAMAV_HOST?.trim();
+
+  if (!bucket || !clamAvHost) {
+    return undefined;
+  }
+
+  return new VaultMalwareScanService(
+    new PostgresVaultFileRepository(databasePool),
+    createVaultObjectStore(bucket),
+    new ClamAvMalwareScanner({
+      host: clamAvHost,
+      maxStreamBytes: positiveInteger(
+        process.env.CLAMAV_MAX_STREAM_BYTES,
+        100 * 1024 * 1024,
+      ),
+      port: positiveInteger(process.env.CLAMAV_PORT, 3_310),
+      timeoutMs: positiveInteger(
+        process.env.CLAMAV_TIMEOUT_MS,
+        120_000,
+      ),
+    }),
+    {
+      clock: new SystemClock(),
+      ids: new RandomIdGenerator(),
+    },
+  );
+}
+
+function createVaultFormatValidationService(
+  databasePool: ReturnType<typeof createPostgresPool>,
+): VaultFormatValidationService | undefined {
+  const bucket = process.env.VAULT_SOURCE_BUCKET?.trim();
+
+  if (!bucket) {
+    return undefined;
+  }
+
+  return new VaultFormatValidationService(
+    new PostgresVaultFileRepository(databasePool),
+    createVaultObjectStore(bucket),
+    [
+      new JpegStructureValidator({
+        maxHeight: positiveInteger(
+          process.env.JPEG_MAX_HEIGHT,
+          32_768,
+        ),
+        maxMarkers: positiveInteger(
+          process.env.JPEG_MAX_MARKERS,
+          10_000,
+        ),
+        maxPixels: positiveInteger(
+          process.env.JPEG_MAX_PIXELS,
+          100_000_000,
+        ),
+        maxSegmentBytes: positiveInteger(
+          process.env.JPEG_MAX_SEGMENT_BYTES,
+          16 * 1024 * 1024,
+        ),
+        maxStreamBytes: positiveInteger(
+          process.env.JPEG_MAX_STREAM_BYTES,
+          100 * 1024 * 1024,
+        ),
+        maxWidth: positiveInteger(
+          process.env.JPEG_MAX_WIDTH,
+          32_768,
+        ),
+      }),
+      createPdfFormatValidator(),
+      new PngStructureValidator({
+        maxChunkBytes: positiveInteger(
+          process.env.PNG_MAX_CHUNK_BYTES,
+          64 * 1024 * 1024,
+        ),
+        maxChunks: positiveInteger(
+          process.env.PNG_MAX_CHUNKS,
+          10_000,
+        ),
+        maxHeight: positiveInteger(
+          process.env.PNG_MAX_HEIGHT,
+          32_768,
+        ),
+        maxPixels: positiveInteger(
+          process.env.PNG_MAX_PIXELS,
+          100_000_000,
+        ),
+        maxStreamBytes: positiveInteger(
+          process.env.PNG_MAX_STREAM_BYTES,
+          100 * 1024 * 1024,
+        ),
+        maxWidth: positiveInteger(
+          process.env.PNG_MAX_WIDTH,
+          32_768,
+        ),
+      }),
+      new PsdStructureValidator({
+        maxColorModeBytes: positiveInteger(
+          process.env.PSD_MAX_COLOR_MODE_BYTES,
+          16 * 1024 * 1024,
+        ),
+        maxDecodedBytes: positiveInteger(
+          process.env.PSD_MAX_DECODED_BYTES,
+          512 * 1024 * 1024,
+        ),
+        maxHeight: positiveInteger(
+          process.env.PSD_MAX_HEIGHT,
+          30_000,
+        ),
+        maxLayerMaskBytes: positiveInteger(
+          process.env.PSD_MAX_LAYER_MASK_BYTES,
+          64 * 1024 * 1024,
+        ),
+        maxPixels: positiveInteger(
+          process.env.PSD_MAX_PIXELS,
+          100_000_000,
+        ),
+        maxResourceBlocks: positiveInteger(
+          process.env.PSD_MAX_RESOURCE_BLOCKS,
+          10_000,
+        ),
+        maxResourceBytes: positiveInteger(
+          process.env.PSD_MAX_RESOURCE_BYTES,
+          64 * 1024 * 1024,
+        ),
+        maxRleRows: positiveInteger(
+          process.env.PSD_MAX_RLE_ROWS,
+          1_000_000,
+        ),
+        maxStreamBytes: positiveInteger(
+          process.env.PSD_MAX_STREAM_BYTES,
+          100 * 1024 * 1024,
+        ),
+        maxWidth: positiveInteger(
+          process.env.PSD_MAX_WIDTH,
+          30_000,
+        ),
+      }),
+      new TiffStructureValidator({
+        maxEntryValueBytes: positiveInteger(
+          process.env.TIFF_MAX_ENTRY_VALUE_BYTES,
+          64 * 1024 * 1024,
+        ),
+        maxHeight: positiveInteger(
+          process.env.TIFF_MAX_HEIGHT,
+          32_768,
+        ),
+        maxIfdEntries: positiveInteger(
+          process.env.TIFF_MAX_IFD_ENTRIES,
+          4_096,
+        ),
+        maxIfds: positiveInteger(
+          process.env.TIFF_MAX_IFDS,
+          64,
+        ),
+        maxPixels: positiveInteger(
+          process.env.TIFF_MAX_PIXELS,
+          100_000_000,
+        ),
+        maxStreamBytes: positiveInteger(
+          process.env.TIFF_MAX_STREAM_BYTES,
+          100 * 1024 * 1024,
+        ),
+        maxWidth: positiveInteger(
+          process.env.TIFF_MAX_WIDTH,
+          32_768,
+        ),
+      }),
+      new WebpStructureValidator({
+        maxAnimationDecodedPixels: positiveInteger(
+          process.env.WEBP_MAX_ANIMATION_DECODED_PIXELS,
+          500_000_000,
+        ),
+        maxAnimationDurationMs: positiveInteger(
+          process.env.WEBP_MAX_ANIMATION_DURATION_MS,
+          5 * 60_000,
+        ),
+        maxAnimationFrames: positiveInteger(
+          process.env.WEBP_MAX_ANIMATION_FRAMES,
+          500,
+        ),
+        maxChunkBytes: positiveInteger(
+          process.env.WEBP_MAX_CHUNK_BYTES,
+          64 * 1024 * 1024,
+        ),
+        maxChunks: positiveInteger(
+          process.env.WEBP_MAX_CHUNKS,
+          10_000,
+        ),
+        maxHeight: positiveInteger(
+          process.env.WEBP_MAX_HEIGHT,
+          32_768,
+        ),
+        maxPixels: positiveInteger(
+          process.env.WEBP_MAX_PIXELS,
+          100_000_000,
+        ),
+        maxStreamBytes: positiveInteger(
+          process.env.WEBP_MAX_STREAM_BYTES,
+          100 * 1024 * 1024,
+        ),
+        maxWidth: positiveInteger(
+          process.env.WEBP_MAX_WIDTH,
+          32_768,
+        ),
+      }),
+    ],
+    {
+      clock: new SystemClock(),
+      ids: new RandomIdGenerator(),
+    },
+  );
+}
+
+function createPdfFormatValidator():
+  | PdfSandboxServiceValidator
+  | PdfSandboxValidator {
+  const serviceUrl =
+    process.env.PDF_SANDBOX_SERVICE_URL?.trim();
+
+  if (serviceUrl) {
+    const authToken =
+      process.env.PDF_SANDBOX_AUTH_TOKEN?.trim();
+
+    return new PdfSandboxServiceValidator(serviceUrl, {
+      ...(authToken ? { authToken } : {}),
+      timeoutMs: positiveInteger(
+        process.env.PDF_SANDBOX_SERVICE_TIMEOUT_MS,
+        60_000,
+      ),
+    });
+  }
+
+  return new PdfSandboxValidator({
+    maxHeapMb: positiveInteger(
+      process.env.PDF_MAX_HEAP_MB,
+      256,
+    ),
+    maxImagePixels: positiveInteger(
+      process.env.PDF_MAX_IMAGE_PIXELS,
+      100_000_000,
+    ),
+    maxOperators: positiveInteger(
+      process.env.PDF_MAX_OPERATORS,
+      1_000_000,
+    ),
+    maxPageDimension: positiveInteger(
+      process.env.PDF_MAX_PAGE_DIMENSION,
+      20_000,
+    ),
+    maxPages: positiveInteger(
+      process.env.PDF_MAX_PAGES,
+      500,
+    ),
+    maxStreamBytes: positiveInteger(
+      process.env.PDF_MAX_STREAM_BYTES,
+      100 * 1024 * 1024,
+    ),
+    timeoutMs: positiveInteger(
+      process.env.PDF_SANDBOX_TIMEOUT_MS,
+      30_000,
+    ),
+  });
+}
+
+function createVaultObjectStore(bucket: string): S3VaultObjectStore {
+  return new S3VaultObjectStore(bucket, {
+    ...(process.env.AWS_REGION
+      ? { region: process.env.AWS_REGION }
+      : {}),
+    ...(process.env.VAULT_EXPECTED_BUCKET_OWNER
+      ? {
+          expectedBucketOwner:
+            process.env.VAULT_EXPECTED_BUCKET_OWNER,
+        }
+      : {}),
+    ...(process.env.VAULT_S3_ENDPOINT
+      ? { endpoint: process.env.VAULT_S3_ENDPOINT }
+      : {}),
+    ...(process.env.VAULT_S3_FORCE_PATH_STYLE === "true"
+      ? { forcePathStyle: true }
+      : {}),
+  });
 }
 
 function createOutboxPublisher(): OutboxPublisher {
@@ -202,6 +591,16 @@ function scheduleInboxPoll(
 ): void {
   inboxPollingTimer = setTimeout(
     () => void pollInbox(consumer),
+    delayMs,
+  );
+}
+
+function scheduleVaultFormatBackfillPoll(
+  backfill: VaultFormatValidationBackfill,
+  delayMs: number,
+): void {
+  vaultFormatBackfillPollingTimer = setTimeout(
+    () => void pollVaultFormatBackfill(backfill),
     delayMs,
   );
 }
@@ -262,6 +661,37 @@ async function pollOutbox(
   }
 }
 
+async function pollVaultFormatBackfill(
+  backfill: VaultFormatValidationBackfill,
+): Promise<void> {
+  try {
+    const result = await backfill.processBatch();
+
+    if (result.candidates > 0) {
+      process.stdout.write(
+        `${JSON.stringify({
+          event: "vault_format_backfill_batch_processed",
+          ...result,
+        })}\n`,
+      );
+    }
+  } catch (error) {
+    process.stderr.write(
+      `${JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+        event: "vault_format_backfill_poll_failed",
+      })}\n`,
+    );
+  } finally {
+    if (!shuttingDown) {
+      scheduleVaultFormatBackfillPoll(
+        backfill,
+        pollIntervalMs,
+      );
+    }
+  }
+}
+
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) {
     return;
@@ -275,6 +705,10 @@ async function shutdown(signal: string): Promise<void> {
 
   if (inboxPollingTimer) {
     clearTimeout(inboxPollingTimer);
+  }
+
+  if (vaultFormatBackfillPollingTimer) {
+    clearTimeout(vaultFormatBackfillPollingTimer);
   }
 
   if (heartbeat) {

@@ -148,6 +148,8 @@ flowchart TB
         API["모듈형 API 애플리케이션"]
         Scheduler["스케줄러"]
         Worker["비동기 워커"]
+        PdfIngress["PDF streaming ingress"]
+        PdfParser["PDF parser sandbox"]
     end
 
     subgraph Data["데이터 계층"]
@@ -182,6 +184,8 @@ flowchart TB
     Queue --> Worker
     Worker --> DB
     Worker --> Source
+    Worker --> PdfIngress
+    PdfIngress --> PdfParser
     Worker --> Public
     Worker --> Evidence
     Worker --> DetectAPI
@@ -197,6 +201,8 @@ flowchart TB
 | API 애플리케이션 | 인증·인가, 업무 규칙, 트랜잭션, 업로드 권한 | 없음 |
 | 스케줄러 | 모니터링·만료·삭제 작업 생성 | 없음 |
 | 비동기 워커 | 파일 검사, 파생본, 탐지, 캡처, PDF, 알림 | 작업 중 임시 데이터 |
+| PDF streaming ingress | Worker의 PDF stream을 internal parser로 전달 | 없음 |
+| PDF parser sandbox | non-root·read-only·무외부통신 경계에서 제한 PDF.js 파싱 | `/tmp` 16 MiB |
 | PostgreSQL | 메타데이터, 관계, 상태, Outbox, 감사 인덱스 | 영속 |
 | 작업 큐 | 비동기 명령 전달, 재시도, DLQ | 단기 영속 |
 | 원본 저장소 | 비공개 원본과 버전 | 영속 |
@@ -934,6 +940,7 @@ OpenTelemetry 호환 방식으로 로그, 메트릭과 트레이스를 연결한
 apps/
 ├── web/
 ├── api/
+├── pdf-sandbox/
 ├── worker/
 └── scheduler/
 

@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.5 |
-| 기준일 | 2026-07-26 |
+| 문서 버전 | v0.7 |
+| 기준일 | 2026-07-28 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
 | 적용 범위 | Workspace, 작품, Vault, 탐지, 사건, Outbox, Inbox, RLS |
@@ -22,7 +22,7 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 작품·Vault·�
 | `workspaces` | 테넌트 원장 | 이름, 생성 주체, 생성·변경 시각 |
 | `workspace_memberships` | 역할 권한 | 작업공간별 OIDC subject와 역할 |
 | `works` | 작품 원장 | 제목, 설명, 작품 상태 |
-| `vault_files` | 파일 버전·무결성 | 격리 object key, 크기, SHA-256, 처리 상태 |
+| `vault_files` | 파일 버전·무결성 | 격리 object key, 크기, SHA-256, 선언·판별 MIME, 처리 상태 |
 | `detections` | 탐지 결과 | 발견 URL, 공급자 정보, 판정, 반복 발견 정보 |
 | `rights_cases` | 권리 사건 | 연결 작품·탐지, 사건 상태, 대상 URL |
 | `case_timeline_events` | 사건 변경 이력 | 생성·상태 변경 이벤트와 메모 |
@@ -348,6 +348,7 @@ erDiagram
 - 0 이상의 시도 횟수 검사
 - 미발행 poll 인덱스: `(available_at, occurred_at, id) WHERE published_at IS NULL`
 - aggregate 추적 인덱스: `(workspace_id, aggregate_type, aggregate_id, occurred_at)`
+- Vault 형식 backfill 인덱스: `(occurred_at, id) WHERE event_type = 'vault.file.verified' AND aggregate_type = 'vault_file'`
 
 `aggregate_id`는 여러 업무 테이블을 가리키는 다형 참조이므로 외래 키를 두지 않는다. 도메인 서비스와 동일 트랜잭션의 저장소 어댑터가 연결 일관성을 보장한다.
 
@@ -387,13 +388,19 @@ erDiagram
 | `file_kind` | `text` | 불가 | `source`, `public` |
 | `file_name` | `text` | 불가 | 경로가 제거된 원래 파일명 |
 | `content_type` | `text` | 불가 | 업로드 세션에 고정한 MIME 선언 |
+| `detected_content_type` | `text` | 가능 | magic bytes로 판별한 실제 MIME |
+| `format_validation_completed_at` | `timestamptz` | 가능 | 형식 제한 검사 완료 시각 |
+| `format_validator` | `text` | 가능 | 형식 검사기와 규칙 버전 |
+| `malware_scan_completed_at` | `timestamptz` | 가능 | 악성 파일 검사 완료 시각 |
+| `malware_scanner` | `text` | 가능 | 검사 엔진 식별자 |
+| `malware_threat_name` | `text` | 가능 | 감염 판정 시 ClamAV 탐지명 |
 | `object_key` | `text` | 불가 | 사용자 파일명을 포함하지 않는 내부 격리 key |
 | `expected_size_bytes` | `bigint` | 불가 | 세션 생성 시 선언 크기 |
 | `actual_size_bytes` | `bigint` | 가능 | 저장소에서 읽은 실제 바이트 수 |
 | `client_sha256` | `text` | 가능 | 전송 checksum으로 서명한 SHA-256 |
 | `sha256` | `text` | 가능 | 저장소 실제 바이트의 서버 계산 SHA-256 |
-| `status` | `text` | 불가 | `pending_upload`, `quarantined`, `rejected` |
-| `failure_code` | `text` | 가능 | 만료·크기·MIME·checksum 실패 코드 |
+| `status` | `text` | 불가 | `pending_upload`, `quarantined`, `verified`, `validated`, `rejected` |
+| `failure_code` | `text` | 가능 | 만료·무결성·시그니처·악성·구조 실패 코드 |
 | `expires_at` | `timestamptz` | 불가 | 업로드 세션 만료 시각 |
 | `received_at` | `timestamptz` | 가능 | 실제 객체 검증 시각 |
 | `created_at` | `timestamptz` | 불가 | 세션 생성 시각 |
@@ -405,10 +412,13 @@ erDiagram
 - 작품 복합 외래 키: `(workspace_id, work_id) → works(workspace_id, id)`
 - 내부 `object_key` 전역 유일성
 - 파일 종류·상태·실패 코드와 SHA-256 형식 CHECK
+- `verified`·`validated`는 악성 검사 시각·검사기 필수
+- `validated`는 형식 검사 시각·검사기 필수
+- `malware_detected`는 탐지명, 구조 실패는 형식 검사 메타데이터 필수
 - 작품 버전 조회: `(workspace_id, work_id, version_number ASC)`
-- 미처리 파일 조회: `status IN ('pending_upload', 'quarantined')`
+- 미처리 파일 조회: `status IN ('pending_upload', 'quarantined', 'verified')`
 
-정상 완료 파일은 악성 파일 검사 전까지 `quarantined`로 유지한다. `object_key`는 API 응답에 포함하지 않는다.
+무결성 검증 파일은 악성 파일 검사 전까지 `quarantined`, clean 판정 후 `verified`로 유지한다. 허용된 PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF 제한 검사까지 통과하면 `validated`다. 기존 배포에서 남은 `verified` 상태는 같은 트랜잭션에 저장된 `vault.file.verified` Outbox 이력을 이용해 backfill한다. `object_key`는 API 응답에 포함하지 않는다.
 
 ### 3.11 작업공간 RLS 정책
 
@@ -461,6 +471,23 @@ stateDiagram-v2
 
 상태 변경마다 `case_timeline_events`에 새 이벤트가 추가된다. 기존 이벤트는 수정하지 않는다.
 
+### 4.3 Vault 파일
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending_upload
+    pending_upload --> quarantined: 무결성·시그니처 통과
+    pending_upload --> rejected: 만료·검증 실패
+    quarantined --> verified: ClamAV clean
+    quarantined --> rejected: ClamAV infected
+    verified --> validated: 형식 제한 검사 통과
+    verified --> rejected: 구조 위반·polyglot 의심
+    validated --> [*]
+    rejected --> [*]
+```
+
+스토리지·ClamAV 장애는 상태를 바꾸지 않고 `quarantined`, 형식 검사 스트림 장애는 `verified`에서 Inbox·SQS 재시도를 기다린다.
+
 ## 5. 애플리케이션 매핑
 
 | 데이터베이스 | API·도메인 |
@@ -490,6 +517,10 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 6 | `006_workspace_rls` | 업무 테이블 RLS 활성화·강제와 작업공간 정책 |
 | 7 | `007_vault_files` | 파일 버전·무결성 테이블과 Vault Outbox aggregate |
 | 8 | `008_vault_files_rls` | Vault 파일 작업공간 RLS |
+| 9 | `009_vault_file_signatures` | 판별 MIME 컬럼과 시그니처 거부 코드 |
+| 10 | `010_vault_malware_scan` | 악성 검사 메타데이터, `verified` 상태와 결과 제약 |
+| 11 | `011_vault_format_validation` | 형식 검사 메타데이터, `validated` 상태·구조 실패 코드와 처리 인덱스 |
+| 12 | `012_vault_format_backfill` | verified Outbox 이력 backfill용 부분 인덱스 |
 
 실행 방식:
 
@@ -508,7 +539,9 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - Workspace별 OIDC subject와 역할의 유일한 Membership
 - 트랜잭션 작업공간과 다른 업무 행의 조회·변경을 RLS로 차단
 - 같은 작품의 Vault 버전·내부 object key 중복 저장 차단
-- Vault 상태 변경과 `vault.file.quarantined` 이벤트의 원자적 커밋
+- Vault 선언 MIME과 판별 MIME 및 거부 사유 보존
+- Vault 격리·악성 검사 상태와 후속 이벤트의 원자적 커밋
+- `verified`와 악성 `rejected` 상태에 필요한 검사 메타데이터 강제
 - 동일 정규화 탐지 키와 동일 탐지 기반 사건의 중복 저장 방지
 - 잘못된 주요 상태값과 0 이하 발견 횟수 거부
 - 사건 타임라인의 결정적 순서

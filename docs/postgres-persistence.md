@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-07-26 |
+| 기준일 | 2026-07-28 |
 | 대상 | Workspace, Membership, 작품, Vault, 탐지, 사건, Outbox, Inbox, RLS |
 | 드라이버 | node-postgres |
 | 로컬 버전 | PostgreSQL 17 |
@@ -49,7 +49,7 @@ flowchart LR
 - 소비자별 이벤트 receipt는 완료된 중복 메시지의 handler 재실행을 막는다.
 - 작품·탐지·사건 삭제는 기본적으로 제한하고, 사건 타임라인만 사건 삭제에 종속한다.
 - 업무 저장소는 트랜잭션마다 `app.workspace_id`를 설정하고 PostgreSQL RLS를 통과해야 한다.
-- Vault 파일 상태와 격리 처리 이벤트는 한 트랜잭션으로 저장한다.
+- Vault 파일 상태와 격리·악성 검사 결과 이벤트는 한 트랜잭션으로 저장한다.
 
 ## 마이그레이션
 
@@ -70,6 +70,10 @@ flowchart LR
 6. `006_workspace_rls`: 업무 테이블 작업공간 RLS
 7. `007_vault_files`: 파일 버전·무결성과 Outbox aggregate 확장
 8. `008_vault_files_rls`: Vault 파일 작업공간 RLS
+9. `009_vault_file_signatures`: 판별 MIME과 시그니처 실패 코드
+10. `010_vault_malware_scan`: 악성 검사 메타데이터, `verified` 상태와 제약
+11. `011_vault_format_validation`: 형식 검사 메타데이터, `validated` 상태와 구조 실패 제약
+12. `012_vault_format_backfill`: verified Outbox 이력 backfill용 부분 인덱스
 
 ## 로컬 실행
 
@@ -98,7 +102,7 @@ TEST_DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_g
 pnpm test:postgres
 ```
 
-통합 테스트는 핵심 권리 흐름, Outbox·Inbox, Workspace·Membership에 더해 Vault 파일 버전·SHA-256·격리 이벤트의 round trip과 업무·Vault RLS 교차 테넌트 차단을 검증한다.
+통합 테스트는 핵심 권리 흐름, Outbox·Inbox, Workspace·Membership에 더해 Vault 파일 버전·SHA-256·판별 MIME·악성 검사 결과·이벤트의 round trip과 업무·Vault RLS 교차 테넌트 차단을 검증한다.
 
 ## RLS 런타임 요구사항
 
@@ -114,7 +118,7 @@ SELECT set_config('app.workspace_id', $1, true);
 
 1. 탐지 중복 기록의 경쟁 상황을 원자적 upsert로 처리
 2. 데이터베이스 런타임 역할 자동 프로비저닝
-3. Outbox 완료 행의 보존·정리 정책
+3. backfill 완료를 보장하는 Outbox 완료 행의 보존·정리 정책
 4. Inbox receipt 보존·정리 정책
 5. 연결 실패·마이그레이션 실패에 대한 배포 상태 검사
 6. 백업·복구와 마이그레이션 롤백 운영 절차
@@ -127,3 +131,4 @@ SELECT set_config('app.workspace_id', $1, true);
 - [Transactional Outbox](./transactional-outbox.md)
 - [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
 - [Vault 업로드·무결성](./vault-upload.md)
+- [Vault 악성 파일 검사](./vault-malware-scanning.md)

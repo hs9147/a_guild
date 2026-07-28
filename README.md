@@ -13,8 +13,12 @@
 - 작품·탐지·사건 도메인과 저장소 포트
 - PostgreSQL 작품·탐지·사건 저장소와 버전 마이그레이션
 - PostgreSQL Workspace·Membership 저장과 업무 테이블 RLS
-- 작품 파일 버전, 단기 업로드 URL과 서버 SHA-256 검증
+- 작품 파일 버전, 단기 업로드 URL, 서버 SHA-256과 magic bytes 검증
 - 인메모리 개발 Vault와 KMS 암호화 S3 운영 Vault
+- ClamAV 스트리밍 악성 파일 검사와 `verified` 상태 전환
+- PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF 제한 구조 검사
+- heap·timeout·페이지 상한이 적용된 PDF.js 격리 프로세스
+- non-root·read-only·무외부통신 PDF parser container와 streaming gateway
 - 업무 저장과 이벤트 기록을 원자적으로 묶는 Transactional Outbox
 - PostgreSQL Inbox 기반 소비자 이벤트 ID 멱등 처리
 - 데이터베이스 미설정 시 사용하는 인메모리 저장소
@@ -128,6 +132,46 @@ INBOX_CONSUMER_NAME=artist-guild-worker \
 pnpm start:worker
 ```
 
+Vault 격리 이벤트를 실제 악성 파일 검사로 처리하려면 S3와 ClamAV 설정을 함께 제공합니다. 같은 Worker에서 `VAULT_SOURCE_BUCKET`이 있으면 PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF 제한 구조 검사도 활성화됩니다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+AWS_REGION=ap-northeast-2 \
+INBOX_QUEUE_URL=https://sqs.ap-northeast-2.amazonaws.com/123456789012/dev-artist-guild-events \
+VAULT_SOURCE_BUCKET=dev-artist-guild-source-vault \
+CLAMAV_HOST=127.0.0.1 \
+pnpm start:worker
+```
+
+로컬 ClamAV는 loopback에만 노출되는 선택 profile로 실행할 수 있습니다.
+
+```bash
+docker compose --profile malware up -d clamav
+```
+
+PDF를 Worker와 분리된 kernel 경계에서 검사하려면 전용 profile을 빌드·실행합니다. 파서 자체는 외부 gateway가 없는 internal network에만 연결되고, 제한된 streaming gateway만 loopback `4100`에 게시됩니다.
+
+```bash
+PDF_SANDBOX_AUTH_TOKEN=local-pdf-secret \
+docker compose --profile pdf-sandbox up -d --build pdf-sandbox pdf-sandbox-gateway
+```
+
+Worker에는 gateway URL과 같은 token을 전달합니다. `PDF_SANDBOX_SERVICE_URL`이 없으면 기존 로컬 자식 프로세스를 개발 fallback으로 사용합니다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+VAULT_SOURCE_BUCKET=dev-artist-guild-source-vault \
+PDF_SANDBOX_SERVICE_URL=http://127.0.0.1:4100 \
+PDF_SANDBOX_AUTH_TOKEN=local-pdf-secret \
+pnpm start:worker
+```
+
+상태 확인:
+
+```bash
+curl http://127.0.0.1:4100/health
+```
+
 실제 PostgreSQL 통합 테스트:
 
 ```bash
@@ -202,6 +246,7 @@ curl -X POST \
 ```text
 apps/
 ├── api/          REST API와 모듈 조립
+├── pdf-sandbox/  제한된 PDF.js parsing 서비스·gateway
 ├── web/          사용자 웹 애플리케이션
 ├── worker/       비동기 작업 런타임
 └── scheduler/    정기 작업 생성
@@ -221,21 +266,24 @@ docs/
 ├── transactional-outbox.md
 ├── identity-and-tenant-isolation.md
 ├── vault-upload.md
+├── vault-malware-scanning.md
+├── vault-format-validation.md
 └── implementation-skeleton.md
 
 deploy/
-└── aws/
-    ├── sqs-outbox.yaml
-    └── s3-vault.yaml
+├── aws/
+│   ├── sqs-outbox.yaml
+│   └── s3-vault.yaml
+└── pdf-sandbox/
+    └── Dockerfile
 ```
 
 ## 다음 구현 순서
 
-1. 실제 파일 형식·악성 파일 검사 워커
-2. 공개용 파생본과 `available` 전환
-3. 이미지 탐지 공급자 어댑터
-4. 허용 목록·증거 패키지·라이선스 도메인
-5. 업무별 이벤트 handler와 운영 메트릭
+1. source 불변 위치 이동과 공개용 파생본·`available` 전환
+2. 이미지 탐지 공급자 어댑터
+3. 허용 목록·증거 패키지·라이선스 도메인
+4. 추가 업무별 이벤트 handler와 운영 메트릭
 6. 데이터베이스 런타임 역할·백업·복구 자동화
 
 ## 문서
@@ -249,4 +297,6 @@ deploy/
 - [Transactional Outbox](./docs/transactional-outbox.md)
 - [Identity & Tenant Isolation](./docs/identity-and-tenant-isolation.md)
 - [Vault 업로드·무결성](./docs/vault-upload.md)
+- [Vault 악성 파일 검사](./docs/vault-malware-scanning.md)
+- [Vault 이미지 제한 구조 검증](./docs/vault-format-validation.md)
 - [구현 현황](./docs/implementation-skeleton.md)

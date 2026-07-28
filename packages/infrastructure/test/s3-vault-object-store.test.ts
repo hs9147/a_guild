@@ -91,9 +91,32 @@ describe("S3VaultObjectStore", () => {
       store.inspectAndHash("quarantine/workspace/work/file-1"),
     ).resolves.toEqual({
       contentType: "image/webp",
+      headBytes: Uint8Array.from(bytes),
       sha256,
       sizeBytes: bytes.byteLength,
     });
+  });
+
+  it("exposes stored bytes as a normalized scan stream", async () => {
+    const client = {
+      send: async () => ({
+        Body: (async function* () {
+          yield "vault-";
+          yield Uint8Array.from(Buffer.from("object"));
+        })(),
+      }),
+    } as unknown as S3Client;
+    const store = new S3VaultObjectStore("source-vault", { client });
+    const source = await store.readObject(
+      "quarantine/workspace/work/file-1",
+    );
+    const chunks: Uint8Array[] = [];
+
+    for await (const chunk of source) {
+      chunks.push(chunk);
+    }
+
+    expect(Buffer.concat(chunks)).toEqual(Buffer.from("vault-object"));
   });
 
   it("maps an S3 404 to a Vault object-not-found error", async () => {
@@ -110,5 +133,8 @@ describe("S3VaultObjectStore", () => {
     await expect(
       store.inspectAndHash("missing"),
     ).rejects.toBeInstanceOf(VaultObjectNotFoundError);
+    await expect(store.readObject("missing")).rejects.toBeInstanceOf(
+      VaultObjectNotFoundError,
+    );
   });
 });

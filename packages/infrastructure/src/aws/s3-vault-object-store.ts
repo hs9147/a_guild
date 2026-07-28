@@ -8,6 +8,7 @@ import {
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import type { VaultUploadTargetResponse } from "@artist-guild/contracts";
 import {
+  VAULT_SIGNATURE_SAMPLE_SIZE,
   VaultObjectNotFoundError,
   type CreateVaultUploadTargetInput,
   type VaultObjectInspection,
@@ -141,6 +142,8 @@ export class S3VaultObjectStore implements VaultObjectStore {
       }
 
       const hash = createHash("sha256");
+      const headBytes = Buffer.alloc(VAULT_SIGNATURE_SAMPLE_SIZE);
+      let headLength = 0;
       let sizeBytes = 0;
 
       for await (const chunk of response.Body) {
@@ -149,6 +152,16 @@ export class S3VaultObjectStore implements VaultObjectStore {
             ? Buffer.from(chunk)
             : Buffer.from(chunk);
         hash.update(bytes);
+
+        if (headLength < VAULT_SIGNATURE_SAMPLE_SIZE) {
+          const copyLength = Math.min(
+            bytes.byteLength,
+            VAULT_SIGNATURE_SAMPLE_SIZE - headLength,
+          );
+          bytes.copy(headBytes, headLength, 0, copyLength);
+          headLength += copyLength;
+        }
+
         sizeBytes += bytes.byteLength;
       }
 
@@ -167,9 +180,42 @@ export class S3VaultObjectStore implements VaultObjectStore {
         contentType:
           response.ContentType?.split(";", 1)[0]?.trim().toLowerCase() ??
           "application/octet-stream",
+        headBytes: Uint8Array.from(
+          headBytes.subarray(0, headLength),
+        ),
         sha256,
         sizeBytes,
       };
+    } catch (error) {
+      if (isS3NotFound(error)) {
+        throw new VaultObjectNotFoundError(
+          "S3 Vault 객체를 찾을 수 없습니다.",
+        );
+      }
+
+      throw error;
+    }
+  }
+
+  async readObject(
+    objectKey: string,
+  ): Promise<AsyncIterable<Uint8Array>> {
+    try {
+      const response = await this.client.send(
+        new GetObjectCommand({
+          Bucket: this.bucket,
+          Key: objectKey,
+          ...(this.expectedBucketOwner
+            ? { ExpectedBucketOwner: this.expectedBucketOwner }
+            : {}),
+        }),
+      );
+
+      if (!isAsyncIterable(response.Body)) {
+        throw new Error("S3 객체 본문이 없습니다.");
+      }
+
+      return normalizedBody(response.Body);
     } catch (error) {
       if (isS3NotFound(error)) {
         throw new VaultObjectNotFoundError(
@@ -207,4 +253,14 @@ function isAsyncIterable(
     value !== null &&
     Symbol.asyncIterator in value
   );
+}
+
+async function* normalizedBody(
+  body: AsyncIterable<string | Uint8Array>,
+): AsyncIterable<Uint8Array> {
+  for await (const chunk of body) {
+    yield Uint8Array.from(
+      typeof chunk === "string" ? Buffer.from(chunk) : chunk,
+    );
+  }
 }

@@ -11,6 +11,7 @@ export interface CreateVaultUploadTargetInput {
 
 export interface VaultObjectInspection {
   contentType: string;
+  headBytes: Uint8Array;
   sha256: string;
   sizeBytes: number;
 }
@@ -27,8 +28,11 @@ export interface VaultObjectStore {
   ): Promise<VaultUploadTargetResponse>;
   inspectAndHash(objectKey: string): Promise<VaultObjectInspection>;
   putObject?(input: PutVaultObjectInput): Promise<void>;
+  readObject(objectKey: string): Promise<AsyncIterable<Uint8Array>>;
 }
 
 export class VaultObjectNotFoundError extends Error {
   override readonly name = "VaultObjectNotFoundError";
 }
+
+export const VAULT_SIGNATURE_SAMPLE_SIZE = 16;

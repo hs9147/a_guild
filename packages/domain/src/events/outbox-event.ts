@@ -13,6 +13,9 @@ export type OutboxEventType =
   | "detection.reviewed"
   | "detection.seen"
   | "vault.file.quarantined"
+  | "vault.file.rejected"
+  | "vault.file.validated"
+  | "vault.file.verified"
   | "work.activated"
   | "work.archived"
   | "work.created";
@@ -114,6 +117,9 @@ const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
   "detection.reviewed",
   "detection.seen",
   "vault.file.quarantined",
+  "vault.file.rejected",
+  "vault.file.validated",
+  "vault.file.verified",
   "work.activated",
   "work.archived",
   "work.created",

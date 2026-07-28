@@ -20,12 +20,18 @@ interface VaultFileRow extends QueryResultRow {
   client_sha256: null | string;
   content_type: string;
   created_at: Date | string;
+  detected_content_type: null | string;
   expected_size_bytes: number | string;
   expires_at: Date | string;
   failure_code: null | VaultFileFailureCode;
   file_kind: VaultFileKind;
   file_name: string;
+  format_validation_completed_at: Date | null | string;
+  format_validator: null | string;
   id: string;
+  malware_scan_completed_at: Date | null | string;
+  malware_scanner: null | string;
+  malware_threat_name: null | string;
   object_key: string;
   received_at: Date | null | string;
   sha256: null | string;
@@ -44,6 +50,12 @@ const VAULT_FILE_COLUMNS = `
   file_kind,
   file_name,
   content_type,
+  detected_content_type,
+  format_validation_completed_at,
+  format_validator,
+  malware_scan_completed_at,
+  malware_scanner,
+  malware_threat_name,
   object_key,
   expected_size_bytes,
   actual_size_bytes,
@@ -150,6 +162,12 @@ export class PostgresVaultFileRepository
               file_kind,
               file_name,
               content_type,
+              detected_content_type,
+              format_validation_completed_at,
+              format_validator,
+              malware_scan_completed_at,
+              malware_scanner,
+              malware_threat_name,
               object_key,
               expected_size_bytes,
               actual_size_bytes,
@@ -164,10 +182,19 @@ export class PostgresVaultFileRepository
             )
             VALUES (
               $1, $2, $3, $4, $5, $6, $7, $8, $9,
-              $10, $11, $12, $13, $14, $15, $16, $17, $18
+              $10, $11, $12, $13, $14, $15, $16, $17, $18,
+              $19, $20, $21, $22, $23, $24
             )
             ON CONFLICT (id) DO UPDATE SET
               actual_size_bytes = EXCLUDED.actual_size_bytes,
+              detected_content_type = EXCLUDED.detected_content_type,
+              format_validation_completed_at =
+                EXCLUDED.format_validation_completed_at,
+              format_validator = EXCLUDED.format_validator,
+              malware_scan_completed_at =
+                EXCLUDED.malware_scan_completed_at,
+              malware_scanner = EXCLUDED.malware_scanner,
+              malware_threat_name = EXCLUDED.malware_threat_name,
               sha256 = EXCLUDED.sha256,
               status = EXCLUDED.status,
               failure_code = EXCLUDED.failure_code,
@@ -183,6 +210,12 @@ export class PostgresVaultFileRepository
             snapshot.fileKind,
             snapshot.fileName,
             snapshot.contentType,
+            snapshot.detectedContentType ?? null,
+            snapshot.formatValidationCompletedAt ?? null,
+            snapshot.formatValidator ?? null,
+            snapshot.malwareScanCompletedAt ?? null,
+            snapshot.malwareScanner ?? null,
+            snapshot.malwareThreatName ?? null,
             snapshot.objectKey,
             snapshot.expectedSizeBytes,
             snapshot.actualSizeBytes ?? null,
@@ -225,6 +258,34 @@ function mapVaultFile(row: VaultFileRow): VaultFileSnapshot {
 
   if (row.client_sha256) {
     file.clientSha256 = row.client_sha256;
+  }
+
+  if (row.detected_content_type) {
+    file.detectedContentType = row.detected_content_type;
+  }
+
+  if (row.format_validation_completed_at) {
+    file.formatValidationCompletedAt = toIsoString(
+      row.format_validation_completed_at,
+    );
+  }
+
+  if (row.format_validator) {
+    file.formatValidator = row.format_validator;
+  }
+
+  if (row.malware_scan_completed_at) {
+    file.malwareScanCompletedAt = toIsoString(
+      row.malware_scan_completed_at,
+    );
+  }
+
+  if (row.malware_scanner) {
+    file.malwareScanner = row.malware_scanner;
+  }
+
+  if (row.malware_threat_name) {
+    file.malwareThreatName = row.malware_threat_name;
   }
 
   if (row.failure_code) {

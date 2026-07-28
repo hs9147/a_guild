@@ -105,13 +105,20 @@ export type VaultFileKind = "public" | "source";
 export type VaultFileStatus =
   | "pending_upload"
   | "quarantined"
+  | "verified"
+  | "validated"
   | "rejected";
 
 export type VaultFileFailureCode =
   | "upload_expired"
   | "size_mismatch"
   | "content_type_mismatch"
-  | "checksum_mismatch";
+  | "checksum_mismatch"
+  | "file_signature_unrecognized"
+  | "file_signature_mismatch"
+  | "malware_detected"
+  | "file_structure_invalid"
+  | "polyglot_suspected";
 
 export interface CreateVaultUploadRequest {
   clientSha256: string;
@@ -126,12 +133,18 @@ export interface VaultFileResponse {
   clientSha256?: string;
   contentType: string;
   createdAt: string;
+  detectedContentType?: string;
   expectedSizeBytes: number;
   expiresAt: string;
   failureCode?: VaultFileFailureCode;
   fileKind: VaultFileKind;
   fileName: string;
+  formatValidationCompletedAt?: string;
+  formatValidator?: string;
   id: string;
+  malwareScanCompletedAt?: string;
+  malwareScanner?: string;
+  malwareThreatName?: string;
   receivedAt?: string;
   sha256?: string;
   status: VaultFileStatus;
