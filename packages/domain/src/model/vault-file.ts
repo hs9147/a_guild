@@ -5,6 +5,8 @@ import type {
 } from "@artist-guild/contracts";
 
 import { DomainValidationError } from "../errors.js";
+import type { MalwareScanResult } from "../ports/malware-scanner.js";
+import type { VaultFormatValidationResult } from "../ports/vault-format-validator.js";
 import type { WorkDependencies } from "./work.js";
 
 export interface CreateVaultFileCommand {
@@ -22,6 +24,7 @@ export interface CreateVaultFileCommand {
 
 export interface VaultFileInspection {
   contentType: string;
+  detectedContentType: string | null;
   sha256: string;
   sizeBytes: number;
 }
@@ -110,6 +113,14 @@ export class VaultFile {
     return this.state.status === "pending_upload";
   }
 
+  isQuarantined(): boolean {
+    return this.state.status === "quarantined";
+  }
+
+  isVerified(): boolean {
+    return this.state.status === "verified";
+  }
+
   rejectIfExpired(dependencies: VaultFileDependencies): boolean {
     const now = dependencies.clock.now();
 
@@ -138,6 +149,9 @@ export class VaultFile {
     const actualContentType = normalizeContentType(
       inspection.contentType,
     );
+    const detectedContentType = inspection.detectedContentType
+      ? normalizeContentType(inspection.detectedContentType)
+      : null;
     const sha256 = inspection.sha256.trim().toLowerCase();
 
     if (
@@ -156,6 +170,11 @@ export class VaultFile {
     }
 
     this.state.actualSizeBytes = inspection.sizeBytes;
+
+    if (detectedContentType) {
+      this.state.detectedContentType = detectedContentType;
+    }
+
     this.state.receivedAt = receivedAt;
     this.state.sha256 = sha256;
     this.state.updatedAt = receivedAt;
@@ -171,9 +190,66 @@ export class VaultFile {
       this.state.clientSha256 !== sha256
     ) {
       this.reject("checksum_mismatch");
+    } else if (!detectedContentType) {
+      this.reject("file_signature_unrecognized");
+    } else if (detectedContentType !== this.state.contentType) {
+      this.reject("file_signature_mismatch");
     } else {
       this.state.status = "quarantined";
     }
+  }
+
+  recordMalwareScan(
+    result: MalwareScanResult,
+    dependencies: VaultFileDependencies,
+  ): boolean {
+    if (!this.isQuarantined()) {
+      return false;
+    }
+
+    const completedAt = dependencies.clock.now().toISOString();
+    const scanner = normalizedScannerName(result.scanner);
+
+    this.state.malwareScanCompletedAt = completedAt;
+    this.state.malwareScanner = scanner;
+    this.state.updatedAt = completedAt;
+
+    if (result.verdict === "infected") {
+      this.state.failureCode = "malware_detected";
+      this.state.malwareThreatName = normalizedThreatName(
+        result.threatName,
+      );
+      this.state.status = "rejected";
+    } else {
+      this.state.status = "verified";
+    }
+
+    return true;
+  }
+
+  recordFormatValidation(
+    result: VaultFormatValidationResult,
+    dependencies: VaultFileDependencies,
+  ): boolean {
+    if (!this.isVerified()) {
+      return false;
+    }
+
+    const completedAt = dependencies.clock.now().toISOString();
+
+    this.state.formatValidationCompletedAt = completedAt;
+    this.state.formatValidator = normalizedFormatValidator(
+      result.validator,
+    );
+    this.state.updatedAt = completedAt;
+
+    if (result.verdict === "invalid") {
+      this.reject(result.failureCode);
+    } else {
+      this.state.status = "validated";
+    }
+
+    return true;
   }
 
   snapshot(): VaultFileSnapshot {
@@ -228,4 +304,40 @@ function requiredText(value: string, field: string): string {
   }
 
   return normalized;
+}
+
+function normalizedScannerName(value: string): string {
+  const scanner = value.trim();
+
+  if (scanner.length === 0 || scanner.length > 100) {
+    throw new DomainValidationError(
+      "악성 파일 검사기 이름이 올바르지 않습니다.",
+    );
+  }
+
+  return scanner;
+}
+
+function normalizedThreatName(value: string): string {
+  const threatName = value.trim();
+
+  if (threatName.length === 0 || threatName.length > 255) {
+    throw new DomainValidationError(
+      "악성 파일 탐지명이 올바르지 않습니다.",
+    );
+  }
+
+  return threatName;
+}
+
+function normalizedFormatValidator(value: string): string {
+  const validator = value.trim();
+
+  if (validator.length === 0 || validator.length > 100) {
+    throw new DomainValidationError(
+      "파일 형식 검사기 이름이 올바르지 않습니다.",
+    );
+  }
+
+  return validator;
 }

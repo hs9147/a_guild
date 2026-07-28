@@ -2,11 +2,11 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.0 |
-| 기준일 | 2026-07-26 |
-| 상태 | 업로드 세션, 격리 저장, 서버 SHA-256 완료 |
+| 문서 버전 | v1.9 |
+| 기준일 | 2026-07-29 |
+| 상태 | 업로드 세션, 격리 저장, SHA-256·시그니처·ClamAV·형식 구조·PDF container 검사 완료 |
 | 운영 저장소 | Amazon S3 호환 비공개 bucket |
-| 데이터 상태 | `pending_upload → quarantined` 또는 `rejected` |
+| 데이터 상태 | `pending_upload → quarantined → verified → validated` 또는 `rejected` |
 
 ## 1. 구현 범위
 
@@ -21,14 +21,20 @@
 - 허용 Content-Type 정책
 - 필수 클라이언트 SHA-256과 S3 checksum 서명
 - 저장소 스트리밍 기반 서버 SHA-256
-- 크기·Content-Type·checksum 불일치 거부
+- PNG·JPEG·WebP·TIFF·PSD·PDF magic bytes 판별
+- 크기·Content-Type·checksum·파일 시그니처 불일치 거부
 - 검사 전 `quarantined` 상태 유지
+- ClamAV INSTREAM 검사와 정상 파일 `verified` 전환
+- PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF 구조·자원 상한 검사
+- non-root·read-only·무외부통신 PDF parser container와 streaming gateway
+- 과거 `vault.file.verified` Outbox 이력 자동 backfill
+- 스캐너 장애의 Inbox·SQS 재시도
 - PostgreSQL 영속화·RLS
-- `vault.file.quarantined` Outbox 이벤트
+- `vault.file.quarantined`, `vault.file.verified`, `vault.file.validated`, `vault.file.rejected` Outbox 이벤트
 - 개발용 인메모리 업로드 경로
 - KMS·버전 관리·공개 차단을 포함한 S3 CloudFormation
 
-악성 파일 검사, 실제 파일 시그니처 판별, 파생본 생성과 `available` 전환은 다음 처리 단계다.
+source 객체의 불변 위치 이동, 파생본 생성과 `available` 전환은 다음 처리 단계다.
 
 ## 2. 처리 흐름
 
@@ -39,6 +45,8 @@ sequenceDiagram
     participant DB as PostgreSQL
     participant Store as S3 Source Vault
     participant Outbox as Outbox Worker
+    participant ClamAV
+    participant Parser as Format Parser
 
     Client->>API: POST 작품 upload session
     API->>API: OIDC·Membership·write 권한
@@ -47,11 +55,31 @@ sequenceDiagram
     Client->>Store: 파일 직접 PUT + SHA-256 checksum
     Client->>API: POST upload complete
     API->>Store: 객체 GET stream
-    API->>API: 실제 bytes SHA-256 계산
-    API->>API: 크기·MIME·client checksum 비교
+    API->>API: 실제 bytes SHA-256 + 앞 16 bytes 수집
+    API->>API: 크기·MIME·checksum·magic bytes 비교
     alt 일치
         API->>DB: quarantined + 실제 hash + Outbox event
         DB-->>Outbox: vault.file.quarantined
+        Outbox->>Store: 객체 GET stream
+        Outbox->>ClamAV: zINSTREAM
+        alt clean
+            Outbox->>DB: verified + vault.file.verified
+            alt 지원되는 6개 형식
+                Outbox->>Store: 객체 GET stream
+                Outbox->>Parser: bounded structure preflight
+                alt valid
+                    Outbox->>DB: validated + vault.file.validated
+                else trailing bytes
+                    Outbox->>DB: rejected + polyglot_suspected
+                else invalid structure
+                    Outbox->>DB: rejected + file_structure_invalid
+                end
+            end
+        else infected
+            Outbox->>DB: rejected + malware_detected
+        else scanner error
+            Outbox->>Outbox: receipt failed, SQS 메시지 유지
+        end
     else 불일치 또는 만료
         API->>DB: rejected + failure code
     end
@@ -66,7 +94,9 @@ sequenceDiagram
 | --- | --- |
 | `pending_upload` | 세션이 생성되었고 완료 검증 전 |
 | `quarantined` | 실제 객체 무결성 확인 완료, 보안 검사 대기 |
-| `rejected` | 만료 또는 메타데이터·checksum 불일치 |
+| `verified` | ClamAV 검사까지 통과, 후속 안전 파싱 대기 |
+| `validated` | 구현된 형식 제한 파서까지 통과, 불변 보관 대기 |
+| `rejected` | 무결성·시그니처·악성·구조 검사 실패 |
 
 | 실패 코드 | 조건 |
 | --- | --- |
@@ -74,8 +104,13 @@ sequenceDiagram
 | `size_mismatch` | 실제 바이트 수가 선언값과 다름 |
 | `content_type_mismatch` | 저장된 Content-Type이 세션과 다름 |
 | `checksum_mismatch` | 서버 SHA-256이 클라이언트 선언과 다름 |
+| `file_signature_unrecognized` | 지원 형식의 magic bytes를 찾지 못함 |
+| `file_signature_mismatch` | magic bytes 형식이 세션의 MIME 선언과 다름 |
+| `malware_detected` | ClamAV가 악성 시그니처를 탐지함 |
+| `file_structure_invalid` | 이미지 구조·순서·padding·자원 상한 위반 |
+| `polyglot_suspected` | 명확한 이미지 종결 또는 PDF `%%EOF` 뒤에 다른 바이트가 존재함 |
 
-검사 완료 전에는 다운로드 URL이나 외부 탐지 입력을 제공하지 않는다.
+`validated`를 포함해 공개 파생본이 완성되기 전에는 다운로드 URL이나 외부 탐지 입력을 제공하지 않는다.
 
 ## 4. 지원 정책
 
@@ -90,7 +125,9 @@ sequenceDiagram
 - `image/vnd.adobe.photoshop`
 - `application/pdf`
 
-Content-Type은 업로드 세션과 S3 서명에 고정하지만 실제 파일 형식 판별을 대신하지 않는다. 복합 형식은 향후 격리 워커가 magic bytes와 파서 결과를 검사한다.
+Content-Type은 업로드 세션과 S3 서명에 고정한다. 완료 검증은 스트림 앞 16바이트에서 PNG·JPEG·WebP·TIFF·PSD·PDF 시그니처를 판별하고 선언값과 비교한다. 확장자나 객체 메타데이터만으로 파일 형식을 신뢰하지 않는다.
+
+magic bytes 검사는 1차 형식 식별이며 ClamAV는 알려진 악성 시그니처를 차단한다. PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD는 이어서 청크·marker·RIFF·frame·IFD·section 구조와 자원 상한을 스트리밍 검사한다. Animated WebP는 `ANIM`·`ANMF`와 frame 내부 subchunk를 검사하고 프레임 수·누적 duration·누적 픽셀을 제한한다. PDF는 heap·timeout·페이지·operator 상한이 적용된 별도 Node 프로세스의 PDF.js로 xref, catalog와 모든 page operator를 파싱한다. JavaScript·첨부·암호화·pure XFA와 위험 annotation은 거부한다. 명확한 종결을 계산할 수 있는 PNG·JPEG·WebP·raw/RLE PSD·PDF는 후행 데이터도 거부한다. 이 검사는 공개 파생본 재인코딩을 대신하지 않는다.
 
 사용자 입력 파일명은 객체 키에 사용하지 않는다. 객체 키는 다음처럼 서버 식별자만 URL 인코딩해 생성한다.
 
@@ -167,7 +204,7 @@ API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KM
 
 ## 8. PostgreSQL
 
-`vault_files`는 파일명·종류·버전, 선언·실제 크기, client/server SHA-256, 내부 object key와 상태를 보존한다.
+`vault_files`는 파일명·종류·버전, 선언·실제 크기, client/server SHA-256, 선언·판별 MIME, 악성 검사기·완료 시각·탐지명, 내부 object key와 상태를 보존한다.
 
 - `(workspace_id, work_id, version_number)` 유일성
 - 같은 작업공간의 작품만 참조하는 복합 외래 키
@@ -182,6 +219,20 @@ API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KM
 - 파일명 경로 제거와 object key 비노출
 - 정상 업로드의 `quarantined` 전환
 - 크기 불일치의 `rejected` 전환
+- 6개 지원 형식과 TIFF endian별 magic bytes 판별
+- 인식 불가·선언 MIME 불일치의 `rejected` 전환
+- clean·infected ClamAV 판정과 스트림 크기 제한
+- 스캐너 오류 시 `quarantined` 유지와 메시지 재시도
+- PNG CRC·청크 순서·크기 상한과 후행 데이터 거부
+- JPEG marker·table·scan·EOI와 WebP RIFF·VP8 계열·padding 검사
+- Animated WebP ANIM·ANMF·frame subchunk와 자원 상한
+- Classic TIFF endian·IFD·tag·외부 offset·strip/tile 경계 검사
+- PSD header·resource·layer/mask·raw/RLE/ZIP composite 경계 검사
+- PDF xref·catalog·page operator 격리 파싱과 능동 콘텐츠 거부
+- PDF 프로세스 heap·timeout·페이지·operator 상한과 container 자원·권한·network 격리
+- 지원 형식 검사 성공의 `validated` 전환과 멱등성
+- 과거 verified 이벤트의 실패 지연·최대 시도와 동시 Worker claim
+- 파서 스트림 오류 시 `verified` 유지와 메시지 재시도
 - API 직접 업로드·완료·목록 흐름
 - S3 PUT의 KMS·checksum·만료 헤더
 - S3 객체 스트리밍 SHA-256
@@ -191,12 +242,10 @@ API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KM
 
 ## 10. 다음 단계
 
-1. 파일 magic bytes와 실제 MIME 판별
-2. 악성 파일 검사 워커와 재시도
-3. source 객체의 불변 보관 위치 이동
-4. 공개용 파생본 생성과 `available` 전환
-5. 공개 파생본만 사용하는 탐지 공급자 어댑터
-6. 실패 업로드 정리와 감사 이벤트
+1. source 객체의 불변 보관 위치 이동
+2. 공개용 파생본 생성과 `available` 전환
+3. 공개 파생본만 사용하는 탐지 공급자 어댑터
+4. 실패 업로드 정리와 감사 이벤트
 
 ## 11. 참고
 
@@ -205,3 +254,5 @@ API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KM
 - [AWS SDK v3 S3 presigner](https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/Package/-aws-sdk-s3-request-presigner/)
 - [시스템 아키텍처](./system-architecture.md)
 - [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
+- [Vault 악성 파일 검사](./vault-malware-scanning.md)
+- [Vault 이미지 제한 구조 검증](./vault-format-validation.md)

@@ -5,11 +5,15 @@ import {
   createOutboxEvent,
   IdempotentEventConsumer,
   MonitoringService,
+  type OutboxEvent,
   OutboxDispatcher,
   type OutboxAggregateType,
   Work,
   WorkService,
   WorkspaceService,
+  VaultFormatValidationBackfill,
+  VaultFormatValidationService,
+  VaultMalwareScanService,
   VaultService,
 } from "@artist-guild/domain";
 import type { Pool } from "pg";
@@ -25,8 +29,10 @@ import {
   createPostgresPool,
   createPostgresRepositories,
   InMemoryVaultObjectStore,
+  PngStructureValidator,
   PostgresInboxRepository,
   PostgresOutboxRepository,
+  PostgresVaultFormatValidationBackfillRepository,
   runPostgresMigrations,
 } from "../src/index.js";
 
@@ -324,7 +330,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     ]);
   });
 
-  it("persists and hashes a quarantined Vault file atomically", async () => {
+  it("persists Vault quarantine, malware scan and PNG validation atomically", async () => {
     const repositories = createPostgresRepositories(pool);
     const workspaceId = `vault-${randomUUID()}`;
     let sequence = 0;
@@ -351,7 +357,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
       title: "Vault 통합 작품",
       workspaceId,
     });
-    const body = Buffer.from("postgres-vault-object");
+    const body = createValidPng();
     const upload = await vault.createUpload({
       clientSha256: createHash("sha256").update(body).digest("hex"),
       contentType: "image/png",
@@ -370,6 +376,23 @@ describePostgres("PostgreSQL core rights workflow", () => {
       workspaceId,
       upload.file.id,
     );
+    const verified = await new VaultMalwareScanService(
+      repositories.vaultFiles,
+      objectStore,
+      {
+        scan: async () => ({
+          scanner: "clamav",
+          verdict: "clean",
+        }),
+      },
+      dependencies,
+    ).scan(workspaceId, upload.file.id);
+    const validated = await new VaultFormatValidationService(
+      repositories.vaultFiles,
+      objectStore,
+      [new PngStructureValidator()],
+      dependencies,
+    ).validate(workspaceId, upload.file.id);
     const restored = await vault.listFiles(workspaceId, work.id);
     const event = await pool.query<{
       aggregate_type: string;
@@ -380,19 +403,35 @@ describePostgres("PostgreSQL core rights workflow", () => {
         FROM outbox_events
         WHERE workspace_id = $1
           AND aggregate_id = $2
+        ORDER BY event_type ASC
       `,
       [workspaceId, upload.file.id],
     );
 
     expect(completed).toMatchObject({
       actualSizeBytes: body.byteLength,
+      detectedContentType: "image/png",
       status: "quarantined",
     });
     expect(completed.sha256).toMatch(/^[a-f0-9]{64}$/);
+    expect(verified).toMatchObject({
+      malwareScanCompletedAt: "2026-07-26T00:00:00.000Z",
+      malwareScanner: "clamav",
+      status: "verified",
+    });
+    expect(validated).toMatchObject({
+      formatValidationCompletedAt: "2026-07-26T00:00:00.000Z",
+      formatValidator: "png-structure-v1",
+      status: "validated",
+    });
     expect(restored).toEqual([
       expect.objectContaining({
         id: upload.file.id,
+        detectedContentType: "image/png",
+        formatValidator: "png-structure-v1",
+        malwareScanner: "clamav",
         sha256: completed.sha256,
+        status: "validated",
         versionNumber: 1,
       }),
     ]);
@@ -401,7 +440,282 @@ describePostgres("PostgreSQL core rights workflow", () => {
         aggregate_type: "vault_file",
         event_type: "vault.file.quarantined",
       },
+      {
+        aggregate_type: "vault_file",
+        event_type: "vault.file.validated",
+      },
+      {
+        aggregate_type: "vault_file",
+        event_type: "vault.file.verified",
+      },
     ]);
+  });
+
+  it("backfills verified Vault events once across concurrent workers", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `vault-backfill-${randomUUID()}`;
+    const consumerName = `vault-backfill-consumer-${randomUUID()}`;
+    let sequence = 0;
+    let currentTime = new Date("2026-07-28T01:00:00.000Z");
+    const dependencies = {
+      clock: {
+        now: () => currentTime,
+      },
+      ids: {
+        next: () => `${workspaceId}-${++sequence}`,
+      },
+    };
+    await pool.query(
+      `
+        INSERT INTO consumer_event_receipts (
+          consumer_name,
+          event_id,
+          workspace_id,
+          event_type,
+          status,
+          attempts,
+          processed_at,
+          created_at,
+          updated_at
+        )
+        SELECT
+          $1,
+          id,
+          workspace_id,
+          event_type,
+          'completed',
+          1,
+          $2,
+          $2,
+          $2
+        FROM outbox_events
+        WHERE event_type = 'vault.file.verified'
+        ON CONFLICT (consumer_name, event_id) DO NOTHING
+      `,
+      [consumerName, currentTime.toISOString()],
+    );
+    const workService = new WorkService(
+      repositories.works,
+      dependencies,
+    );
+    const objectStore = new InMemoryVaultObjectStore();
+    const vault = new VaultService(
+      repositories.works,
+      repositories.vaultFiles,
+      objectStore,
+      dependencies,
+    );
+    const work = await workService.create({
+      title: "Vault backfill 작품",
+      workspaceId,
+    });
+    const body = createValidPng();
+    const upload = await vault.createUpload({
+      clientSha256: createHash("sha256").update(body).digest("hex"),
+      contentType: "image/png",
+      fileKind: "source",
+      fileName: "backfill.png",
+      sizeBytes: body.byteLength,
+      workId: work.id,
+      workspaceId,
+    });
+    await vault.putDevelopmentObject(
+      workspaceId,
+      upload.file.id,
+      body,
+    );
+    await vault.completeUpload(workspaceId, upload.file.id);
+    await new VaultMalwareScanService(
+      repositories.vaultFiles,
+      objectStore,
+      {
+        scan: async () => ({
+          scanner: "clamav",
+          verdict: "clean",
+        }),
+      },
+      dependencies,
+    ).scan(workspaceId, upload.file.id);
+
+    const source =
+      new PostgresVaultFormatValidationBackfillRepository(pool);
+    const ready = await source.findReady({
+      consumerName,
+      limit: 10,
+      maxAttempts: 5,
+      now: currentTime.toISOString(),
+      retryDelayMs: 30_000,
+    });
+    const verifiedEvent = ready.find(
+      (event) => event.aggregateId === upload.file.id,
+    );
+
+    expect(verifiedEvent).toBeDefined();
+
+    const validation = new VaultFormatValidationService(
+      repositories.vaultFiles,
+      objectStore,
+      [new PngStructureValidator()],
+      dependencies,
+    );
+    const failedProcessor = new IdempotentEventConsumer(
+      new PostgresInboxRepository(pool),
+      async () => {
+        throw new Error("temporary object-store error");
+      },
+      dependencies.clock,
+      consumerName,
+      "vault-backfill-worker-failed",
+    );
+
+    await expect(
+      failedProcessor.process(verifiedEvent!),
+    ).rejects.toThrow("temporary object-store error");
+    await expect(
+      source.findReady({
+        consumerName,
+        limit: 10,
+        maxAttempts: 5,
+        now: currentTime.toISOString(),
+        retryDelayMs: 30_000,
+      }),
+    ).resolves.not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: verifiedEvent!.id }),
+      ]),
+    );
+
+    currentTime = new Date("2026-07-28T01:00:30.000Z");
+    await pool.query(
+      `
+        UPDATE consumer_event_receipts
+        SET attempts = 5
+        WHERE consumer_name = $1 AND event_id = $2
+      `,
+      [consumerName, verifiedEvent!.id],
+    );
+    await expect(
+      source.findReady({
+        consumerName,
+        limit: 10,
+        maxAttempts: 5,
+        now: currentTime.toISOString(),
+        retryDelayMs: 30_000,
+      }),
+    ).resolves.not.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: verifiedEvent!.id }),
+      ]),
+    );
+    await pool.query(
+      `
+        UPDATE consumer_event_receipts
+        SET attempts = 1
+        WHERE consumer_name = $1 AND event_id = $2
+      `,
+      [consumerName, verifiedEvent!.id],
+    );
+    await expect(
+      source.findReady({
+        consumerName,
+        limit: 10,
+        maxAttempts: 5,
+        now: currentTime.toISOString(),
+        retryDelayMs: 30_000,
+      }),
+    ).resolves.toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: verifiedEvent!.id }),
+      ]),
+    );
+
+    let enterHandler!: () => void;
+    let releaseHandler!: () => void;
+    const handlerEntered = new Promise<void>((resolve) => {
+      enterHandler = resolve;
+    });
+    const handlerReleased = new Promise<void>((resolve) => {
+      releaseHandler = resolve;
+    });
+    const handler = async (event: OutboxEvent): Promise<void> => {
+      enterHandler();
+      await handlerReleased;
+      await validation.validate(
+        event.workspaceId,
+        event.aggregateId,
+      );
+    };
+    const firstProcessor = new IdempotentEventConsumer(
+      new PostgresInboxRepository(pool),
+      handler,
+      dependencies.clock,
+      consumerName,
+      "vault-backfill-worker-a",
+    );
+    const secondProcessor = new IdempotentEventConsumer(
+      new PostgresInboxRepository(pool),
+      handler,
+      dependencies.clock,
+      consumerName,
+      "vault-backfill-worker-b",
+    );
+    const backfill = new VaultFormatValidationBackfill(
+      source,
+      firstProcessor,
+      dependencies.clock,
+      consumerName,
+      { batchSize: 10 },
+    );
+
+    const firstBatch = backfill.processBatch();
+    await handlerEntered;
+    await expect(
+      secondProcessor.process(verifiedEvent!),
+    ).resolves.toBe("busy");
+    releaseHandler();
+    await expect(firstBatch).resolves.toMatchObject({
+      candidates: expect.any(Number),
+      failed: 0,
+      processed: expect.any(Number),
+    });
+
+    const remaining = await source.findReady({
+      consumerName,
+      limit: 100,
+      maxAttempts: 5,
+      now: currentTime.toISOString(),
+      retryDelayMs: 30_000,
+    });
+    const receipt = await pool.query<{
+      attempts: number;
+      status: string;
+    }>(
+      `
+        SELECT attempts, status
+        FROM consumer_event_receipts
+        WHERE consumer_name = $1 AND event_id = $2
+      `,
+      [consumerName, verifiedEvent!.id],
+    );
+
+    await expect(
+      repositories.vaultFiles.findById(
+        workspaceId,
+        upload.file.id,
+      ),
+    ).resolves.toMatchObject({
+      formatValidator: "png-structure-v1",
+      status: "validated",
+    });
+    expect(
+      remaining.some(
+        (event) => event.aggregateId === upload.file.id,
+      ),
+    ).toBe(false);
+    expect(receipt.rows[0]).toEqual({
+      attempts: 2,
+      status: "completed",
+    });
   });
 
   it("enforces workspace row-level security in PostgreSQL", async () => {
@@ -577,3 +891,81 @@ describePostgres("PostgreSQL core rights workflow", () => {
     }
   });
 });
+
+const PNG_SIGNATURE = Uint8Array.from([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+]);
+
+function createValidPng(): Uint8Array {
+  const header = new Uint8Array(13);
+  writeUint32(header, 0, 1);
+  writeUint32(header, 4, 1);
+  header[8] = 8;
+  header[9] = 6;
+
+  return concatBytes(
+    PNG_SIGNATURE,
+    pngChunk("IHDR", header),
+    pngChunk("IDAT", Uint8Array.from([0x78, 0x9c])),
+    pngChunk("IEND"),
+  );
+}
+
+function pngChunk(
+  type: string,
+  data: Uint8Array = new Uint8Array(),
+): Uint8Array {
+  const typeBytes = new TextEncoder().encode(type);
+  const result = new Uint8Array(12 + data.byteLength);
+  writeUint32(result, 0, data.byteLength);
+  result.set(typeBytes, 4);
+  result.set(data, 8);
+  writeUint32(
+    result,
+    8 + data.byteLength,
+    crc32(concatBytes(typeBytes, data)),
+  );
+  return result;
+}
+
+function concatBytes(...parts: readonly Uint8Array[]): Uint8Array {
+  const result = new Uint8Array(
+    parts.reduce((total, part) => total + part.byteLength, 0),
+  );
+  let offset = 0;
+
+  for (const part of parts) {
+    result.set(part, offset);
+    offset += part.byteLength;
+  }
+
+  return result;
+}
+
+function writeUint32(
+  target: Uint8Array,
+  offset: number,
+  value: number,
+): void {
+  target[offset] = (value >>> 24) & 0xff;
+  target[offset + 1] = (value >>> 16) & 0xff;
+  target[offset + 2] = (value >>> 8) & 0xff;
+  target[offset + 3] = value & 0xff;
+}
+
+function crc32(bytes: Uint8Array): number {
+  let crc = 0xffff_ffff;
+
+  for (const byte of bytes) {
+    crc ^= byte;
+
+    for (let bit = 0; bit < 8; bit += 1) {
+      crc =
+        (crc & 1) !== 0
+          ? (0xedb8_8320 ^ (crc >>> 1)) >>> 0
+          : crc >>> 1;
+    }
+  }
+
+  return (crc ^ 0xffff_ffff) >>> 0;
+}

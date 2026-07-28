@@ -2,32 +2,32 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.7 |
-| 기준일 | 2026-07-26 |
+| 문서 버전 | v0.16 |
+| 기준일 | 2026-07-29 |
 | 제품 단계 | Core MVP 1차 구현 |
-| 구현 상태 | 핵심 권리 흐름, Identity, Vault 격리·해시와 이벤트 메시징 동작 |
+| 구현 상태 | 핵심 권리 흐름, Identity, Vault 무결성·ClamAV·형식 제한 검증·PDF container·backfill과 이벤트 메시징 동작 |
 | 아키텍처 | 모듈형 모놀리스 + 비동기 워커 |
 
 ## 1. 요약
 
 현재 구현은 다음 흐름을 실행 가능한 코드와 API로 제공한다.
 
-> 작품 생성 → 원본 업로드·격리·해시 → 작품 활성화 → 탐지 결과 정규화·중복 제거 → 사용자 판정 → 사건 생성 → 이벤트 발행
+> 작품 생성 → 원본 업로드·격리·해시·형식·악성 검사 → 작품 활성화 → 탐지 결과 정규화·중복 제거 → 사용자 판정 → 사건 생성 → 이벤트 발행
 
-`DATABASE_URL`을 설정하면 PostgreSQL에 업무·Vault 상태가 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. OIDC를 설정하면 Workspace Membership과 역할을 검증한다. S3 설정 시 원본을 직접 업로드하고 실제 저장 바이트의 SHA-256을 계산한다. 악성 파일 검사·파생본, 실제 탐지 공급자, 외부 발송과 라이선스는 아직 구현되지 않았다.
+`DATABASE_URL`을 설정하면 PostgreSQL에 업무·Vault 상태가 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. OIDC를 설정하면 Workspace Membership과 역할을 검증한다. S3 설정 시 원본을 직접 업로드하고 실제 저장 바이트의 SHA-256과 magic bytes 기반 MIME을 계산한다. Worker는 격리 이벤트를 받아 S3 객체를 ClamAV로 스트리밍하고 장애 시 SQS로 재시도한다. 허용된 6개 형식은 clean 판정 뒤 제한 구조 검사를 수행하며 WebP는 정적·애니메이션을 모두 지원한다. PDF는 heap·timeout 상한이 있는 PDF.js 자식 프로세스를 전용 non-root·read-only container에서 실행하고 page operator까지 파싱한다. 로컬 개발에는 기존 프로세스 fallback도 유지한다. 과거 `vault.file.verified` Outbox 이벤트도 동일한 Inbox claim으로 backfill한다. 파생본, 실제 탐지 공급자, 외부 발송과 라이선스는 아직 구현되지 않았다.
 
 ### 1.1 구현 규모
 
 | 항목 | 현재 수량 |
 | --- | ---: |
-| 실행 애플리케이션 | 4개: Web, API, Worker, Scheduler |
+| 실행 애플리케이션 | 5개: Web, API, Worker, Scheduler, PDF Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
 | HTTP API | 19개: 시스템 2개, Identity 4개, Vault 4개, 업무 9개 |
 | 핵심 도메인 모델 | 5개: Workspace, Work, VaultFile, Detection, RightsCase |
 | PostgreSQL 테이블 | Identity·업무·Vault·Outbox·Inbox 9개 + 마이그레이션 이력 1개 |
-| 마이그레이션 | 8개 |
-| 기본 자동 테스트 | 37개 통과 |
-| PostgreSQL 통합 테스트 | 6개 통과 |
+| 마이그레이션 | 12개 |
+| 기본 자동 테스트 | 122개 통과 |
+| PostgreSQL 통합 테스트 | 7개 통과 |
 
 ## 2. 구현 범위
 
@@ -45,12 +45,13 @@
 | API | 완료 | Identity, Vault 업로드, 작품·탐지·사건 흐름 |
 | 도메인 | 완료 | Workspace 역할, Work, VaultFile, Detection, RightsCase 규칙 |
 | 저장소 | 완료 | PostgreSQL 어댑터, 마이그레이션, 인메모리 폴백 |
-| 워커 | 부분 구현 | Outbox 발행, SQS long polling·삭제와 Inbox 멱등 소비 |
+| 워커 | 부분 구현 | Outbox·Inbox, SQS 재시도와 Vault ClamAV·형식 구조 handler·verified backfill |
+| PDF Sandbox | 완료 | streaming HTTP 계약, PDF.js 자식 격리, 제한 gateway와 container 자원·권한·network 경계 |
 | 스케줄러 | 골격 | 정기 작업 메시지 생성 |
 | 공통 계약 | 완료 | API DTO, 상태값, 오류, 작업 메시지 |
 | PostgreSQL | 완료 | Identity·업무·Vault·Outbox 영속화, RLS와 통합 테스트 |
-| 비동기 이벤트 | 부분 구현 | 원자 저장, SQS·DLQ, 발행·소비와 완료 중복 제거; 업무별 handler 예정 |
-| Vault | 부분 구현 | 서명 PUT, 격리, 서버 해시 완료; 검사·파생본 예정 |
+| 비동기 이벤트 | 부분 구현 | 원자 저장, SQS·DLQ, 완료 중복 제거와 Vault handler; 추가 업무 handler 예정 |
+| Vault | 부분 구현 | 서명 PUT, 해시·magic bytes·ClamAV, 정적·Animated WebP 포함 6개 형식 제한 파서와 verified 이벤트 backfill 완료; 파생본 예정 |
 | Monitoring | 부분 구현 | 정규화·중복 제거·판정 완료, 실제 공급자 연동 예정 |
 | Case | 부분 구현 | 전환·상태·타임라인 완료, 증거·승인·발송 예정 |
 | Licensing | 예정 | 구조화된 조건·문서 |
@@ -165,6 +166,7 @@ flowchart LR
     API["apps/api"]
     Worker["apps/worker"]
     Scheduler["apps/scheduler"]
+    PdfSandbox["apps/pdf-sandbox"]
     Contracts["packages/contracts"]
     Domain["packages/domain"]
     Infra["packages/infrastructure"]
@@ -176,6 +178,9 @@ flowchart LR
     Worker --> Contracts
     Worker --> Domain
     Worker --> Infra
+    Worker --> PdfSandbox
+    PdfSandbox --> Domain
+    PdfSandbox --> Infra
     Scheduler --> Contracts
     Scheduler --> Domain
     Scheduler --> Infra
@@ -198,15 +203,16 @@ flowchart LR
 | PostgreSQL 어댑터 | `packages/infrastructure/src/postgres/` |
 | 웹 대시보드 | `apps/web/app/` |
 | 워커·스케줄러 | `apps/worker/`, `apps/scheduler/` |
+| PDF 격리 서비스 | `apps/pdf-sandbox/`, `deploy/pdf-sandbox/` |
 
 ## 7. 검증
 
 | 검증 | 결과 | 포함 범위 |
 | --- | --- | --- |
-| `pnpm typecheck` | 통과 | 전체 7개 workspace 프로젝트 |
-| `pnpm test` | 37개 통과 | Domain, Identity, Vault, API, Worker, S3·SQS 어댑터 |
+| `pnpm typecheck` | 통과 | 전체 8개 workspace 프로젝트 |
+| `pnpm test` | 122개 통과 | Domain, Identity, Vault·ClamAV·정적·Animated WebP·PDF 구조·container service·backfill, API, Worker, S3·SQS 어댑터 |
 | `pnpm build` | 통과 | Next.js 프로덕션 빌드와 전체 TypeScript 빌드 |
-| `pnpm test:postgres` | 6개 통과 | 핵심 흐름·Identity·Vault·메시징·RLS |
+| `pnpm test:postgres` | 7개 통과 | 핵심 흐름·Identity·Vault·메시징·backfill 동시 claim·RLS |
 | API 스모크 테스트 | 통과 | 생성·활성화·탐지·판정·사건·상태 |
 | 재시작 영속성 | 통과 | API 재시작 후 작품·탐지·사건·타임라인 재조회 |
 
@@ -225,8 +231,25 @@ flowchart LR
 - Owner·Admin·Editor·Viewer·Support 권한 규칙
 - Workspace·Membership 생성·조회와 역할 변경
 - Vault 파일명 정규화, 내부 object key 비노출과 상태 전이
-- 인메모리 직접 업로드·완료·서버 SHA-256·목록 API
-- S3 KMS·checksum 서명, streaming hash와 404 처리
+- 인메모리 직접 업로드·완료·서버 SHA-256·magic bytes·목록 API
+- PNG·JPEG·WebP·TIFF·PSD·PDF 판별과 MIME 위장 거부
+- S3 KMS·checksum 서명, streaming hash·signature sample과 404 처리
+- ClamAV INSTREAM 프레이밍, clean·infected·오류·크기 제한
+- Vault 격리 이벤트 라우팅과 구성 누락 fail-safe
+- 스캔 성공의 `verified`, 감염의 `rejected`, 장애의 상태 유지
+- PNG signature·IHDR·CRC·critical chunk·PLTE/IDAT 순서 검사
+- PNG 자원 상한과 IEND 후행 데이터 `polyglot_suspected` 분류
+- JPEG marker·table·frame·scan·entropy 구간과 EOI 종결 검사
+- WebP RIFF·VP8/VP8L/VP8X·feature flag·padding과 선언 경계 검사
+- Animated WebP `ANIM`·`ANMF`와 frame subchunk·canvas 경계·자원 상한
+- Classic TIFF byte order·IFD chain·tag·외부 value·strip/tile 경계 검사
+- PSD header·resource·layer/mask와 raw·PackBits RLE·ZIP composite 경계 검사
+- PDF header·xref·catalog·page operator 격리 파싱
+- PDF JavaScript·첨부·암호화·pure XFA와 위험 annotation 거부
+- PDF 입력·heap·timeout·page·dimension·operator 자원 상한
+- PDF 원격 streaming 계약, service 인증·동시 실행 제한과 container 격리
+- 형식 검사 성공의 `validated`, 구조 실패의 `rejected`
+- 파서 장애의 `verified` 유지와 이벤트 재시도
 - PostgreSQL 마이그레이션과 타임라인 재구성
 - Outbox claim, 성공 완료와 실패 지수 백오프
 - 업무 데이터와 핵심 이벤트의 원자 저장·발행
@@ -246,7 +269,7 @@ API는 저장소 인터페이스만 사용한다. `DATABASE_URL`이 있으면 Po
 
 ### 작업 큐
 
-Worker는 PostgreSQL Outbox를 polling하고 로컬에서는 JSON Lines, `OUTBOX_QUEUE_URL`이 있으면 SQS로 발행한다. `INBOX_QUEUE_URL`이 있으면 long polling으로 메시지를 받아 consumer receipt를 claim하고, 성공 또는 완료 중복만 삭제한다. 표준 SQS queue와 DLQ CloudFormation도 제공한다. 현재 통합 이벤트 handler는 구조화 로그 경계이며 실제 후속 업무 handler는 남아 있다. 스케줄러의 인메모리 큐도 프로세스 사이를 연결하지 않는다.
+Worker는 PostgreSQL Outbox를 polling하고 로컬에서는 JSON Lines, `OUTBOX_QUEUE_URL`이 있으면 SQS로 발행한다. `INBOX_QUEUE_URL`이 있으면 long polling으로 메시지를 받아 consumer receipt를 claim하고, 성공 또는 완료 중복만 삭제한다. 별도 backfill poller는 과거 `vault.file.verified` Outbox 이벤트를 같은 consumer receipt로 처리하므로 SQS와 경쟁해도 handler는 한 번만 실행된다. 표준 SQS queue와 DLQ CloudFormation도 제공한다. 실제 추가 업무 handler는 남아 있으며 스케줄러의 인메모리 큐도 프로세스 사이를 연결하지 않는다.
 
 ### 인증
 
@@ -256,9 +279,9 @@ PostgreSQL 업무 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 
 
 ### 파일
 
-원본·공개 파일은 무작위 격리 key로 직접 업로드하고 완료 시 저장소에서 다시 읽어 SHA-256을 계산한다. client checksum, 선언 크기와 Content-Type이 다르면 거부한다. S3 bucket은 KMS·버전 관리·공개 차단·수명주기 CloudFormation을 제공한다.
+원본·공개 파일은 무작위 격리 key로 직접 업로드하고 완료 시 저장소에서 다시 읽어 SHA-256을 계산한다. 스트림 앞 16바이트로 지원 형식을 판별하며 client checksum, 선언 크기·Content-Type·판별 MIME이 다르면 거부한다. S3 bucket은 KMS·버전 관리·공개 차단·수명주기 CloudFormation을 제공한다.
 
-현재 정상 완료 상태는 `quarantined`다. 실제 파일 signature와 악성 여부를 확인하고 공개용 파생본을 만든 뒤 `available`로 전환하는 워커가 다음 구현 범위다.
+무결성과 magic bytes를 통과하면 `quarantined`, ClamAV까지 통과하면 `verified`다. 허용된 PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF는 제한 구조 preflight까지 통과하면 `validated`다. 새 이벤트와 기존 verified 이벤트 backfill은 같은 Inbox 임대를 공유한다. PDF는 설정에 따라 전용 container 또는 로컬 자식 프로세스에서 검사한다. 스캐너·객체 스트림·PDF 서비스·격리 프로세스 장애는 파일 상태를 바꾸지 않고 receipt를 실패 처리하며, backfill은 고정 지연과 최대 시도 횟수 안에서 재시도한다. 형식 검사는 픽셀·DCT·VP8·TIFF 압축·PSD ZIP bitstream을 완전히 디코딩하거나 PDF를 실제 렌더링하지 않으며, 공개용 파생본을 만든 뒤 `available`로 전환하는 처리가 다음 구현 범위다.
 
 ### UI
 
@@ -268,12 +291,11 @@ PostgreSQL 업무 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 
 
 `Vault Processing & Monitoring Adapter`를 다음 마일스톤으로 권장한다.
 
-1. magic bytes·실제 MIME 판별
-2. 악성 파일 검사와 재시도
-3. 공개용 파생본과 `available` 전환
-4. 실제 이미지 탐지 공급자 어댑터
-5. 허용 목록과 탐지 결과 자동 분류
-6. 업무별 handler와 운영 메트릭
+1. source 객체의 불변 보관 위치 이동
+2. 공개용 파생본과 `available` 전환
+3. 실제 이미지 탐지 공급자 어댑터
+4. 허용 목록과 탐지 결과 자동 분류
+5. 추가 업무 handler와 운영 메트릭
 
 데이터베이스 런타임 역할 자동 구성, 백업·복구와 권한 회귀 테스트는 배포 기반 작업과 함께 진행한다.
 
@@ -284,6 +306,8 @@ PostgreSQL 업무 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 
 - [핵심 권리 관리 흐름](./core-rights-workflow.md)
 - [PostgreSQL 영속화](./postgres-persistence.md)
 - [데이터베이스 스키마](./database-schema.md)
+- [Vault 이미지 제한 구조 검증](./vault-format-validation.md)
 - [Transactional Outbox](./transactional-outbox.md)
 - [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
 - [Vault 업로드·무결성](./vault-upload.md)
+- [Vault 악성 파일 검사](./vault-malware-scanning.md)

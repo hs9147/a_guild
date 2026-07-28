@@ -1,4 +1,100 @@
 services:
+  clamav:
+    image: clamav/clamav:1.5
+    profiles: ["malware"]
+    ports:
+      - "127.0.0.1:3310:3310"
+    volumes:
+      - artist-guild-clamav:/var/lib/clamav
+
+  pdf-sandbox:
+    build:
+      context: .
+      dockerfile: deploy/pdf-sandbox/Dockerfile
+    image: artist-guild/pdf-sandbox:local
+    profiles: ["pdf-sandbox"]
+    environment:
+      PDF_SANDBOX_AUTH_TOKEN: ${PDF_SANDBOX_AUTH_TOKEN:-}
+      PDF_SANDBOX_HOST: 0.0.0.0
+      PDF_SANDBOX_MAX_CONCURRENCY: ${PDF_SANDBOX_MAX_CONCURRENCY:-1}
+      PDF_SANDBOX_PORT: 4100
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4100/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    init: true
+    read_only: true
+    user: node
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.0
+    networks:
+      - pdf-sandbox
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,mode=1777
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+
+  pdf-sandbox-gateway:
+    image: artist-guild/pdf-sandbox:local
+    profiles: ["pdf-sandbox"]
+    command:
+      - node
+      - dist/gateway-main.js
+    depends_on:
+      pdf-sandbox:
+        condition: service_healthy
+    environment:
+      PDF_SANDBOX_GATEWAY_HOST: 0.0.0.0
+      PDF_SANDBOX_GATEWAY_PORT: 4100
+      PDF_SANDBOX_UPSTREAM_HOST: pdf-sandbox
+      PDF_SANDBOX_UPSTREAM_PORT: 4100
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4100/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    init: true
+    read_only: true
+    user: node
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 128m
+    cpus: 0.25
+    ports:
+      - "127.0.0.1:4100:4100"
+    networks:
+      - pdf-sandbox
+      - pdf-sandbox-ingress
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=4m,mode=1777
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+
   postgres:
     image: postgres:17-alpine
     environment:
@@ -15,5 +111,11 @@ services:
     volumes:
       - artist-guild-postgres:/var/lib/postgresql/data
 
+networks:
+  pdf-sandbox:
+    internal: true
+  pdf-sandbox-ingress:
+
 volumes:
+  artist-guild-clamav:
   artist-guild-postgres:
