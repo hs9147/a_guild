@@ -1,5 +1,6 @@
 import type {
   MonitoringAllowlistEntryResponse,
+  UpdateMonitoringAllowlistEntryRequest,
 } from "@artist-guild/contracts";
 
 import {
@@ -10,6 +11,7 @@ import {
   createMonitoringAllowlistEntry,
   monitoringDomainMatches,
   normalizeMonitoringDomain,
+  updateMonitoringAllowlistEntry,
   type CreateMonitoringAllowlistEntryCommand,
 } from "../model/monitoring-allowlist-entry.js";
 import type { WorkDependencies } from "../model/work.js";
@@ -95,6 +97,60 @@ export class MonitoringAllowlistService {
         "허용 목록 항목을 찾을 수 없습니다.",
       );
     }
+  }
+
+  async update(
+    workspaceId: string,
+    entryId: string,
+    input: UpdateMonitoringAllowlistEntryRequest,
+  ): Promise<MonitoringAllowlistEntryResponse> {
+    const normalizedWorkspaceId = required(
+      workspaceId,
+      "작업공간 식별자",
+    );
+    const normalizedEntryId = required(
+      entryId,
+      "허용 목록 식별자",
+    );
+    const current = await this.entries.findById(
+      normalizedWorkspaceId,
+      normalizedEntryId,
+    );
+
+    if (!current) {
+      throw new DomainNotFoundError(
+        "허용 목록 항목을 찾을 수 없습니다.",
+      );
+    }
+
+    const updated = updateMonitoringAllowlistEntry(
+      current,
+      input,
+      this.dependencies,
+    );
+
+    if (updated.workId) {
+      const work = await this.works.findById(
+        updated.workspaceId,
+        updated.workId,
+      );
+
+      if (!work) {
+        throw new DomainNotFoundError(
+          "허용 목록을 적용할 작품을 찾을 수 없습니다.",
+        );
+      }
+    }
+
+    const saved = await this.entries.update(updated);
+
+    if (!saved) {
+      throw new DomainNotFoundError(
+        "허용 목록 항목을 찾을 수 없습니다.",
+      );
+    }
+
+    return saved;
   }
 }
 

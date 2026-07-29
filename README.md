@@ -30,7 +30,11 @@
 - 공개 WebP 파생본만 전송하는 Google Cloud Vision Web Detection 어댑터
 - 탐지 결과의 full·partial·similar 정규화와 PostgreSQL 중복 병합
 - 작업공간·작품별 허용 도메인과 pending 탐지 자동 승인
+- 허용 도메인 수정과 사용자 요청 기반 pending 탐지 소급 승인
 - 최근 24시간 기본 범위의 모니터링 실행 이력·운영 요약 API
+- 공급자 요청 시도·결과·요청 단위를 보존하는 사용량 원장
+- 호출 시점 단가 버전·통화 스냅샷과 상태별 추정 비용
+- 호출별 불변 청구 대조와 통화별 운영자 확정 비용
 - 데이터베이스 미설정 시 사용하는 인메모리 저장소
 - Outbox claim·지수 백오프·JSON Lines/SQS 발행 워커
 - 스케줄러 프로세스 골격
@@ -178,6 +182,8 @@ pnpm start:worker
 ```
 
 활성 작품의 최신 `available` WebP만 공급자에게 전송한다. `vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 보완하며 원본 key·해시·파일명·작품 메타데이터는 요청에 포함하지 않는다.
+
+계약 단가를 추정 비용에 반영하려면 `MONITORING_PROVIDER_PRICING_VERSION`, `MONITORING_PROVIDER_PRICE_CURRENCY`, `MONITORING_PROVIDER_UNIT_PRICE_MICROS`를 모두 설정한다. 설정하지 않은 요청 단위는 요약 API의 `unpricedRequestedUnits`에 포함된다. 이 값은 호출 시점 설정에 따른 추정치이며 공급자 청구 확정값이 아니다.
 
 주기 재탐지는 integration event queue와 분리한 SQS 작업 queue를 사용한다. Worker와 Scheduler에 같은 `JOB_QUEUE_URL`을 설정하고 Scheduler를 명시적으로 활성화한다.
 
@@ -373,10 +379,11 @@ deploy/
 
 ## 다음 구현 순서
 
-1. 공급자 과금 단위 원장과 검증 가능한 비용·health 지표
-2. 허용 목록 수정·소급 재분류와 라이선스 연동
-3. 증거 패키지·라이선스 도메인
-4. 데이터베이스 런타임 역할·백업·복구 자동화
+1. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력
+2. 라이선스 구매자·도메인 연동
+3. 증거 패키지와 사건 캡처
+4. 추가 업무 handler와 sandbox 운영 지표
+5. 데이터베이스 런타임 역할·백업·복구 자동화
 
 ## 문서
 
@@ -394,5 +401,4 @@ deploy/
 - [모니터링 실행 이력과 운영 요약](./docs/monitoring-operations.md)
 - [Vault 이미지 제한 구조 검증](./docs/vault-format-validation.md)
 - [Vault 불변 원본·공개 파생본](./docs/vault-publication.md)
-- [공개 파생본 기반 이미지 탐지 공급자](./docs/monitoring-provider.md)
 - [구현 현황](./docs/implementation-skeleton.md)

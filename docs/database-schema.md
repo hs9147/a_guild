@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.2 |
+| 문서 버전 | v1.5 |
 | 기준일 | 2026-07-29 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
@@ -24,6 +24,8 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 작품·Vault·�
 | `works` | 작품 원장 | 제목, 설명, 작품 상태 |
 | `vault_files` | 파일 버전·무결성 | source·파생본 key와 hash, 선언·판별 MIME, 처리 상태 |
 | `monitoring_runs` | 탐지 실행 ledger | 공급자·트리거·멱등 키, 실행 결과와 재시도 횟수 |
+| `monitoring_provider_calls` | 공급자 요청 단위 원장 | 실행별 요청 상태·논리 단위·단가 스냅샷·시작과 종료 시각 |
+| `monitoring_provider_billing_records` | 공급자 청구 대조 원장 | 호출별 청구 여부·확정 단위·금액·근거·수행 주체 |
 | `monitoring_allowlist_entries` | 정상 사용 허용 규칙 | 작업공간·작품 범위 도메인과 하위 도메인 정책 |
 | `detections` | 탐지 결과 | 발견 URL, 공급자 정보, 판정, 반복 발견 정보 |
 | `rights_cases` | 권리 사건 | 연결 작품·탐지, 사건 상태, 대상 URL |
@@ -40,6 +42,8 @@ erDiagram
     WORKSPACES ||--o{ MONITORING_ALLOWLIST_ENTRIES : "workspace_id"
     WORKS ||--o{ VAULT_FILES : "workspace_id + work_id"
     WORKS ||--o{ MONITORING_RUNS : "workspace_id + work_id"
+    MONITORING_RUNS ||--o{ MONITORING_PROVIDER_CALLS : "workspace_id + monitoring_run_id"
+    MONITORING_PROVIDER_CALLS ||--o| MONITORING_PROVIDER_BILLING_RECORDS : "workspace_id + call_id"
     WORKS ||--o{ DETECTIONS : "workspace_id + work_id"
     WORKS ||--o{ RIGHTS_CASES : "workspace_id + work_id"
     DETECTIONS ||--o| RIGHTS_CASES : "workspace_id + detection_id"
@@ -107,6 +111,19 @@ erDiagram
         text idempotency_key
         text status
         integer attempt_count
+        timestamptz started_at
+        timestamptz finished_at
+    }
+
+    MONITORING_PROVIDER_CALLS {
+        text id PK
+        text workspace_id
+        text work_id FK
+        text monitoring_run_id FK
+        text provider
+        text unit_type
+        integer requested_units
+        text status
         timestamptz started_at
         timestamptz finished_at
     }
@@ -312,6 +329,47 @@ erDiagram
 
 실행 이력 API는 `started_at`의 포함 범위로 조회하고 최신 시작 시각 순으로 반환한다. `017_monitoring_run_history` 마이그레이션은 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가해 작업공간 최근 이력과 결정적 정렬을 지원한다. 요약은 같은 작업공간·기간·선택적 작품·공급자 조건에서 상태별 수, `matches_received`, `recorded` 합계와 종료된 행의 평균 실행시간을 집계한다.
 
+### 3.6.1 `monitoring_provider_calls`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 공급자 요청 시도 식별자 |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자 |
+| `work_id` | `text` | 불가 | 대상 작품 |
+| `monitoring_run_id` | `text` | 불가 | 연결 실행 |
+| `provider` | `text` | 불가 | 탐지 공급자 식별자 |
+| `unit_type` | `text` | 불가 | 내부 논리 요청 단위 유형 |
+| `requested_units` | `integer` | 불가 | 요청한 단위 수, 양의 정수 |
+| `pricing_version` | `text` | 가능 | 호출 시점 단가 버전 |
+| `currency` | `text` | 가능 | 단가 통화, ISO 4217 형식의 대문자 세 글자 |
+| `unit_price_micros` | `bigint` | 가능 | 논리 단위당 마이크로 통화 단가 |
+| `status` | `text` | 불가 | `started`, `succeeded`, `failed` |
+| `error_code` | `text` | 가능 | 실패 시 제한 오류 코드 |
+| `started_at` | `timestamptz` | 불가 | 요청 시도 시작 시각 |
+| `finished_at` | `timestamptz` | 가능 | 성공·실패 종료 시각 |
+| `updated_at` | `timestamptz` | 불가 | 마지막 상태 변경 시각 |
+
+요청 원장을 먼저 저장하지 못하면 공급자 adapter를 호출하지 않는다. 응답 전에 Worker가 중단된 `started` 행은 결과와 과금 여부가 불확실한 시도로 보존한다. 단가 세 필드는 모두 있거나 모두 없어야 하며, 호출 시점 설정을 스냅샷으로 보존한다. `requested_units × unit_price_micros`는 추정치이고 공급자 청구 확정값으로 해석하지 않는다. 작품·실행 외래 키, 상태·단가 조합 CHECK, 작업공간 RLS와 최근 요청·실행별 인덱스를 적용한다.
+
+### 3.6.2 `monitoring_provider_billing_records`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 청구 대조 식별자 |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자 |
+| `monitoring_provider_call_id` | `text` | 불가 | 대조 대상 공급자 호출 |
+| `status` | `text` | 불가 | `billed`, `not_billed` |
+| `provider_reference` | `text` | 가능 | 청구서 행·공급자 요청 등 외부 근거 |
+| `billable_units` | `integer` | 불가 | 운영자가 확인한 과금 단위 |
+| `amount_micros` | `numeric(30,0)` | 가능 | `billed`일 때 확정 마이크로 금액 |
+| `currency` | `text` | 가능 | `billed`일 때 통화 |
+| `note` | `text` | 가능 | 대조 근거 메모 |
+| `reconciled_at` | `timestamptz` | 불가 | 대조 시각 |
+| `created_by_subject` | `text` | 불가 | 대조를 기록한 OIDC subject |
+| `created_at` | `timestamptz` | 불가 | 생성 시각 |
+
+`(workspace_id, monitoring_provider_call_id)` 유일 제약으로 호출당 하나의 결과만 허용한다. `billed`는 통화·금액이 필요하고 `not_billed`는 단위 0이며 통화·금액이 없어야 한다. 기존 값과 다른 재대조는 애플리케이션에서 충돌로 거부하며 수정·삭제 API는 제공하지 않는다. 공급자 호출 복합 외래 키와 작업공간 RLS를 적용한다.
+
 ### 3.7 `monitoring_allowlist_entries`
 
 | 컬럼 | 형식 | Null | 설명 |
@@ -326,6 +384,8 @@ erDiagram
 | `updated_at` | `timestamptz` | 불가 | 변경 시각 |
 
 `(workspace_id, coalesce(work_id, ''), domain, include_subdomains)` 표현식 인덱스가 같은 범위의 중복 규칙을 차단한다. 작품 범위는 복합 외래 키로 같은 작업공간 작품만 참조하며 작품 삭제 시 함께 제거된다.
+
+규칙 수정도 같은 중복 제약과 작업공간 RLS를 통과한다. 소급 판정은 별도 요청에서 일치하는 `pending` 탐지만 `authorized`로 조건부 갱신하고, 성공한 행에 대해서만 `detection.reviewed` Outbox 이벤트를 같은 트랜잭션에 기록한다. 규칙 축소·삭제는 이미 승인된 탐지 판정을 자동으로 되돌리지 않는다.
 
 ### 3.8 `rights_cases`
 
@@ -505,7 +565,7 @@ erDiagram
 
 ### 3.13 작업공간 RLS 정책
 
-`works`, `vault_files`, `monitoring_runs`, `monitoring_allowlist_entries`, `detections`, `rights_cases`, `case_timeline_events`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `detections`, `rights_cases`, `case_timeline_events`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -613,6 +673,9 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 15 | `015_monitoring_run_concurrency` | 작품·공급자당 단일 running 실행 부분 유일 인덱스 |
 | 16 | `016_monitoring_allowlist` | 작업공간·작품 허용 도메인, 범위 중복 방지와 RLS |
 | 17 | `017_monitoring_run_history` | 작업공간 실행 이력의 시작 시각·ID 정렬 인덱스 |
+| 18 | `018_monitoring_provider_calls` | 실행별 공급자 요청 단위·상태 원장과 RLS |
+| 19 | `019_monitoring_provider_pricing` | 호출 시점 단가 버전·통화·마이크로 단가 스냅샷 |
+| 20 | `020_monitoring_provider_billing` | 호출별 불변 청구 대조·수행 주체·확정 금액과 RLS |
 
 실행 방식:
 

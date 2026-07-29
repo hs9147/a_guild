@@ -5,6 +5,7 @@ import type {
   DetectionResponse,
   MonitoringAllowlistEntryResponse,
   MonitoringRunResponse,
+  ReclassifyMonitoringAllowlistEntryResponse,
   RightsCaseResponse,
   WorkResponse,
 } from "@artist-guild/contracts";
@@ -252,6 +253,40 @@ describe("API server", () => {
       method: "POST",
       url: "/v1/detections",
     });
+    const replacement = await app.inject({
+      body: {
+        domain: "placeholder.example",
+        note: "교체 전",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/monitoring/allowlist",
+    });
+    const replacementEntry =
+      replacement.json<MonitoringAllowlistEntryResponse>();
+    const updated = await app.inject({
+      body: {
+        domain: "Licensed.Example",
+        includeSubdomains: true,
+        note: null,
+      },
+      headers,
+      method: "PATCH",
+      url: `/v1/monitoring/allowlist/${replacementEntry.id}`,
+    });
+    const reclassified = await app.inject({
+      headers,
+      method: "POST",
+      url:
+        `/v1/monitoring/allowlist/${replacementEntry.id}` +
+        "/reclassify",
+    });
+    const detections = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/detections?workId=${work.id}`,
+    });
 
     expect(created.statusCode).toBe(201);
     expect(entry).toMatchObject({
@@ -275,6 +310,27 @@ describe("API server", () => {
     expect(removed.statusCode).toBe(204);
     expect(pending.json()).toMatchObject({
       reviewStatus: "pending",
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({
+      domain: "licensed.example",
+      includeSubdomains: true,
+      workId: work.id,
+    });
+    expect(updated.json()).not.toHaveProperty("note");
+    expect(
+      reclassified.json<ReclassifyMonitoringAllowlistEntryResponse>(),
+    ).toEqual({
+      authorized: 1,
+      scanned: 1,
+    });
+    expect(detections.json()).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          id: pending.json<DetectionResponse>().id,
+          reviewStatus: "authorized",
+        }),
+      ]),
     });
   });
 
@@ -345,6 +401,11 @@ describe("API server", () => {
       method: "GET",
       url: `/v1/monitoring/runs/summary?${period}&workId=work-1`,
     });
+    const providerCalls = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/monitoring/provider-calls?${period}&workId=work-1`,
+    });
 
     expect(listed.statusCode).toBe(200);
     expect(listed.json()).toEqual({
@@ -352,12 +413,37 @@ describe("API server", () => {
       nextCursor: null,
     });
     expect(summary.statusCode).toBe(200);
+    expect(providerCalls.statusCode).toBe(200);
+    expect(providerCalls.json()).toEqual({
+      items: [],
+      nextCursor: null,
+    });
     expect(summary.json()).toEqual({
       averageDurationMs: 2_000,
       matchesReceived: 4,
       period: {
         from: "2026-07-29T00:00:00.000Z",
         to: "2026-07-29T01:00:00.000Z",
+      },
+      providerCalls: {
+        averageDurationMs: null,
+        billing: {
+          confirmedCosts: [],
+          statusCounts: {
+            billed: 0,
+            notBilled: 0,
+            unreconciled: 0,
+          },
+        },
+        costEstimates: [],
+        requestedUnits: 0,
+        statusCounts: {
+          failed: 0,
+          started: 0,
+          succeeded: 0,
+        },
+        total: 0,
+        unpricedRequestedUnits: 0,
       },
       recorded: 3,
       statusCounts: {

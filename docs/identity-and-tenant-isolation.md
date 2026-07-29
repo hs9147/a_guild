@@ -84,15 +84,15 @@ OIDC 변수가 전혀 없고 운영 환경이 아니면 기존 로컬 흐름을 
 
 ## 5. 역할 권한
 
-| 역할 | 읽기 | 업무 쓰기 | 멤버 관리 | 제한 |
-| --- | ---: | ---: | ---: | --- |
-| Owner | 가능 | 가능 | 가능 | Owner 역할 제거는 현재 차단 |
-| Admin | 가능 | 가능 | 가능 | Owner 지정·변경 불가 |
-| Editor | 가능 | 가능 | 불가 | 멤버 관리 불가 |
-| Viewer | 가능 | 불가 | 불가 | 조회 전용 |
-| Support | 가능 | 불가 | 불가 | 현재 제한적 조회 역할 |
+| 역할 | 읽기 | 업무 쓰기 | 청구 대조 | 멤버 관리 | 제한 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Owner | 가능 | 가능 | 가능 | 가능 | Owner 역할 제거는 현재 차단 |
+| Admin | 가능 | 가능 | 가능 | 가능 | Owner 지정·변경 불가 |
+| Editor | 가능 | 가능 | 불가 | 불가 | 멤버·청구 관리 불가 |
+| Viewer | 가능 | 불가 | 불가 | 불가 | 조회 전용 |
+| Support | 가능 | 불가 | 불가 | 불가 | 현재 제한적 조회 역할 |
 
-현재 `manage_members`, `read`, `write` 세 권한으로 업무를 분리한다. Owner 이전, 멤버 삭제, 초대 만료와 지원 접근 승인은 후속 구현 범위다.
+현재 `manage_billing`, `manage_members`, `read`, `write` 네 권한으로 업무를 분리한다. Owner 이전, 멤버 삭제, 초대 만료와 지원 접근 승인은 후속 구현 범위다.
 
 ## 6. Workspace API
 
@@ -107,6 +107,7 @@ OIDC 변수가 전혀 없고 운영 환경이 아니면 기존 로컬 흐름을 
 
 - `GET /v1/works`, `GET /v1/works/{workId}/files`, `GET /v1/detections`, `GET /v1/cases`: `read`
 - 작품·Vault 업로드·탐지·사건의 생성·상태·판정 변경: `write`
+- 공급자 호출 청구 대조: `manage_billing`
 
 인증 실패는 `401 authentication_required`와 `WWW-Authenticate: Bearer`를 반환한다. 멤버십 부재와 역할 부족은 모두 `403 permission_denied`로 응답해 작업공간 존재 여부를 노출하지 않는다.
 
@@ -119,6 +120,10 @@ RLS 적용 테이블:
 - `detections`
 - `rights_cases`
 - `case_timeline_events`
+- `monitoring_runs`
+- `monitoring_provider_calls`
+- `monitoring_provider_billing_records`
+- `monitoring_allowlist_entries`
 
 각 저장소 작업은 하나의 트랜잭션 안에서 다음 설정을 먼저 수행한다.
 

@@ -302,6 +302,7 @@ flowchart LR
 - 공급자 어댑터
 - 작업 예약과 실행 이력
 - 작업공간별 실행 이력·운영 요약 조회
+- 공급자 요청 시도·단위 원장과 불확실 호출 보존
 - 공급자별 응답 정규화
 - 결과 중복 제거와 허용 목록
 - 사용자 판정과 품질 피드백
@@ -530,9 +531,9 @@ DetectionProvider
 
 현재 `google-cloud-vision-web-v1` adapter가 Google ADC OAuth와 `WEB_DETECTION` REST 요청을 구현한다. Worker는 활성 작품의 최신 `available` 파일을 고르고 Public Derivative bucket에서 `image/webp`만 읽는다. 공급자 요청에는 원본 key·SHA-256, 파일명, 작품·작업공간 메타데이터를 포함하지 않는다.
 
-`vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 비용·health 지표는 후속 범위다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
+`vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 요청 원장은 시도 상태·내부 요청 단위와 선택적 단가 스냅샷을 보존하고 상태별 추정 비용을 집계한다. Owner·Admin은 호출별 청구 여부·확정 단위·금액을 불변 대조 원장에 기록하며 요약은 추정치와 운영자 확정액을 분리한다. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력은 후속 범위다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
 
-정규화된 탐지 hostname은 작업공간 전체 및 작품별 허용 목록과 대조한다. exact 규칙과 명시적 하위 도메인 포함 규칙만 사용하며, 일치한 `pending` 결과는 자동 `authorized`로 전환한다. 사용자가 이미 검토한 상태는 자동 판정이 덮어쓰지 않는다.
+정규화된 탐지 hostname은 작업공간 전체 및 작품별 허용 목록과 대조한다. exact 규칙과 명시적 하위 도메인 포함 규칙만 사용하며, 일치한 `pending` 결과는 자동 `authorized`로 전환한다. 규칙을 수정한 뒤 사용자가 소급 판정을 요청할 수 있으며 이때도 저장 시점의 `pending`만 조건부 승인하고 Outbox 이벤트를 원자적으로 기록한다. 사용자가 이미 검토한 상태는 자동·소급 판정이 덮어쓰지 않으며 규칙 축소·삭제도 과거 승인을 자동 취소하지 않는다.
 
 정규화 결과에는 다음 필드를 사용한다.
 

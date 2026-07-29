@@ -99,7 +99,11 @@ export class MonitoringExecutionService {
     let monitoring: WorkMonitoringResult;
 
     try {
-      monitoring = await this.target.monitor(workspaceId, workId);
+      monitoring = await this.target.monitor(
+        workspaceId,
+        workId,
+        claim.run.id,
+      );
     } catch (error) {
       const failedAt = this.dependencies.clock.now().toISOString();
 

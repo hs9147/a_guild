@@ -18,4 +18,7 @@ export interface MonitoringAllowlistRepository {
   save(
     entry: MonitoringAllowlistEntryResponse,
   ): Promise<SaveMonitoringAllowlistEntryResult>;
+  update(
+    entry: MonitoringAllowlistEntryResponse,
+  ): Promise<MonitoringAllowlistEntryResponse | null>;
 }

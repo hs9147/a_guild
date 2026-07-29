@@ -17,15 +17,19 @@ import {
 } from "../model/workspace.js";
 import type { WorkspaceRepository } from "../ports/workspace-repository.js";
 
-export type WorkspacePermission = "manage_members" | "read" | "write";
+export type WorkspacePermission =
+  | "manage_billing"
+  | "manage_members"
+  | "read"
+  | "write";
 
 const ROLE_PERMISSIONS: Record<
   WorkspaceRole,
   readonly WorkspacePermission[]
 > = {
-  admin: ["read", "write", "manage_members"],
+  admin: ["read", "write", "manage_members", "manage_billing"],
   editor: ["read", "write"],
-  owner: ["read", "write", "manage_members"],
+  owner: ["read", "write", "manage_members", "manage_billing"],
   support: ["read"],
   viewer: ["read"],
 };

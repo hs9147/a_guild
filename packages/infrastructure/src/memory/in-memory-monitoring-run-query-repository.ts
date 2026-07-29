@@ -58,6 +58,26 @@ export class InMemoryMonitoringRunQueryRepository
         (total, run) => total + (run.matchesReceived ?? 0),
         0,
       ),
+      providerCalls: {
+        averageDurationMs: null,
+        billing: {
+          confirmedCosts: [],
+          statusCounts: {
+            billed: 0,
+            notBilled: 0,
+            unreconciled: 0,
+          },
+        },
+        costEstimates: [],
+        requestedUnits: 0,
+        statusCounts: {
+          failed: 0,
+          started: 0,
+          succeeded: 0,
+        },
+        total: 0,
+        unpricedRequestedUnits: 0,
+      },
       recorded: runs.reduce(
         (total, run) => total + (run.recorded ?? 0),
         0,

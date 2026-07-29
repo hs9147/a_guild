@@ -64,6 +64,44 @@ const DETECTION_COLUMNS = `
 export class PostgresDetectionRepository implements DetectionRepository {
   constructor(private readonly pool: Pool) {}
 
+  async authorizeIfPending(
+    workspaceId: string,
+    detectionId: string,
+    note: string,
+    reviewedAt: string,
+    event: OutboxEvent,
+  ): Promise<DetectionResponse | null> {
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = await client.query<DetectionRow>(
+          `
+            UPDATE detections
+            SET
+              review_status = 'authorized',
+              review_note = $3,
+              reviewed_at = $4,
+              updated_at = $4
+            WHERE workspace_id = $1
+              AND id = $2
+              AND review_status = 'pending'
+            RETURNING ${DETECTION_COLUMNS}
+          `,
+          [workspaceId, detectionId, note, reviewedAt],
+        );
+        const row = result.rows[0];
+
+        if (!row) {
+          return null;
+        }
+
+        await insertOutboxEvents(client, [event]);
+        return mapDetection(row);
+      },
+    );
+  }
+
   async findAllByWorkspace(
     workspaceId: string,
     workId?: string,

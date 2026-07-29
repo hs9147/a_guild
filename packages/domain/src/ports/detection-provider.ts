@@ -12,6 +12,12 @@ export interface DetectionProviderAssetDescriptor {
   sizeBytes: number;
 }
 
+export interface DetectionProviderSearchContext {
+  monitoringRunId?: string;
+  workId: string;
+  workspaceId: string;
+}
+
 export interface DetectionProviderMatch {
   detectedAt?: string;
   imageUrl?: string;
@@ -26,5 +32,6 @@ export interface DetectionProvider {
   supports(asset: DetectionProviderAssetDescriptor): boolean;
   search(
     asset: DetectionProviderAsset,
+    context?: DetectionProviderSearchContext,
   ): Promise<readonly DetectionProviderMatch[]>;
 }

@@ -4,7 +4,10 @@ import {
   CaseService,
   createOutboxEvent,
   IdempotentEventConsumer,
+  MeteredDetectionProvider,
+  MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
+  MonitoringProviderBillingService,
   MonitoringExecutionService,
   MonitoringService,
   type OutboxEvent,
@@ -36,6 +39,7 @@ import {
   PngStructureValidator,
   PostgresInboxRepository,
   PostgresMonitoringRunRepository,
+  PostgresMonitoringProviderCallRepository,
   PostgresOutboxRepository,
   PostgresVaultFormatValidationBackfillRepository,
   runPostgresMigrations,
@@ -224,6 +228,123 @@ describePostgres("PostgreSQL core rights workflow", () => {
       ),
     ).toBe(true);
     expect(publishedRows.rows[0]?.count).toBe("7");
+  });
+
+  it("updates allowlist entries and retroactively authorizes only pending detections", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `allowlist-update-${randomUUID()}`;
+    const dependencies = {
+      clock: {
+        now: () => new Date("2026-07-29T10:00:00.000Z"),
+      },
+      ids: {
+        next: () => randomUUID(),
+      },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const allowlist = new MonitoringAllowlistService(
+      repositories.monitoringAllowlist,
+      repositories.works,
+      dependencies,
+    );
+    const monitoring = new MonitoringService(
+      repositories.works,
+      repositories.detections,
+      dependencies,
+      allowlist,
+    );
+    const reclassification =
+      new MonitoringAllowlistReclassificationService(
+        repositories.monitoringAllowlist,
+        repositories.detections,
+        dependencies,
+      );
+    const work = await works.create({
+      title: "허용 목록 소급 판정 작품",
+      workspaceId,
+    });
+
+    await works.changeStatus(workspaceId, work.id, "active");
+    const pending = await monitoring.record({
+      matchType: "exact",
+      provider: "integration-provider",
+      sourceUrl: "https://cdn.partner.example/pending",
+      workId: work.id,
+      workspaceId,
+    });
+    const reviewed = await monitoring.record({
+      matchType: "similar",
+      provider: "integration-provider",
+      sourceUrl: "https://cdn.partner.example/reviewed",
+      workId: work.id,
+      workspaceId,
+    });
+
+    await monitoring.review(
+      workspaceId,
+      reviewed.id,
+      "excluded",
+      "사람이 제외함",
+    );
+    const created = await allowlist.create({
+      domain: "placeholder.example",
+      note: "교체 전",
+      workId: work.id,
+      workspaceId,
+    });
+    const updated = await allowlist.update(
+      workspaceId,
+      created.entry.id,
+      {
+        domain: "Partner.Example.",
+        includeSubdomains: true,
+        note: null,
+      },
+    );
+    const result = await reclassification.reclassify(
+      workspaceId,
+      updated.id,
+    );
+    const restoredPending =
+      await repositories.detections.findById(
+        workspaceId,
+        pending.id,
+      );
+    const restoredReviewed =
+      await repositories.detections.findById(
+        workspaceId,
+        reviewed.id,
+      );
+    const reviewedEvent = await pool.query<{
+      allowlist_entry_id: string;
+    }>(
+      `
+        SELECT payload ->> 'allowlistEntryId' AS allowlist_entry_id
+        FROM outbox_events
+        WHERE workspace_id = $1
+          AND aggregate_id = $2
+          AND event_type = 'detection.reviewed'
+      `,
+      [workspaceId, pending.id],
+    );
+
+    expect(updated).toMatchObject({
+      domain: "partner.example",
+      includeSubdomains: true,
+      workId: work.id,
+    });
+    expect(updated).not.toHaveProperty("note");
+    expect(result).toEqual({ authorized: 1, scanned: 1 });
+    expect(restoredPending).toMatchObject({
+      reviewStatus: "authorized",
+    });
+    expect(restoredReviewed).toMatchObject({
+      reviewNote: "사람이 제외함",
+      reviewStatus: "excluded",
+    });
+    expect(reviewedEvent.rows).toEqual([
+      { allowlist_entry_id: updated.id },
+    ]);
   });
 
   it("rolls back the aggregate when its outbox event cannot be stored", async () => {
@@ -507,27 +628,41 @@ describePostgres("PostgreSQL core rights workflow", () => {
         repositories.works,
         repositories.vaultFiles,
         publicObjectStore,
-        {
-          id: "integration-web-detection",
-          search: async (asset) => {
-            for await (const chunk of asset.body) {
-              providerInput.push(Buffer.from(chunk));
-            }
+        new MeteredDetectionProvider(
+          {
+            id: "integration-web-detection",
+            search: async (asset) => {
+              for await (const chunk of asset.body) {
+                providerInput.push(Buffer.from(chunk));
+              }
 
-            return [
-              {
-                imageUrl: "https://cdn.example.test/copy.webp",
-                matchType: "exact",
-                providerResultId: "provider-result-1",
-                providerScore: 0.99,
-                sourceUrl: "https://example.test/copy",
-              },
-            ];
+              return [
+                {
+                  imageUrl:
+                    "https://cdn.example.test/copy.webp",
+                  matchType: "exact",
+                  providerResultId: "provider-result-1",
+                  providerScore: 0.99,
+                  sourceUrl: "https://example.test/copy",
+                },
+              ];
+            },
+            supports: (asset) =>
+              asset.contentType === "image/webp" &&
+              asset.sizeBytes <= 16,
           },
-          supports: (asset) =>
-            asset.contentType === "image/webp" &&
-            asset.sizeBytes <= 16,
-        },
+          new PostgresMonitoringProviderCallRepository(pool),
+          dependencies,
+          {
+            pricing: {
+              currency: "KRW",
+              pricingVersion: "integration-2026-07",
+              unitPriceMicros: 2_500,
+            },
+            requestedUnits: 1,
+            unitType: "image_web_detection",
+          },
+        ),
         new MonitoringService(
           repositories.works,
           repositories.detections,
@@ -546,6 +681,42 @@ describePostgres("PostgreSQL core rights workflow", () => {
     const duplicateMonitoringResult = await execution.execute({
       idempotencyKey: "integration-run-1",
       trigger: "scheduled",
+      workId: work.id,
+      workspaceId,
+    });
+    const billingService = new MonitoringProviderBillingService(
+      repositories.monitoringProviderCalls,
+      repositories.monitoringProviderBilling,
+      dependencies,
+    );
+    const providerCalls = await billingService.list({
+      from: "2026-07-26T00:00:00.000Z",
+      provider: "integration-web-detection",
+      to: "2026-07-26T23:59:59.999Z",
+      workId: work.id,
+      workspaceId,
+    });
+
+    if (!providerCalls[0]) {
+      throw new Error("청구 대조 공급자 호출을 찾지 못했습니다.");
+    }
+
+    const billingRecord = await billingService.reconcile(
+      workspaceId,
+      providerCalls[0].id,
+      "integration-owner",
+      {
+        amountMicros: "2200",
+        billableUnits: 1,
+        currency: "KRW",
+        providerReference: "invoice-line-integration-1",
+        status: "billed",
+      },
+    );
+    const reconciledProviderCalls = await billingService.list({
+      from: "2026-07-26T00:00:00.000Z",
+      provider: "integration-web-detection",
+      to: "2026-07-26T23:59:59.999Z",
       workId: work.id,
       workspaceId,
     });
@@ -705,6 +876,21 @@ describePostgres("PostgreSQL core rights workflow", () => {
         status: "completed",
       },
     });
+    expect(billingRecord).toMatchObject({
+      amountMicros: "2200",
+      billableUnits: 1,
+      currency: "KRW",
+      providerReference: "invoice-line-integration-1",
+      status: "billed",
+    });
+    expect(reconciledProviderCalls).toEqual([
+      expect.objectContaining({
+        billing: expect.objectContaining({
+          id: billingRecord.id,
+        }),
+        id: providerCalls[0].id,
+      }),
+    ]);
     expect(blockedConcurrentClaim).toMatchObject({
       acquired: false,
       reason: "in_progress",
@@ -732,6 +918,40 @@ describePostgres("PostgreSQL core rights workflow", () => {
     expect(runSummary).toEqual({
       averageDurationMs: 60_000,
       matchesReceived: 1,
+      providerCalls: {
+        averageDurationMs: 0,
+        billing: {
+          confirmedCosts: [
+            {
+              amountMicros: "2200",
+              billableUnits: 1,
+              currency: "KRW",
+            },
+          ],
+          statusCounts: {
+            billed: 1,
+            notBilled: 0,
+            unreconciled: 0,
+          },
+        },
+        costEstimates: [
+          {
+            amountMicros: "2500",
+            currency: "KRW",
+            pricingVersion: "integration-2026-07",
+            requestedUnits: 1,
+            status: "succeeded",
+          },
+        ],
+        requestedUnits: 1,
+        statusCounts: {
+          failed: 0,
+          started: 0,
+          succeeded: 1,
+        },
+        total: 1,
+        unpricedRequestedUnits: 0,
+      },
       recorded: 1,
       statusCounts: {
         completed: 1,
@@ -1160,6 +1380,57 @@ describePostgres("PostgreSQL core rights workflow", () => {
       throw new Error("RLS 모니터링 실행 fixture를 만들지 못했습니다.");
     }
 
+    const monitoringProviderCalls =
+      new PostgresMonitoringProviderCallRepository(pool);
+    const providerCallA = {
+      id: `rls-provider-call-a-${randomUUID()}`,
+      monitoringRunId: runA.run.id,
+      provider: "rls-provider",
+      requestedUnits: 1,
+      startedAt: "2026-07-26T00:00:00.000Z",
+      status: "started" as const,
+      unitType: "image_web_detection",
+      updatedAt: "2026-07-26T00:00:00.000Z",
+      workId: workA.id,
+      workspaceId: workspaceA,
+    };
+    const providerCallB = {
+      id: `rls-provider-call-b-${randomUUID()}`,
+      monitoringRunId: runB.run.id,
+      provider: "rls-provider",
+      requestedUnits: 1,
+      startedAt: "2026-07-26T00:00:00.000Z",
+      status: "started" as const,
+      unitType: "image_web_detection",
+      updatedAt: "2026-07-26T00:00:00.000Z",
+      workId: workB.id,
+      workspaceId: workspaceB,
+    };
+    await monitoringProviderCalls.start(providerCallA);
+    await monitoringProviderCalls.start(providerCallB);
+    const billingA =
+      await repositories.monitoringProviderBilling.save({
+        billableUnits: 0,
+        createdAt: "2026-07-26T00:01:00.000Z",
+        createdBySubject: "owner-a",
+        id: `rls-billing-a-${randomUUID()}`,
+        monitoringProviderCallId: providerCallA.id,
+        reconciledAt: "2026-07-26T00:01:00.000Z",
+        status: "not_billed",
+        workspaceId: workspaceA,
+      });
+    const billingB =
+      await repositories.monitoringProviderBilling.save({
+        billableUnits: 0,
+        createdAt: "2026-07-26T00:01:00.000Z",
+        createdBySubject: "owner-b",
+        id: `rls-billing-b-${randomUUID()}`,
+        monitoringProviderCallId: providerCallB.id,
+        reconciledAt: "2026-07-26T00:01:00.000Z",
+        status: "not_billed",
+        workspaceId: workspaceB,
+      });
+
     const allowlistA =
       await repositories.monitoringAllowlist.save({
         createdAt: "2026-07-26T00:00:00.000Z",
@@ -1213,6 +1484,12 @@ describePostgres("PostgreSQL core rights workflow", () => {
       );
       await pool.query(
         "GRANT SELECT, UPDATE ON monitoring_runs TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT, UPDATE ON monitoring_provider_calls TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT, UPDATE ON monitoring_provider_billing_records TO artist_guild_rls_test",
       );
       await pool.query(
         "GRANT SELECT, UPDATE ON monitoring_allowlist_entries TO artist_guild_rls_test",
@@ -1280,6 +1557,46 @@ describePostgres("PostgreSQL core rights workflow", () => {
         "UPDATE monitoring_runs SET updated_at = $1 WHERE id = $2",
         ["2026-07-26T00:01:00.000Z", runB.run.id],
       );
+      const visibleProviderCallsFromA = await client.query<{
+        id: string;
+        workspace_id: string;
+      }>(
+        `
+          SELECT id, workspace_id
+          FROM monitoring_provider_calls
+          WHERE id = ANY($1::text[])
+          ORDER BY id
+        `,
+        [[providerCallA.id, providerCallB.id]],
+      );
+      const crossTenantProviderCallUpdate = await client.query(
+        `
+          UPDATE monitoring_provider_calls
+          SET updated_at = $1
+          WHERE id = $2
+        `,
+        ["2026-07-26T00:01:00.000Z", providerCallB.id],
+      );
+      const visibleBillingFromA = await client.query<{
+        id: string;
+        workspace_id: string;
+      }>(
+        `
+          SELECT id, workspace_id
+          FROM monitoring_provider_billing_records
+          WHERE id = ANY($1::text[])
+          ORDER BY id
+        `,
+        [[billingA.record.id, billingB.record.id]],
+      );
+      const crossTenantBillingUpdate = await client.query(
+        `
+          UPDATE monitoring_provider_billing_records
+          SET note = $1
+          WHERE id = $2
+        `,
+        ["변경되면 안 됨", billingB.record.id],
+      );
       const visibleAllowlistFromA = await client.query<{
         id: string;
         workspace_id: string;
@@ -1331,6 +1648,20 @@ describePostgres("PostgreSQL core rights workflow", () => {
         { id: runA.run.id, workspace_id: workspaceA },
       ]);
       expect(crossTenantRunUpdate.rowCount).toBe(0);
+      expect(visibleProviderCallsFromA.rows).toEqual([
+        {
+          id: providerCallA.id,
+          workspace_id: workspaceA,
+        },
+      ]);
+      expect(crossTenantProviderCallUpdate.rowCount).toBe(0);
+      expect(visibleBillingFromA.rows).toEqual([
+        {
+          id: billingA.record.id,
+          workspace_id: workspaceA,
+        },
+      ]);
+      expect(crossTenantBillingUpdate.rowCount).toBe(0);
       expect(visibleAllowlistFromA.rows).toEqual([
         {
           id: allowlistA.entry.id,

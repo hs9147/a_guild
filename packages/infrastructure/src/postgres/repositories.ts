@@ -2,6 +2,8 @@ import type {
   CaseRepository,
   DetectionRepository,
   MonitoringAllowlistRepository,
+  MonitoringProviderBillingRepository,
+  MonitoringProviderCallRepository,
   MonitoringRunQueryRepository,
   MonitoringRunRepository,
   WorkRepository,
@@ -13,6 +15,8 @@ import type { Pool } from "pg";
 import { PostgresCaseRepository } from "./postgres-case-repository.js";
 import { PostgresDetectionRepository } from "./postgres-detection-repository.js";
 import { PostgresMonitoringAllowlistRepository } from "./postgres-monitoring-allowlist-repository.js";
+import { PostgresMonitoringProviderBillingRepository } from "./postgres-monitoring-provider-billing-repository.js";
+import { PostgresMonitoringProviderCallRepository } from "./postgres-monitoring-provider-call-repository.js";
 import { PostgresMonitoringRunRepository } from "./postgres-monitoring-run-repository.js";
 import { PostgresWorkRepository } from "./postgres-work-repository.js";
 import { PostgresWorkspaceRepository } from "./postgres-workspace-repository.js";
@@ -22,6 +26,8 @@ export interface RepositorySet {
   cases: CaseRepository;
   detections: DetectionRepository;
   monitoringAllowlist: MonitoringAllowlistRepository;
+  monitoringProviderBilling: MonitoringProviderBillingRepository;
+  monitoringProviderCalls: MonitoringProviderCallRepository;
   monitoringRuns: MonitoringRunRepository & MonitoringRunQueryRepository;
   works: WorkRepository;
   workspaces: WorkspaceRepository;
@@ -34,6 +40,10 @@ export function createPostgresRepositories(pool: Pool): RepositorySet {
     detections: new PostgresDetectionRepository(pool),
     monitoringAllowlist:
       new PostgresMonitoringAllowlistRepository(pool),
+    monitoringProviderBilling:
+      new PostgresMonitoringProviderBillingRepository(pool),
+    monitoringProviderCalls:
+      new PostgresMonitoringProviderCallRepository(pool),
     monitoringRuns: new PostgresMonitoringRunRepository(pool),
     works: new PostgresWorkRepository(pool),
     workspaces: new PostgresWorkspaceRepository(pool),

@@ -27,6 +27,12 @@ export const MONITORING_ALLOWLIST_MIGRATION_ID =
   "016_monitoring_allowlist";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
+export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
+  "018_monitoring_provider_calls";
+export const MONITORING_PROVIDER_PRICING_MIGRATION_ID =
+  "019_monitoring_provider_pricing";
+export const MONITORING_PROVIDER_BILLING_MIGRATION_ID =
+  "020_monitoring_provider_billing";
 
 export const CORE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS works (
@@ -1062,4 +1068,163 @@ CREATE POLICY monitoring_allowlist_workspace_isolation
 export const MONITORING_RUN_HISTORY_SQL = `
 CREATE INDEX IF NOT EXISTS monitoring_runs_workspace_started_idx
   ON monitoring_runs (workspace_id, started_at DESC, id DESC);
+`;
+
+export const MONITORING_PROVIDER_CALLS_SQL = `
+CREATE TABLE IF NOT EXISTS monitoring_provider_calls (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  work_id text NOT NULL,
+  monitoring_run_id text NOT NULL,
+  provider text NOT NULL CHECK (
+    char_length(provider) BETWEEN 1 AND 100
+  ),
+  unit_type text NOT NULL CHECK (
+    char_length(unit_type) BETWEEN 1 AND 100
+  ),
+  requested_units integer NOT NULL CHECK (requested_units > 0),
+  status text NOT NULL CHECK (
+    status IN ('started', 'succeeded', 'failed')
+  ),
+  error_code text CHECK (
+    error_code IS NULL OR char_length(error_code) BETWEEN 1 AND 100
+  ),
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  FOREIGN KEY (workspace_id, work_id)
+    REFERENCES works (workspace_id, id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (workspace_id, monitoring_run_id)
+    REFERENCES monitoring_runs (workspace_id, id)
+    ON DELETE CASCADE,
+  CONSTRAINT monitoring_provider_calls_result_check CHECK (
+    (
+      status = 'started' AND
+      finished_at IS NULL AND
+      error_code IS NULL
+    ) OR (
+      status = 'succeeded' AND
+      finished_at IS NOT NULL AND
+      error_code IS NULL
+    ) OR (
+      status = 'failed' AND
+      finished_at IS NOT NULL AND
+      error_code IS NOT NULL
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS monitoring_provider_calls_workspace_started_idx
+  ON monitoring_provider_calls (
+    workspace_id,
+    started_at DESC,
+    id DESC
+  );
+
+CREATE INDEX IF NOT EXISTS monitoring_provider_calls_run_idx
+  ON monitoring_provider_calls (
+    workspace_id,
+    monitoring_run_id,
+    started_at ASC
+  );
+
+ALTER TABLE monitoring_provider_calls ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_calls FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_calls_workspace_isolation
+  ON monitoring_provider_calls
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+`;
+
+export const MONITORING_PROVIDER_PRICING_SQL = `
+ALTER TABLE monitoring_provider_calls
+  ADD COLUMN pricing_version text,
+  ADD COLUMN currency text,
+  ADD COLUMN unit_price_micros bigint,
+  ADD CONSTRAINT monitoring_provider_calls_pricing_check CHECK (
+    (
+      pricing_version IS NULL AND
+      currency IS NULL AND
+      unit_price_micros IS NULL
+    ) OR (
+      pricing_version IS NOT NULL AND
+      currency IS NOT NULL AND
+      unit_price_micros IS NOT NULL AND
+      char_length(pricing_version) BETWEEN 1 AND 100 AND
+      currency ~ '^[A-Z]{3}$' AND
+      unit_price_micros >= 0
+    )
+  );
+`;
+
+export const MONITORING_PROVIDER_BILLING_SQL = `
+CREATE TABLE IF NOT EXISTS monitoring_provider_billing_records (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  monitoring_provider_call_id text NOT NULL,
+  status text NOT NULL CHECK (
+    status IN ('billed', 'not_billed')
+  ),
+  provider_reference text CHECK (
+    provider_reference IS NULL OR
+    char_length(provider_reference) BETWEEN 1 AND 500
+  ),
+  billable_units integer NOT NULL CHECK (billable_units >= 0),
+  amount_micros numeric(30, 0),
+  currency text,
+  note text CHECK (
+    note IS NULL OR char_length(note) BETWEEN 1 AND 2000
+  ),
+  reconciled_at timestamptz NOT NULL,
+  created_by_subject text NOT NULL CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  created_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, monitoring_provider_call_id),
+  FOREIGN KEY (workspace_id, monitoring_provider_call_id)
+    REFERENCES monitoring_provider_calls (workspace_id, id)
+    ON DELETE CASCADE,
+  CONSTRAINT monitoring_provider_billing_result_check CHECK (
+    (
+      status = 'billed' AND
+      amount_micros IS NOT NULL AND
+      amount_micros >= 0 AND
+      currency IS NOT NULL AND
+      currency ~ '^[A-Z]{3}$'
+    ) OR (
+      status = 'not_billed' AND
+      billable_units = 0 AND
+      amount_micros IS NULL AND
+      currency IS NULL
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS
+  monitoring_provider_billing_workspace_reconciled_idx
+  ON monitoring_provider_billing_records (
+    workspace_id,
+    reconciled_at DESC,
+    id DESC
+  );
+
+ALTER TABLE monitoring_provider_billing_records
+  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_records
+  FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_workspace_isolation
+  ON monitoring_provider_billing_records
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
 `;

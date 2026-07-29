@@ -1,3 +1,5 @@
+import type { MonitoringProviderCallSummary } from "@artist-guild/contracts";
+
 import type {
   MonitoringRunRecord,
   MonitoringRunSkipReason,
@@ -106,6 +108,7 @@ export interface SummarizeMonitoringRunsInput {
 export interface MonitoringRunSummaryMetrics {
   averageDurationMs: number | null;
   matchesReceived: number;
+  providerCalls: MonitoringProviderCallSummary;
   recorded: number;
   statusCounts: Record<MonitoringRunStatus, number>;
   total: number;

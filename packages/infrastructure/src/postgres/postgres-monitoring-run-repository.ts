@@ -57,6 +57,36 @@ interface MonitoringRunSummaryRow extends QueryResultRow {
   total: string;
 }
 
+interface MonitoringProviderCallSummaryRow extends QueryResultRow {
+  average_duration_ms: null | string;
+  failed_count: string;
+  requested_units: string;
+  started_count: string;
+  succeeded_count: string;
+  total: string;
+  unpriced_requested_units: string;
+}
+
+interface MonitoringProviderCostEstimateRow extends QueryResultRow {
+  amount_micros: string;
+  currency: string;
+  pricing_version: string;
+  requested_units: string;
+  status: "failed" | "started" | "succeeded";
+}
+
+interface MonitoringProviderBillingSummaryRow extends QueryResultRow {
+  billed_count: string;
+  not_billed_count: string;
+  unreconciled_count: string;
+}
+
+interface MonitoringProviderConfirmedCostRow extends QueryResultRow {
+  amount_micros: string;
+  billable_units: string;
+  currency: string;
+}
+
 const SELECT_COLUMNS = `
   id,
   workspace_id,
@@ -455,12 +485,206 @@ export class PostgresMonitoringRunRepository
           throw new Error("모니터링 실행 요약을 집계하지 못했습니다.");
         }
 
+        const providerCallResult =
+          await client.query<MonitoringProviderCallSummaryRow>(
+            `
+              SELECT
+                count(*)::text AS total,
+                count(*) FILTER (
+                  WHERE status = 'started'
+                )::text AS started_count,
+                count(*) FILTER (
+                  WHERE status = 'succeeded'
+                )::text AS succeeded_count,
+                count(*) FILTER (
+                  WHERE status = 'failed'
+                )::text AS failed_count,
+                coalesce(sum(requested_units), 0)::text
+                  AS requested_units,
+                coalesce(
+                  sum(requested_units) FILTER (
+                    WHERE pricing_version IS NULL
+                  ),
+                  0
+                )::text AS unpriced_requested_units,
+                round(
+                  avg(
+                    extract(epoch FROM (finished_at - started_at)) *
+                    1000
+                  )
+                )::text AS average_duration_ms
+              FROM monitoring_provider_calls
+              WHERE workspace_id = $1
+                AND started_at >= $2
+                AND started_at <= $3
+                AND ($4::text IS NULL OR work_id = $4)
+                AND ($5::text IS NULL OR provider = $5)
+            `,
+            [
+              input.workspaceId,
+              input.from,
+              input.to,
+              input.workId ?? null,
+              input.provider ?? null,
+            ],
+          );
+        const providerCalls = providerCallResult.rows[0];
+
+        if (!providerCalls) {
+          throw new Error(
+            "모니터링 공급자 호출 요약을 집계하지 못했습니다.",
+          );
+        }
+
+        const costEstimateResult =
+          await client.query<MonitoringProviderCostEstimateRow>(
+            `
+              SELECT
+                status,
+                pricing_version,
+                currency,
+                sum(requested_units)::text AS requested_units,
+                sum(
+                  requested_units::numeric * unit_price_micros
+                )::text AS amount_micros
+              FROM monitoring_provider_calls
+              WHERE workspace_id = $1
+                AND started_at >= $2
+                AND started_at <= $3
+                AND ($4::text IS NULL OR work_id = $4)
+                AND ($5::text IS NULL OR provider = $5)
+                AND pricing_version IS NOT NULL
+              GROUP BY
+                status,
+                pricing_version,
+                currency
+              ORDER BY
+                currency ASC,
+                pricing_version ASC,
+                status ASC
+            `,
+            [
+              input.workspaceId,
+              input.from,
+              input.to,
+              input.workId ?? null,
+              input.provider ?? null,
+            ],
+          );
+        const billingSummaryResult =
+          await client.query<MonitoringProviderBillingSummaryRow>(
+            `
+              SELECT
+                count(*) FILTER (
+                  WHERE billing.status = 'billed'
+                )::text AS billed_count,
+                count(*) FILTER (
+                  WHERE billing.status = 'not_billed'
+                )::text AS not_billed_count,
+                count(*) FILTER (
+                  WHERE billing.id IS NULL
+                )::text AS unreconciled_count
+              FROM monitoring_provider_calls AS calls
+              LEFT JOIN monitoring_provider_billing_records AS billing
+                ON billing.workspace_id = calls.workspace_id
+                AND billing.monitoring_provider_call_id = calls.id
+              WHERE calls.workspace_id = $1
+                AND calls.started_at >= $2
+                AND calls.started_at <= $3
+                AND ($4::text IS NULL OR calls.work_id = $4)
+                AND ($5::text IS NULL OR calls.provider = $5)
+            `,
+            [
+              input.workspaceId,
+              input.from,
+              input.to,
+              input.workId ?? null,
+              input.provider ?? null,
+            ],
+          );
+        const billingSummary = billingSummaryResult.rows[0];
+
+        if (!billingSummary) {
+          throw new Error(
+            "모니터링 공급자 청구 요약을 집계하지 못했습니다.",
+          );
+        }
+
+        const confirmedCostResult =
+          await client.query<MonitoringProviderConfirmedCostRow>(
+            `
+              SELECT
+                billing.currency,
+                sum(billing.billable_units)::text
+                  AS billable_units,
+                sum(billing.amount_micros)::text AS amount_micros
+              FROM monitoring_provider_calls AS calls
+              INNER JOIN monitoring_provider_billing_records AS billing
+                ON billing.workspace_id = calls.workspace_id
+                AND billing.monitoring_provider_call_id = calls.id
+              WHERE calls.workspace_id = $1
+                AND calls.started_at >= $2
+                AND calls.started_at <= $3
+                AND ($4::text IS NULL OR calls.work_id = $4)
+                AND ($5::text IS NULL OR calls.provider = $5)
+                AND billing.status = 'billed'
+              GROUP BY billing.currency
+              ORDER BY billing.currency ASC
+            `,
+            [
+              input.workspaceId,
+              input.from,
+              input.to,
+              input.workId ?? null,
+              input.provider ?? null,
+            ],
+          );
+
         return {
           averageDurationMs:
             row.average_duration_ms === null
               ? null
               : Number(row.average_duration_ms),
           matchesReceived: Number(row.matches_received),
+          providerCalls: {
+            averageDurationMs:
+              providerCalls.average_duration_ms === null
+                ? null
+                : Number(providerCalls.average_duration_ms),
+            billing: {
+              confirmedCosts: confirmedCostResult.rows.map((cost) => ({
+                amountMicros: cost.amount_micros,
+                billableUnits: Number(cost.billable_units),
+                currency: cost.currency,
+              })),
+              statusCounts: {
+                billed: Number(billingSummary.billed_count),
+                notBilled: Number(
+                  billingSummary.not_billed_count,
+                ),
+                unreconciled: Number(
+                  billingSummary.unreconciled_count,
+                ),
+              },
+            },
+            costEstimates: costEstimateResult.rows.map((estimate) => ({
+              amountMicros: estimate.amount_micros,
+              currency: estimate.currency,
+              pricingVersion: estimate.pricing_version,
+              requestedUnits: Number(estimate.requested_units),
+              status: estimate.status,
+            })),
+            requestedUnits: Number(providerCalls.requested_units),
+            statusCounts: {
+              failed: Number(providerCalls.failed_count),
+              started: Number(providerCalls.started_count),
+              succeeded: Number(providerCalls.succeeded_count),
+            },
+            total: Number(providerCalls.total),
+            unpricedRequestedUnits: Number(
+              providerCalls.unpriced_requested_units,
+            ),
+          },
           recorded: Number(row.recorded),
           statusCounts: {
             completed: Number(row.completed_count),

@@ -3,6 +3,7 @@ import type {
   MonitoringAllowlistRepository,
   SaveMonitoringAllowlistEntryResult,
 } from "@artist-guild/domain";
+import { DomainConflictError } from "@artist-guild/domain";
 import type { Pool, QueryResultRow } from "pg";
 
 import { toIsoString } from "./rows.js";
@@ -183,6 +184,56 @@ export class PostgresMonitoringAllowlistRepository
         };
       },
     );
+  }
+
+  async update(
+    entry: MonitoringAllowlistEntryResponse,
+  ): Promise<MonitoringAllowlistEntryResponse | null> {
+    try {
+      return await withWorkspaceTransaction(
+        this.pool,
+        entry.workspaceId,
+        async (client) => {
+          const result = await client.query<MonitoringAllowlistRow>(
+            `
+              UPDATE monitoring_allowlist_entries
+              SET
+                work_id = $3,
+                domain = $4,
+                include_subdomains = $5,
+                note = $6,
+                updated_at = $7
+              WHERE workspace_id = $1 AND id = $2
+              RETURNING ${SELECT_COLUMNS}
+            `,
+            [
+              entry.workspaceId,
+              entry.id,
+              entry.workId ?? null,
+              entry.domain,
+              entry.includeSubdomains,
+              entry.note ?? null,
+              entry.updatedAt,
+            ],
+          );
+
+          return result.rows[0] ? mapEntry(result.rows[0]) : null;
+        },
+      );
+    } catch (error) {
+      if (
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        error.code === "23505"
+      ) {
+        throw new DomainConflictError(
+          "같은 범위의 허용 규칙이 이미 있습니다.",
+        );
+      }
+
+      throw error;
+    }
   }
 }
 

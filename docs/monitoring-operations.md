@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.0 |
+| 문서 버전 | v1.3 |
 | 기준일 | 2026-07-29 |
 | 원장 | PostgreSQL `monitoring_runs` |
 | 접근 권한 | Workspace `read` |
@@ -17,8 +17,10 @@
 | --- | --- | --- |
 | `GET` | `/v1/monitoring/runs` | 최근 실행 이력 조회 |
 | `GET` | `/v1/monitoring/runs/summary` | 같은 기간의 상태·처리량·실행시간 집계 |
+| `GET` | `/v1/monitoring/provider-calls` | 최근 공급자 호출과 청구 대조 상태 조회 |
+| `PUT` | `/v1/monitoring/provider-calls/{callId}/billing` | 호출의 청구 여부·확정 금액 대조 |
 
-두 API 모두 `x-workspace-id`가 필요하다. OIDC 모드에서는 Workspace Membership의 `read` 권한도 검사하므로 Viewer 이상 역할이 조회할 수 있다. PostgreSQL 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 추가 적용한다.
+모든 API는 `x-workspace-id`가 필요하다. OIDC 모드에서 조회는 Workspace Membership의 `read` 권한이 필요하므로 Viewer 이상 역할이 사용할 수 있다. 청구 대조 기록은 별도 `manage_billing` 권한이 있는 Owner와 Admin만 가능하다. PostgreSQL 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 추가 적용한다.
 
 공통 query:
 
@@ -62,27 +64,49 @@ curl \
 - `matchesReceived`: 완료 실행이 공급자에서 받은 결과 수 합계
 - `recorded`: 정규화·중복 병합 뒤 기록한 결과 수 합계
 - `averageDurationMs`: `finishedAt`이 있는 완료·제외·실패 실행의 평균 소요시간
+- `providerCalls`: 요청 시도 상태, 요청 단위 합계, 종료된 요청의 평균시간, 설정 단가 기반 추정 비용과 운영자 확정 청구 집계
 - `period`: 실제 적용한 정규화된 시작·종료 시각
 
 `skipped`는 정책상 정상 제외이므로 실패율에 합산하지 않는다. API는 해석이 섞인 단일 성공률 대신 원시 상태 수를 제공한다. 진행 중 행은 종료 시각이 없어 평균 실행시간에서 제외한다.
 
 ## 4. 저장소와 성능
 
-PostgreSQL 조회는 항상 `workspace_id` 조건과 RLS 안에서 수행한다. `017_monitoring_run_history` 마이그레이션은 최근 실행 정렬을 위한 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가한다. 인메모리 조회 어댑터도 같은 필터·정렬·집계 의미를 사용해 API 테스트와 로컬 개발의 계약을 맞춘다.
+PostgreSQL 조회는 항상 `workspace_id` 조건과 RLS 안에서 수행한다. `017_monitoring_run_history` 마이그레이션은 최근 실행 정렬을 위한 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가한다. `018_monitoring_provider_calls`는 실행별 공급자 요청 시도와 요청 단위를 별도 원장에 저장하고, `019_monitoring_provider_pricing`은 호출 시점 단가 스냅샷을 추가한다. `020_monitoring_provider_billing`은 호출당 하나의 청구 대조 결과와 수행 주체를 보존한다. 인메모리 조회 어댑터도 같은 실행 필터·정렬 의미를 사용한다.
 
-## 5. 의도적으로 제외한 값
+## 5. 공급자 요청 단위
 
-현재 원장은 공급자 호출 단계, billable unit, 통화별 단가와 공급자 요청 ID를 저장하지 않는다. 따라서 API는 비용이나 과금 호출 수를 추정하지 않는다. 비용 지표를 추가하려면 먼저 다음 값을 실행 원장 또는 별도 사용량 원장에 원자적으로 기록해야 한다.
+Worker는 공급자 adapter를 호출하기 전에 `monitoring_provider_calls`에 다음 값을 기록한다.
 
-1. 공급자 요청 시작·수락 여부와 안정적인 요청 식별자
-2. 공급자가 정의한 과금 단위와 수량
-3. 단가 버전, 통화와 적용 시점
-4. lease 회수로 반복된 실제 외부 호출 여부
+- 실행·작품·작업공간·공급자 식별자
+- 공급자 기능을 나타내는 `unitType`
+- 논리 요청의 `requestedUnits`
+- 선택적 `pricingVersion`, ISO 4217 형식 통화와 단위당 `unitPriceMicros`
+- `started`, `succeeded`, `failed` 상태와 제한 오류 코드
+- 시작·종료 시각
 
-## 6. 남은 운영 과제
+Google Vision Web Detection은 현재 한 논리 요청을 `image_web_detection` 1단위로 기록한다. 이 값은 시스템이 요청한 기능 단위이며 공급자가 확정한 청구 수량이 아니다. 인증·입력 stream·network 실패도 요청 시도에 포함될 수 있고, Worker가 중단되면 `started`가 남아 결과가 불확실함을 표시한다.
+
+단가 설정 세 값은 모두 있거나 모두 없어야 한다. Worker는 공급자를 호출하기 전에 당시 설정을 호출 행에 복사하므로 이후 계약 단가를 바꿔도 과거 추정치가 바뀌지 않는다. 요약의 `costEstimates`는 통화·단가 버전·호출 상태별 `requestedUnits`와 `amountMicros`를 반환한다. 금액은 JSON 정밀도 손실을 피하기 위한 10진 정수 문자열이다. 단가가 없던 단위는 `unpricedRequestedUnits`에 별도로 집계한다.
+
+`started`와 `failed` 그룹의 추정 금액은 과금 가능성이 불확실한 노출액이다. `succeeded`도 공급자의 확정 청구 내역이 아니므로 세 그룹을 합쳐 실제 비용으로 표시하면 안 된다.
+
+## 6. 청구 대조 원장
+
+Owner 또는 Admin은 공급자 호출을 다음 두 상태 중 하나로 대조한다.
+
+- `billed`: 공급자 참조, 과금 단위, 통화와 확정 마이크로 금액
+- `not_billed`: 무료 허용량, 인증 실패 등 청구되지 않았음을 확인
+
+대조 레코드는 호출당 하나이며 생성 주체와 시각을 보존한다. 같은 내용을 `PUT`으로 다시 보내면 기존 레코드를 반환하지만 다른 상태·금액·근거로 덮어쓰기는 `409`로 거부한다. `providerReference`와 메모는 선택 항목이다. `not_billed`는 과금 단위 0이며 통화·금액을 저장하지 않는다.
+
+요약의 `billing.statusCounts`는 `billed`, `notBilled`, `unreconciled` 호출 수를 제공한다. `confirmedCosts`는 `billed` 레코드만 통화별로 합산하며 호출의 시작 시각을 조회 기간 기준으로 사용한다. 이는 권한 있는 운영자가 입력한 확정값이지 공급자 시스템에서 자동 검증한 값은 아니다.
+
+## 7. 남은 운영 과제
 
 - cursor 기반 페이지네이션
-- 공급자 사용량 원장과 검증 가능한 비용 집계
+- 공급자 요청 ID 수집과 청구서·사용량 export 자동 가져오기
+- 잘못된 대조를 덮어쓰지 않는 정정·supersession 감사 이력
+- 청구 기간·세금·할인·환율 근거
 - 시간 구간별 latency percentile과 공급자 health
 - 장기 원장 보존·파티셔닝 정책
 - 운영 대시보드와 임계치 경보

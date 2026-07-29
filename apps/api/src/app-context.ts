@@ -1,6 +1,8 @@
 import {
   CaseService,
+  MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
+  MonitoringProviderBillingService,
   MonitoringRunQueryService,
   MonitoringService,
   WorkService,
@@ -15,6 +17,8 @@ import {
   InMemoryCaseRepository,
   InMemoryDetectionRepository,
   InMemoryMonitoringAllowlistRepository,
+  InMemoryMonitoringProviderBillingRepository,
+  InMemoryMonitoringProviderCallRepository,
   InMemoryMonitoringRunQueryRepository,
   InMemoryWorkRepository,
   InMemoryWorkspaceRepository,
@@ -29,7 +33,9 @@ import { WorkspaceAccess } from "./auth/workspace-access.js";
 
 export interface AppContext {
   caseService: CaseService;
+  monitoringAllowlistReclassificationService: MonitoringAllowlistReclassificationService;
   monitoringAllowlistService: MonitoringAllowlistService;
+  monitoringProviderBillingService: MonitoringProviderBillingService;
   monitoringRunQueryService: MonitoringRunQueryService;
   monitoringService: MonitoringService;
   workspaceAccess: WorkspaceAccess;
@@ -54,6 +60,10 @@ export function createAppContext(
     detections: new InMemoryDetectionRepository(),
     monitoringAllowlist:
       new InMemoryMonitoringAllowlistRepository(),
+    monitoringProviderBilling:
+      new InMemoryMonitoringProviderBillingRepository(),
+    monitoringProviderCalls:
+      new InMemoryMonitoringProviderCallRepository(),
     monitoringRuns: new InMemoryMonitoringRunQueryRepository(),
     works: new InMemoryWorkRepository(),
     workspaces: new InMemoryWorkspaceRepository(),
@@ -84,7 +94,19 @@ export function createAppContext(
       repositories.cases,
       dependencies,
     ),
+    monitoringAllowlistReclassificationService:
+      new MonitoringAllowlistReclassificationService(
+        repositories.monitoringAllowlist,
+        repositories.detections,
+        dependencies,
+      ),
     monitoringAllowlistService,
+    monitoringProviderBillingService:
+      new MonitoringProviderBillingService(
+        repositories.monitoringProviderCalls,
+        repositories.monitoringProviderBilling,
+        dependencies,
+      ),
     monitoringRunQueryService: new MonitoringRunQueryService(
       options.monitoringRunQueryRepository ??
         repositories.monitoringRuns,
