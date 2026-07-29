@@ -66,6 +66,12 @@ export class VaultService {
   async createUpload(
     command: CreateVaultUploadCommand,
   ): Promise<CreateVaultUploadResponse> {
+    if (command.fileKind !== "source") {
+      throw new DomainValidationError(
+        "공개 파일은 검증된 source에서 서버가 생성해야 합니다.",
+      );
+    }
+
     const work = await this.works.findById(
       command.workspaceId,
       command.workId,

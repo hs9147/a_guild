@@ -146,4 +146,70 @@ describe("VaultFile", () => {
     });
     expect(file.response()).not.toHaveProperty("detectedContentType");
   });
+
+  it("records immutable source storage and a public derivative", () => {
+    const snapshot = {
+      actualSizeBytes: 4,
+      contentType: "image/png",
+      createdAt: "2026-07-26T00:00:00.000Z",
+      detectedContentType: "image/png",
+      expectedSizeBytes: 4,
+      expiresAt: "2026-07-26T00:15:00.000Z",
+      fileKind: "source" as const,
+      fileName: "original.png",
+      formatValidationCompletedAt:
+        "2026-07-26T00:00:00.000Z",
+      formatValidator: "png-structure-v1",
+      id: "file-1",
+      malwareScanCompletedAt: "2026-07-26T00:00:00.000Z",
+      malwareScanner: "clamav",
+      objectKey: "quarantine/workspace-1/work-1/file-1",
+      sha256: "a".repeat(64),
+      status: "validated" as const,
+      updatedAt: "2026-07-26T00:00:00.000Z",
+      versionNumber: 1,
+      workId: "work-1",
+      workspaceId: "workspace-1",
+    };
+    const file = VaultFile.restore(snapshot);
+
+    expect(
+      file.recordSourceStorage(
+        `source/workspace-1/work-1/file-1/${"a".repeat(64)}`,
+        dependencies(),
+      ),
+    ).toBe(true);
+    expect(
+      file.recordDerivative(
+        {
+          contentType: "image/webp",
+          height: 600,
+          objectKey:
+            "public/workspace-1/work-1/file-1/monitoring-v1.webp",
+          processor: "sharp-webp-v1",
+          sha256: "b".repeat(64),
+          sizeBytes: 1234,
+          width: 800,
+        },
+        dependencies(),
+      ),
+    ).toBe(true);
+
+    expect(file.snapshot()).toMatchObject({
+      derivativeContentType: "image/webp",
+      derivativeHeight: 600,
+      derivativeObjectKey:
+        "public/workspace-1/work-1/file-1/monitoring-v1.webp",
+      derivativeProcessor: "sharp-webp-v1",
+      derivativeSha256: "b".repeat(64),
+      derivativeSizeBytes: 1234,
+      derivativeWidth: 800,
+      sourceStoredAt: "2026-07-26T00:00:00.000Z",
+      status: "available",
+    });
+    expect(file.response()).not.toHaveProperty("objectKey");
+    expect(file.response()).not.toHaveProperty(
+      "derivativeObjectKey",
+    );
+  });
 });

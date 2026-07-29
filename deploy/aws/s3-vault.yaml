@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: "2010-09-09"
-Description: Artist Guild private source Vault bucket and encryption key
+Description: Artist Guild private source and public-derivative Vault buckets
 
 Parameters:
   EnvironmentName:
@@ -100,10 +100,60 @@ Resources:
               Bool:
                 "aws:SecureTransport": "false"
 
+  PublicDerivativeBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - BucketKeyEnabled: true
+            ServerSideEncryptionByDefault:
+              KMSMasterKeyID: !GetAtt VaultKey.Arn
+              SSEAlgorithm: aws:kms
+      LifecycleConfiguration:
+        Rules:
+          - Id: ExpireNoncurrentDerivativeVersions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      VersioningConfiguration:
+        Status: Enabled
+
+  PublicDerivativeBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref PublicDerivativeBucket
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: "*"
+            Action: "s3:*"
+            Resource:
+              - !GetAtt PublicDerivativeBucket.Arn
+              - !Sub "${PublicDerivativeBucket.Arn}/*"
+            Condition:
+              Bool:
+                "aws:SecureTransport": "false"
+
 Outputs:
   SourceVaultBucketName:
     Value: !Ref SourceVaultBucket
   SourceVaultBucketArn:
     Value: !GetAtt SourceVaultBucket.Arn
+  PublicDerivativeBucketName:
+    Value: !Ref PublicDerivativeBucket
+  PublicDerivativeBucketArn:
+    Value: !GetAtt PublicDerivativeBucket.Arn
   VaultKmsKeyArn:
     Value: !GetAtt VaultKey.Arn

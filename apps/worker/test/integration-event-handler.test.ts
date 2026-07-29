@@ -24,6 +24,11 @@ const verifiedEvent: OutboxEvent = {
   id: "event-2",
   type: "vault.file.verified",
 };
+const validatedEvent: OutboxEvent = {
+  ...event,
+  id: "event-3",
+  type: "vault.file.validated",
+};
 
 describe("createIntegrationEventHandler", () => {
   it("routes quarantined Vault events to the malware scanner", async () => {
@@ -86,6 +91,43 @@ describe("createIntegrationEventHandler", () => {
     );
   });
 
+  it("routes validated Vault events to the publication service", async () => {
+    const publish = vi.fn(async () => ({
+      ...verifiedFile(),
+      formatValidationCompletedAt:
+        "2026-07-28T00:02:00.000Z",
+      formatValidator: "png-structure-v1",
+      sourceStoredAt: "2026-07-28T00:03:00.000Z",
+      status: "available" as const,
+    }));
+    const log = vi.fn();
+    const handler = createIntegrationEventHandler({
+      log,
+      vaultPublicationService: { publish },
+    });
+
+    await handler(validatedEvent);
+
+    expect(publish).toHaveBeenCalledWith(
+      "workspace-1",
+      "file-1",
+    );
+    expect(log).toHaveBeenCalledWith({
+      event: "vault_publication_completed",
+      fileId: "file-1",
+      status: "available",
+      workspaceId: "workspace-1",
+    });
+  });
+
+  it("fails safely when Vault publication is not configured", async () => {
+    const handler = createIntegrationEventHandler();
+
+    await expect(handler(validatedEvent)).rejects.toThrow(
+      "공개 파생본 처리기가 구성되지 않았습니다.",
+    );
+  });
+
   it("rejects a Vault event with an inconsistent aggregate type", async () => {
     const handler = createIntegrationEventHandler({
       vaultScanService: { scan: async () => verifiedFile() },
@@ -109,6 +151,21 @@ describe("createIntegrationEventHandler", () => {
     await expect(
       handler({
         ...verifiedEvent,
+        aggregateType: "work",
+      }),
+    ).rejects.toThrow("aggregateType");
+  });
+
+  it("rejects a validated event with an inconsistent aggregate type", async () => {
+    const handler = createIntegrationEventHandler({
+      vaultPublicationService: {
+        publish: async () => verifiedFile(),
+      },
+    });
+
+    await expect(
+      handler({
+        ...validatedEvent,
         aggregateType: "work",
       }),
     ).rejects.toThrow("aggregateType");

@@ -4,9 +4,9 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.1 |
-| 작성일 | 2026-07-26 |
-| 문서 상태 | MVP 기준안 |
+| 문서 버전 | v0.2 |
+| 작성일 | 2026-07-29 |
+| 문서 상태 | MVP 기준안 + Vault publication 구현 반영 |
 | 관련 기획 | [Artist Guild 제품 기획안](./artist-guild-product-plan.md) |
 | 기본 배포 지역 | 대한민국 또는 한국 사용자에게 적합한 단일 리전 |
 | 초기 구조 | 모듈형 모놀리스 + 비동기 워커 |
@@ -16,6 +16,8 @@
 구현 현황: [Artist Guild 구현 현황](./implementation-skeleton.md)
 
 데이터 모델: [Artist Guild 데이터베이스 스키마](./database-schema.md)
+
+Vault publication: [불변 원본·공개 파생본](./vault-publication.md)
 
 ---
 
@@ -446,13 +448,15 @@ sequenceDiagram
     Web->>Store: 파일 직접 업로드
     Web->>API: 업로드 완료 통지
     API->>Store: 객체 메타데이터 확인
-    API->>DB: Uploaded 상태 및 크기 기록
+    API->>DB: quarantined + 실제 해시 기록
     API->>Queue: 파일 검사 작업 발행
     Queue->>Worker: 검사 작업 전달
     Worker->>Store: 격리 객체 읽기
-    Worker->>Worker: 악성 파일 검사·SHA-256·파생본 생성
-    Worker->>Store: 공개용 파생본 저장
-    Worker->>DB: 해시와 Available 상태 기록
+    Worker->>Worker: 악성·형식 제한 검사
+    Worker->>Store: SHA-256 기반 불변 source copy
+    Worker->>Worker: raster 크기 제한·메타데이터 제거 재인코딩
+    Worker->>Store: 별도 bucket에 WebP 파생본 저장
+    Worker->>DB: source·파생본 hash와 available 원자 기록
     API-->>Web: 처리 상태 제공
 ```
 
@@ -464,7 +468,8 @@ sequenceDiagram
 - 새 파일은 격리 영역에 저장한 뒤 검사 완료 전 다운로드와 탐지를 금지한다.
 - 해시는 워커가 저장소에서 읽은 실제 객체를 기준으로 계산한다.
 - 클라이언트 계산 해시는 전송 오류 확인에 사용할 수 있지만 최종 기록으로 신뢰하지 않는다.
-- PSD, CLIP 등 복합 파일의 미리보기 생성기는 별도 격리 환경에서 실행한다.
+- PSD·PDF 등 복합 파일의 미리보기 생성기는 별도 격리 환경에서 실행한다. 현재 구현은 두 형식의 source만 승격하고 파생본 생성을 보류한다.
+- 현재 JPEG·PNG·WebP·TIFF Sharp decoder는 Worker 안에서 실행하므로 전용 container 분리가 다음 보안 보강 항목이다.
 
 ### 7.3 저장소 분리
 

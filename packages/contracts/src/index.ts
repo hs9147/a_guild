@@ -103,6 +103,7 @@ export interface UpdateWorkStatusRequest {
 export type VaultFileKind = "public" | "source";
 
 export type VaultFileStatus =
+  | "available"
   | "pending_upload"
   | "quarantined"
   | "verified"
@@ -123,7 +124,7 @@ export type VaultFileFailureCode =
 export interface CreateVaultUploadRequest {
   clientSha256: string;
   contentType: string;
-  fileKind: VaultFileKind;
+  fileKind: Extract<VaultFileKind, "source">;
   fileName: string;
   sizeBytes: number;
 }
@@ -133,6 +134,13 @@ export interface VaultFileResponse {
   clientSha256?: string;
   contentType: string;
   createdAt: string;
+  derivativeContentType?: string;
+  derivativeCreatedAt?: string;
+  derivativeHeight?: number;
+  derivativeProcessor?: string;
+  derivativeSha256?: string;
+  derivativeSizeBytes?: number;
+  derivativeWidth?: number;
   detectedContentType?: string;
   expectedSizeBytes: number;
   expiresAt: string;
@@ -147,6 +155,7 @@ export interface VaultFileResponse {
   malwareThreatName?: string;
   receivedAt?: string;
   sha256?: string;
+  sourceStoredAt?: string;
   status: VaultFileStatus;
   updatedAt: string;
   versionNumber: number;

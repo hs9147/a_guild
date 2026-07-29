@@ -303,4 +303,33 @@ describe("API server", () => {
       status: "rejected",
     });
   });
+
+  it("rejects client uploads for server-generated public files", async () => {
+    const app = createServer();
+    apps.push(app);
+    const workspaceHeaders = {
+      "x-workspace-id": "workspace-vault-public",
+    };
+    const createdWork = await app.inject({
+      body: { title: "파생본 업로드 차단 작품" },
+      headers: workspaceHeaders,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const work = createdWork.json<WorkResponse>();
+    const response = await app.inject({
+      body: {
+        clientSha256: "a".repeat(64),
+        contentType: "image/webp",
+        fileKind: "public",
+        fileName: "public.webp",
+        sizeBytes: 10,
+      },
+      headers: workspaceHeaders,
+      method: "POST",
+      url: `/v1/works/${work.id}/uploads`,
+    });
+
+    expect(response.statusCode).toBe(400);
+  });
 });

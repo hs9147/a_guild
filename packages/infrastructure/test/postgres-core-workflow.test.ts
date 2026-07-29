@@ -14,6 +14,7 @@ import {
   VaultFormatValidationBackfill,
   VaultFormatValidationService,
   VaultMalwareScanService,
+  VaultPublicationService,
   VaultService,
 } from "@artist-guild/domain";
 import type { Pool } from "pg";
@@ -393,7 +394,50 @@ describePostgres("PostgreSQL core rights workflow", () => {
       [new PngStructureValidator()],
       dependencies,
     ).validate(workspaceId, upload.file.id);
+    const publicationCandidates =
+      await new PostgresVaultFormatValidationBackfillRepository(
+        pool,
+      ).findReady({
+        consumerName: `publication-${workspaceId}`,
+        eventType: "vault.file.validated",
+        limit: 10,
+        maxAttempts: 5,
+        now: "2026-07-26T00:01:00.000Z",
+        retryDelayMs: 30_000,
+      });
+
+    expect(publicationCandidates).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          aggregateId: upload.file.id,
+          type: "vault.file.validated",
+        }),
+      ]),
+    );
+    const publicObjectStore = new InMemoryVaultObjectStore();
+    const available = await new VaultPublicationService(
+      repositories.vaultFiles,
+      objectStore,
+      publicObjectStore,
+      [
+        {
+          supports: (contentType) => contentType === "image/png",
+          transform: async () => ({
+            body: Uint8Array.from([0x52, 0x49, 0x46, 0x46]),
+            contentType: "image/webp",
+            height: 320,
+            processor: "integration-webp-v1",
+            width: 640,
+          }),
+        },
+      ],
+      dependencies,
+    ).publish(workspaceId, upload.file.id);
     const restored = await vault.listFiles(workspaceId, work.id);
+    const stored = await repositories.vaultFiles.findById(
+      workspaceId,
+      upload.file.id,
+    );
     const event = await pool.query<{
       aggregate_type: string;
       event_type: string;
@@ -424,18 +468,39 @@ describePostgres("PostgreSQL core rights workflow", () => {
       formatValidator: "png-structure-v1",
       status: "validated",
     });
+    expect(available).toMatchObject({
+      derivativeContentType: "image/webp",
+      derivativeHeight: 320,
+      derivativeProcessor: "integration-webp-v1",
+      derivativeSizeBytes: 4,
+      derivativeWidth: 640,
+      sourceStoredAt: "2026-07-26T00:00:00.000Z",
+      status: "available",
+    });
     expect(restored).toEqual([
       expect.objectContaining({
+        derivativeContentType: "image/webp",
         id: upload.file.id,
         detectedContentType: "image/png",
         formatValidator: "png-structure-v1",
         malwareScanner: "clamav",
         sha256: completed.sha256,
-        status: "validated",
+        status: "available",
         versionNumber: 1,
       }),
     ]);
+    expect(stored).toMatchObject({
+      derivativeObjectKey: expect.stringMatching(
+        /^public\/.+\/monitoring-v1\.webp$/,
+      ),
+      objectKey: expect.stringMatching(/^source\//),
+      status: "available",
+    });
     expect(event.rows).toEqual([
+      {
+        aggregate_type: "vault_file",
+        event_type: "vault.file.available",
+      },
       {
         aggregate_type: "vault_file",
         event_type: "vault.file.quarantined",
@@ -449,6 +514,12 @@ describePostgres("PostgreSQL core rights workflow", () => {
         event_type: "vault.file.verified",
       },
     ]);
+    await expect(
+      pool.query(
+        "UPDATE vault_files SET sha256 = $1 WHERE id = $2",
+        ["f".repeat(64), upload.file.id],
+      ),
+    ).rejects.toThrow("immutable");
   });
 
   it("backfills verified Vault events once across concurrent workers", async () => {
@@ -541,6 +612,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
       new PostgresVaultFormatValidationBackfillRepository(pool);
     const ready = await source.findReady({
       consumerName,
+      eventType: "vault.file.verified",
       limit: 10,
       maxAttempts: 5,
       now: currentTime.toISOString(),
@@ -574,6 +646,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     await expect(
       source.findReady({
         consumerName,
+        eventType: "vault.file.verified",
         limit: 10,
         maxAttempts: 5,
         now: currentTime.toISOString(),
@@ -597,6 +670,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     await expect(
       source.findReady({
         consumerName,
+        eventType: "vault.file.verified",
         limit: 10,
         maxAttempts: 5,
         now: currentTime.toISOString(),
@@ -618,6 +692,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     await expect(
       source.findReady({
         consumerName,
+        eventType: "vault.file.verified",
         limit: 10,
         maxAttempts: 5,
         now: currentTime.toISOString(),
@@ -681,6 +756,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
 
     const remaining = await source.findReady({
       consumerName,
+      eventType: "vault.file.verified",
       limit: 100,
       maxAttempts: 5,
       now: currentTime.toISOString(),

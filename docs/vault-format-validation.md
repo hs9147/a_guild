@@ -268,9 +268,9 @@ Compose는 로컬 검증 가능한 기본 배포 예시다. 운영 오케스트�
 - 로컬 fallback의 PDF 격리 프로세스는 kernel·container 수준 권한 분리가 아니다.
 - container 경계도 host kernel과 Docker daemon 설정에 의존하므로 단독 보안 보증은 아니다.
 - 통과 결과는 파일이 무해하다는 단독 보증이 아니다.
-- `validated` 파일도 아직 외부 URL이나 탐지 공급자 입력으로 제공하지 않는다.
+- `validated` 파일은 아직 외부 URL이나 탐지 공급자 입력으로 제공하지 않는다. 별도 publication 단계를 완료한 `available` 파생본만 후속 adapter 입력 대상이다.
 
-공개 파생본 단계에서는 검증된 이미지·PDF 렌더러로 픽셀을 제한 디코딩하고 메타데이터와 능동 콘텐츠를 제거한 새 파일을 인코딩해야 한다. 원본 바이트를 그대로 공개 파일로 복사해서는 안 된다.
+공개 파생본 단계는 JPEG·PNG·WebP·TIFF에 대해 제한된 첫 이미지 디코딩, 메타데이터 제거와 WebP 재인코딩으로 구현됐다. 원본 바이트를 공개 파일로 그대로 복사하지 않는다. 현재 Sharp decoder는 Worker 프로세스 안에서 실행하므로 전용 container 격리가 남아 있고, PSD·PDF는 안전한 렌더러가 추가될 때까지 source만 승격하고 `validated`를 유지한다.
 
 ## 12. 검증
 
@@ -312,8 +312,8 @@ Compose는 로컬 검증 가능한 기본 배포 예시다. 운영 오케스트�
 
 ## 13. 다음 단계
 
-1. source 객체의 불변 위치 이동
-2. 제한 디코딩·재인코딩 기반 공개 파생본과 `available` 전환
+1. Sharp decoder의 non-root·read-only container 격리
+2. PSD·PDF 제한 renderer와 `available` 전환
 3. 운영 오케스트레이터용 network policy·AppArmor 프로필과 이미지 취약점 검사
 
 ## 14. 참고
@@ -333,3 +333,4 @@ Compose는 로컬 검증 가능한 기본 배포 예시다. 운영 오케스트�
 - [Vault 업로드·무결성](./vault-upload.md)
 - [Vault 악성 파일 검사](./vault-malware-scanning.md)
 - [Transactional Outbox](./transactional-outbox.md)
+- [Vault 불변 원본·공개 파생본](./vault-publication.md)

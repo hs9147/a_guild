@@ -19,6 +19,9 @@
 - PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF 제한 구조 검사
 - heap·timeout·페이지 상한이 적용된 PDF.js 격리 프로세스
 - non-root·read-only·무외부통신 PDF parser container와 streaming gateway
+- 검증된 source의 SHA-256 기반 불변 key 승격
+- JPEG·PNG·WebP·TIFF의 메타데이터 제거 WebP 파생본과 `available` 상태
+- source·파생본 S3 bucket 분리와 데이터베이스 불변성 trigger
 - 업무 저장과 이벤트 기록을 원자적으로 묶는 Transactional Outbox
 - PostgreSQL Inbox 기반 소비자 이벤트 ID 멱등 처리
 - 데이터베이스 미설정 시 사용하는 인메모리 저장소
@@ -142,6 +145,20 @@ VAULT_SOURCE_BUCKET=dev-artist-guild-source-vault \
 CLAMAV_HOST=127.0.0.1 \
 pnpm start:worker
 ```
+
+검증된 source를 불변 key로 승격하고 raster 파생본을 생성하려면 별도 파생본 bucket을 함께 설정합니다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+AWS_REGION=ap-northeast-2 \
+INBOX_QUEUE_URL=https://sqs.ap-northeast-2.amazonaws.com/123456789012/dev-artist-guild-events \
+VAULT_SOURCE_BUCKET=dev-artist-guild-source-vault \
+VAULT_PUBLIC_BUCKET=dev-artist-guild-public-derivatives \
+VAULT_KMS_KEY_ID=alias/dev-artist-guild-vault \
+pnpm start:worker
+```
+
+JPEG·PNG·WebP·TIFF는 최대 2,048px WebP로 재인코딩되어 `available`이 된다. PSD·PDF는 source만 승격하고 전용 renderer가 추가될 때까지 `validated`를 유지한다.
 
 로컬 ClamAV는 loopback에만 노출되는 선택 profile로 실행할 수 있습니다.
 
@@ -268,6 +285,7 @@ docs/
 ├── vault-upload.md
 ├── vault-malware-scanning.md
 ├── vault-format-validation.md
+├── vault-publication.md
 └── implementation-skeleton.md
 
 deploy/
@@ -280,11 +298,11 @@ deploy/
 
 ## 다음 구현 순서
 
-1. source 불변 위치 이동과 공개용 파생본·`available` 전환
+1. Sharp decoder container 격리와 PSD·PDF renderer
 2. 이미지 탐지 공급자 어댑터
 3. 허용 목록·증거 패키지·라이선스 도메인
 4. 추가 업무별 이벤트 handler와 운영 메트릭
-6. 데이터베이스 런타임 역할·백업·복구 자동화
+5. 데이터베이스 런타임 역할·백업·복구 자동화
 
 ## 문서
 
@@ -299,4 +317,5 @@ deploy/
 - [Vault 업로드·무결성](./docs/vault-upload.md)
 - [Vault 악성 파일 검사](./docs/vault-malware-scanning.md)
 - [Vault 이미지 제한 구조 검증](./docs/vault-format-validation.md)
+- [Vault 불변 원본·공개 파생본](./docs/vault-publication.md)
 - [구현 현황](./docs/implementation-skeleton.md)

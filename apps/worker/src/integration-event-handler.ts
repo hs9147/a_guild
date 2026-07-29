@@ -3,6 +3,7 @@ import type {
   OutboxEventHandler,
   VaultFormatValidationService,
   VaultMalwareScanService,
+  VaultPublicationService,
 } from "@artist-guild/domain";
 
 export interface IntegrationEventHandlerOptions {
@@ -10,6 +11,10 @@ export interface IntegrationEventHandlerOptions {
   vaultFormatValidationService?: Pick<
     VaultFormatValidationService,
     "validate"
+  >;
+  vaultPublicationService?: Pick<
+    VaultPublicationService,
+    "publish"
   >;
   vaultScanService?: Pick<VaultMalwareScanService, "scan">;
 }
@@ -65,6 +70,32 @@ export function createIntegrationEventHandler(
       );
       log({
         event: "vault_format_validation_completed",
+        fileId: file.id,
+        status: file.status,
+        workspaceId: file.workspaceId,
+      });
+      return;
+    }
+
+    if (event.type === "vault.file.validated") {
+      if (event.aggregateType !== "vault_file") {
+        throw new Error(
+          "Vault 발행 이벤트의 aggregateType이 올바르지 않습니다.",
+        );
+      }
+
+      if (!options.vaultPublicationService) {
+        throw new Error(
+          "Vault 공개 파생본 처리기가 구성되지 않았습니다.",
+        );
+      }
+
+      const file = await options.vaultPublicationService.publish(
+        event.workspaceId,
+        event.aggregateId,
+      );
+      log({
+        event: "vault_publication_completed",
         fileId: file.id,
         status: file.status,
         workspaceId: file.workspaceId,

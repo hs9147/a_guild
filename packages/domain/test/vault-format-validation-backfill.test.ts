@@ -67,6 +67,7 @@ describe("VaultFormatValidationBackfill", () => {
     });
     expect(repository.input).toEqual({
       consumerName: "vault-consumer",
+      eventType: "vault.file.verified",
       limit: 4,
       maxAttempts: 7,
       now: "2026-07-28T01:00:00.000Z",
@@ -93,6 +94,7 @@ describe("VaultFormatValidationBackfill", () => {
       "vault-consumer",
       {
         batchSize: 0,
+        eventType: "vault.file.validated",
         maxAttempts: 0,
         retryDelayMs: -1,
       },
@@ -102,6 +104,7 @@ describe("VaultFormatValidationBackfill", () => {
 
     expect(repository.input).toMatchObject({
       limit: 10,
+      eventType: "vault.file.validated",
       maxAttempts: 5,
       retryDelayMs: 30_000,
     });

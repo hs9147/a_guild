@@ -17,6 +17,8 @@ export const VAULT_FORMAT_VALIDATION_MIGRATION_ID =
   "011_vault_format_validation";
 export const VAULT_FORMAT_BACKFILL_MIGRATION_ID =
   "012_vault_format_backfill";
+export const VAULT_PUBLICATION_MIGRATION_ID =
+  "013_vault_publication";
 
 export const CORE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS works (
@@ -661,4 +663,201 @@ CREATE INDEX IF NOT EXISTS outbox_vault_verified_backfill_idx
   ON outbox_events (occurred_at ASC, id ASC)
   WHERE event_type = 'vault.file.verified'
     AND aggregate_type = 'vault_file';
+`;
+
+export const VAULT_PUBLICATION_SQL = `
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS source_stored_at timestamptz;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS derivative_object_key text;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS derivative_content_type text;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS derivative_created_at timestamptz;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS derivative_height integer;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS derivative_processor text;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS derivative_sha256 text;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS derivative_size_bytes bigint;
+
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS derivative_width integer;
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_status_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_status_check CHECK (
+    status IN (
+      'pending_upload',
+      'quarantined',
+      'verified',
+      'validated',
+      'available',
+      'rejected'
+    )
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_malware_scan_result_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_malware_scan_result_check CHECK (
+    (
+      status NOT IN ('verified', 'validated', 'available') OR (
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        failure_code IS NULL
+      )
+    ) AND (
+      failure_code <> 'malware_detected' OR (
+        status = 'rejected' AND
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        malware_threat_name IS NOT NULL
+      )
+    )
+  );
+
+ALTER TABLE vault_files
+  DROP CONSTRAINT IF EXISTS vault_files_format_validation_result_check;
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_format_validation_result_check CHECK (
+    (
+      (
+        format_validation_completed_at IS NULL AND
+        format_validator IS NULL
+      ) OR (
+        format_validation_completed_at IS NOT NULL AND
+        format_validator IS NOT NULL
+      )
+    ) AND (
+      status NOT IN ('validated', 'available') OR (
+        format_validation_completed_at IS NOT NULL AND
+        format_validator IS NOT NULL AND
+        failure_code IS NULL
+      )
+    ) AND (
+      format_validation_completed_at IS NULL OR
+      status IN ('validated', 'available') OR (
+        status = 'rejected' AND
+        failure_code IN (
+          'file_structure_invalid',
+          'polyglot_suspected'
+        )
+      )
+    ) AND (
+      failure_code NOT IN (
+        'file_structure_invalid',
+        'polyglot_suspected'
+      ) OR (
+        status = 'rejected' AND
+        malware_scan_completed_at IS NOT NULL AND
+        malware_scanner IS NOT NULL AND
+        format_validation_completed_at IS NOT NULL AND
+        format_validator IS NOT NULL
+      )
+    )
+  );
+
+ALTER TABLE vault_files
+  ADD CONSTRAINT vault_files_publication_result_check CHECK (
+    (
+      source_stored_at IS NULL OR (
+        file_kind = 'source' AND
+        object_key LIKE 'source/%' AND
+        status IN ('validated', 'available')
+      )
+    ) AND (
+      (
+        status <> 'available' AND
+        derivative_object_key IS NULL AND
+        derivative_content_type IS NULL AND
+        derivative_created_at IS NULL AND
+        derivative_height IS NULL AND
+        derivative_processor IS NULL AND
+        derivative_sha256 IS NULL AND
+        derivative_size_bytes IS NULL AND
+        derivative_width IS NULL
+      ) OR (
+        status = 'available' AND
+        source_stored_at IS NOT NULL AND
+        derivative_object_key LIKE 'public/%' AND
+        derivative_content_type = 'image/webp' AND
+        derivative_created_at IS NOT NULL AND
+        derivative_height > 0 AND
+        char_length(derivative_processor) BETWEEN 1 AND 100 AND
+        derivative_sha256 ~ '^[0-9a-f]{64}$' AND
+        derivative_size_bytes > 0 AND
+        derivative_width > 0 AND
+        failure_code IS NULL
+      )
+    )
+  );
+
+CREATE UNIQUE INDEX IF NOT EXISTS vault_files_derivative_object_key_idx
+  ON vault_files (derivative_object_key)
+  WHERE derivative_object_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS outbox_vault_validated_backfill_idx
+  ON outbox_events (occurred_at ASC, id ASC)
+  WHERE event_type = 'vault.file.validated'
+    AND aggregate_type = 'vault_file';
+
+CREATE OR REPLACE FUNCTION enforce_vault_file_publication_immutability()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF OLD.source_stored_at IS NOT NULL AND (
+    NEW.object_key IS DISTINCT FROM OLD.object_key OR
+    NEW.sha256 IS DISTINCT FROM OLD.sha256 OR
+    NEW.source_stored_at IS DISTINCT FROM OLD.source_stored_at
+  ) THEN
+    RAISE EXCEPTION 'vault source publication record is immutable';
+  END IF;
+
+  IF OLD.derivative_created_at IS NOT NULL AND (
+    NEW.derivative_object_key IS DISTINCT FROM
+      OLD.derivative_object_key OR
+    NEW.derivative_content_type IS DISTINCT FROM
+      OLD.derivative_content_type OR
+    NEW.derivative_created_at IS DISTINCT FROM
+      OLD.derivative_created_at OR
+    NEW.derivative_height IS DISTINCT FROM
+      OLD.derivative_height OR
+    NEW.derivative_processor IS DISTINCT FROM
+      OLD.derivative_processor OR
+    NEW.derivative_sha256 IS DISTINCT FROM
+      OLD.derivative_sha256 OR
+    NEW.derivative_size_bytes IS DISTINCT FROM
+      OLD.derivative_size_bytes OR
+    NEW.derivative_width IS DISTINCT FROM
+      OLD.derivative_width
+  ) THEN
+    RAISE EXCEPTION 'vault derivative publication record is immutable';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS vault_file_publication_immutability
+  ON vault_files;
+
+CREATE TRIGGER vault_file_publication_immutability
+BEFORE UPDATE ON vault_files
+FOR EACH ROW
+EXECUTE FUNCTION enforce_vault_file_publication_immutability();
 `;

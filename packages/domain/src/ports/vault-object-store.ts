@@ -22,13 +22,34 @@ export interface PutVaultObjectInput {
   objectKey: string;
 }
 
+export interface CopyVaultObjectInput {
+  contentType: string;
+  destinationObjectKey: string;
+  sha256: string;
+  sourceObjectKey: string;
+}
+
+export interface StoreVaultObjectInput
+  extends PutVaultObjectInput {
+  metadata?: Record<string, string>;
+}
+
+export interface VaultStoredObject {
+  sha256: string;
+  sizeBytes: number;
+}
+
 export interface VaultObjectStore {
+  copyObject?(input: CopyVaultObjectInput): Promise<void>;
   createUploadTarget(
     input: CreateVaultUploadTargetInput,
   ): Promise<VaultUploadTargetResponse>;
   inspectAndHash(objectKey: string): Promise<VaultObjectInspection>;
   putObject?(input: PutVaultObjectInput): Promise<void>;
   readObject(objectKey: string): Promise<AsyncIterable<Uint8Array>>;
+  storeObject?(
+    input: StoreVaultObjectInput,
+  ): Promise<VaultStoredObject>;
 }
 
 export class VaultObjectNotFoundError extends Error {

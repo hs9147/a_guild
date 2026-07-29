@@ -11,6 +11,7 @@ export * from "./file-validation/pdf-sandbox-validator.js";
 export * from "./file-validation/pdf-sandbox-service-validator.js";
 export * from "./file-validation/png-structure-validator.js";
 export * from "./file-validation/psd-structure-validator.js";
+export * from "./file-validation/sharp-derivative-transformer.js";
 export * from "./file-validation/tiff-structure-validator.js";
 export * from "./file-validation/webp-structure-validator.js";
 export * from "./malware/clamav-malware-scanner.js";

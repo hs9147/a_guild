@@ -1,7 +1,14 @@
-import type { OutboxEvent } from "../events/outbox-event.js";
+import type {
+  OutboxEvent,
+  OutboxEventType,
+} from "../events/outbox-event.js";
 
 export interface FindVaultFormatValidationBackfillEventsInput {
   consumerName: string;
+  eventType: Extract<
+    OutboxEventType,
+    "vault.file.validated" | "vault.file.verified"
+  >;
   limit: number;
   maxAttempts: number;
   now: string;

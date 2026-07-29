@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  CopyObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -10,9 +11,12 @@ import type { VaultUploadTargetResponse } from "@artist-guild/contracts";
 import {
   VAULT_SIGNATURE_SAMPLE_SIZE,
   VaultObjectNotFoundError,
+  type CopyVaultObjectInput,
   type CreateVaultUploadTargetInput,
+  type StoreVaultObjectInput,
   type VaultObjectInspection,
   type VaultObjectStore,
+  type VaultStoredObject,
 } from "@artist-guild/domain";
 
 type SignedUrlFactory = typeof getSignedUrl;
@@ -122,6 +126,54 @@ export class S3VaultObjectStore implements VaultObjectStore {
     };
   }
 
+  async copyObject(input: CopyVaultObjectInput): Promise<void> {
+    const serverSideEncryption = this.kmsKeyId
+      ? "aws:kms"
+      : "AES256";
+    const encodedSourceKey = input.sourceObjectKey
+      .split("/")
+      .map((segment) => encodeURIComponent(segment))
+      .join("/");
+
+    const response = await this.client.send(
+      new CopyObjectCommand({
+        Bucket: this.bucket,
+        ChecksumAlgorithm: "SHA256",
+        ContentType: input.contentType,
+        CopySource: `${this.bucket}/${encodedSourceKey}`,
+        Key: input.destinationObjectKey,
+        Metadata: {
+          "source-sha256": input.sha256,
+        },
+        MetadataDirective: "REPLACE",
+        ServerSideEncryption: serverSideEncryption,
+        ...(this.expectedBucketOwner
+          ? {
+              ExpectedBucketOwner: this.expectedBucketOwner,
+              ExpectedSourceBucketOwner:
+                this.expectedBucketOwner,
+            }
+          : {}),
+        ...(this.kmsKeyId
+          ? { SSEKMSKeyId: this.kmsKeyId }
+          : {}),
+      }),
+    );
+    const expectedChecksum = Buffer.from(
+      input.sha256,
+      "hex",
+    ).toString("base64");
+
+    if (
+      response.CopyObjectResult?.ChecksumSHA256 !==
+      expectedChecksum
+    ) {
+      throw new Error(
+        "불변 source 복사본의 SHA-256 checksum이 일치하지 않습니다.",
+      );
+    }
+  }
+
   async inspectAndHash(
     objectKey: string,
   ): Promise<VaultObjectInspection> {
@@ -225,6 +277,46 @@ export class S3VaultObjectStore implements VaultObjectStore {
 
       throw error;
     }
+  }
+
+  async storeObject(
+    input: StoreVaultObjectInput,
+  ): Promise<VaultStoredObject> {
+    const body = Buffer.from(
+      input.body.buffer,
+      input.body.byteOffset,
+      input.body.byteLength,
+    );
+    const sha256 = createHash("sha256").update(body).digest("hex");
+    const serverSideEncryption = this.kmsKeyId
+      ? "aws:kms"
+      : "AES256";
+
+    await this.client.send(
+      new PutObjectCommand({
+        Body: body,
+        Bucket: this.bucket,
+        ChecksumSHA256: Buffer.from(sha256, "hex").toString(
+          "base64",
+        ),
+        ContentLength: body.byteLength,
+        ContentType: input.contentType,
+        Key: input.objectKey,
+        Metadata: input.metadata,
+        ServerSideEncryption: serverSideEncryption,
+        ...(this.expectedBucketOwner
+          ? { ExpectedBucketOwner: this.expectedBucketOwner }
+          : {}),
+        ...(this.kmsKeyId
+          ? { SSEKMSKeyId: this.kmsKeyId }
+          : {}),
+      }),
+    );
+
+    return {
+      sha256,
+      sizeBytes: body.byteLength,
+    };
   }
 }
 

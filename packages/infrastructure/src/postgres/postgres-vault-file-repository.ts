@@ -21,6 +21,14 @@ interface VaultFileRow extends QueryResultRow {
   content_type: string;
   created_at: Date | string;
   detected_content_type: null | string;
+  derivative_content_type: null | string;
+  derivative_created_at: Date | null | string;
+  derivative_height: null | number;
+  derivative_object_key: null | string;
+  derivative_processor: null | string;
+  derivative_sha256: null | string;
+  derivative_size_bytes: null | number | string;
+  derivative_width: null | number;
   expected_size_bytes: number | string;
   expires_at: Date | string;
   failure_code: null | VaultFileFailureCode;
@@ -35,6 +43,7 @@ interface VaultFileRow extends QueryResultRow {
   object_key: string;
   received_at: Date | null | string;
   sha256: null | string;
+  source_stored_at: Date | null | string;
   status: VaultFileStatus;
   updated_at: Date | string;
   version_number: number;
@@ -66,7 +75,16 @@ const VAULT_FILE_COLUMNS = `
   expires_at,
   received_at,
   created_at,
-  updated_at
+  updated_at,
+  source_stored_at,
+  derivative_object_key,
+  derivative_content_type,
+  derivative_created_at,
+  derivative_height,
+  derivative_processor,
+  derivative_sha256,
+  derivative_size_bytes,
+  derivative_width
 `;
 
 export class PostgresVaultFileRepository
@@ -178,16 +196,38 @@ export class PostgresVaultFileRepository
               expires_at,
               received_at,
               created_at,
-              updated_at
+              updated_at,
+              source_stored_at,
+              derivative_object_key,
+              derivative_content_type,
+              derivative_created_at,
+              derivative_height,
+              derivative_processor,
+              derivative_sha256,
+              derivative_size_bytes,
+              derivative_width
             )
             VALUES (
               $1, $2, $3, $4, $5, $6, $7, $8, $9,
               $10, $11, $12, $13, $14, $15, $16, $17, $18,
-              $19, $20, $21, $22, $23, $24
+              $19, $20, $21, $22, $23, $24, $25, $26, $27,
+              $28, $29, $30, $31, $32, $33
             )
             ON CONFLICT (id) DO UPDATE SET
               actual_size_bytes = EXCLUDED.actual_size_bytes,
               detected_content_type = EXCLUDED.detected_content_type,
+              derivative_content_type =
+                EXCLUDED.derivative_content_type,
+              derivative_created_at =
+                EXCLUDED.derivative_created_at,
+              derivative_height = EXCLUDED.derivative_height,
+              derivative_object_key =
+                EXCLUDED.derivative_object_key,
+              derivative_processor = EXCLUDED.derivative_processor,
+              derivative_sha256 = EXCLUDED.derivative_sha256,
+              derivative_size_bytes =
+                EXCLUDED.derivative_size_bytes,
+              derivative_width = EXCLUDED.derivative_width,
               format_validation_completed_at =
                 EXCLUDED.format_validation_completed_at,
               format_validator = EXCLUDED.format_validator,
@@ -195,7 +235,9 @@ export class PostgresVaultFileRepository
                 EXCLUDED.malware_scan_completed_at,
               malware_scanner = EXCLUDED.malware_scanner,
               malware_threat_name = EXCLUDED.malware_threat_name,
+              object_key = EXCLUDED.object_key,
               sha256 = EXCLUDED.sha256,
+              source_stored_at = EXCLUDED.source_stored_at,
               status = EXCLUDED.status,
               failure_code = EXCLUDED.failure_code,
               received_at = EXCLUDED.received_at,
@@ -227,6 +269,15 @@ export class PostgresVaultFileRepository
             snapshot.receivedAt ?? null,
             snapshot.createdAt,
             snapshot.updatedAt,
+            snapshot.sourceStoredAt ?? null,
+            snapshot.derivativeObjectKey ?? null,
+            snapshot.derivativeContentType ?? null,
+            snapshot.derivativeCreatedAt ?? null,
+            snapshot.derivativeHeight ?? null,
+            snapshot.derivativeProcessor ?? null,
+            snapshot.derivativeSha256 ?? null,
+            snapshot.derivativeSizeBytes ?? null,
+            snapshot.derivativeWidth ?? null,
           ],
         );
         await insertOutboxEvents(client, events);
@@ -264,6 +315,40 @@ function mapVaultFile(row: VaultFileRow): VaultFileSnapshot {
     file.detectedContentType = row.detected_content_type;
   }
 
+  if (row.derivative_content_type) {
+    file.derivativeContentType = row.derivative_content_type;
+  }
+
+  if (row.derivative_created_at) {
+    file.derivativeCreatedAt = toIsoString(
+      row.derivative_created_at,
+    );
+  }
+
+  if (row.derivative_height !== null) {
+    file.derivativeHeight = row.derivative_height;
+  }
+
+  if (row.derivative_object_key) {
+    file.derivativeObjectKey = row.derivative_object_key;
+  }
+
+  if (row.derivative_processor) {
+    file.derivativeProcessor = row.derivative_processor;
+  }
+
+  if (row.derivative_sha256) {
+    file.derivativeSha256 = row.derivative_sha256;
+  }
+
+  if (row.derivative_size_bytes !== null) {
+    file.derivativeSizeBytes = Number(row.derivative_size_bytes);
+  }
+
+  if (row.derivative_width !== null) {
+    file.derivativeWidth = row.derivative_width;
+  }
+
   if (row.format_validation_completed_at) {
     file.formatValidationCompletedAt = toIsoString(
       row.format_validation_completed_at,
@@ -298,6 +383,10 @@ function mapVaultFile(row: VaultFileRow): VaultFileSnapshot {
 
   if (row.sha256) {
     file.sha256 = row.sha256;
+  }
+
+  if (row.source_stored_at) {
+    file.sourceStoredAt = toIsoString(row.source_stored_at);
   }
 
   return file;

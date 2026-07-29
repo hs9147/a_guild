@@ -4,6 +4,7 @@ import {
   VaultFormatValidationBackfill,
   VaultFormatValidationService,
   VaultMalwareScanService,
+  VaultPublicationService,
   type OutboxEventHandler,
   type OutboxPublisher,
 } from "@artist-guild/domain";
@@ -22,6 +23,7 @@ import {
   RandomIdGenerator,
   runPostgresMigrations,
   S3VaultObjectStore,
+  SharpDerivativeTransformer,
   SystemClock,
   TiffStructureValidator,
   WebpStructureValidator,
@@ -55,6 +57,9 @@ let outboxPollingTimer: NodeJS.Timeout | undefined;
 let vaultFormatBackfillPollingTimer:
   | NodeJS.Timeout
   | undefined;
+let vaultPublicationBackfillPollingTimer:
+  | NodeJS.Timeout
+  | undefined;
 let heartbeat: NodeJS.Timeout | undefined;
 let shuttingDown = false;
 
@@ -67,12 +72,18 @@ const vaultScanService = pool
 const vaultFormatValidationService = pool
   ? createVaultFormatValidationService(pool)
   : undefined;
+const vaultPublicationService = pool
+  ? createVaultPublicationService(pool)
+  : undefined;
 const integrationEventHandler = createIntegrationEventHandler({
   log: (entry) => {
     process.stdout.write(`${JSON.stringify(entry)}\n`);
   },
   ...(vaultFormatValidationService
     ? { vaultFormatValidationService }
+    : {}),
+  ...(vaultPublicationService
+    ? { vaultPublicationService }
     : {}),
   ...(vaultScanService ? { vaultScanService } : {}),
 });
@@ -98,6 +109,15 @@ const vaultFormatBackfill =
         integrationEventProcessor,
       )
     : undefined;
+const vaultPublicationBackfill =
+  pool &&
+  integrationEventProcessor &&
+  vaultPublicationService
+    ? createVaultPublicationBackfill(
+        pool,
+        integrationEventProcessor,
+      )
+    : undefined;
 
 process.stdout.write(
   `${JSON.stringify({
@@ -109,6 +129,10 @@ process.stdout.write(
     pollIntervalMs,
     vaultFormatBackfillEnabled: Boolean(vaultFormatBackfill),
     vaultScanEnabled: Boolean(vaultScanService),
+    vaultPublicationEnabled: Boolean(vaultPublicationService),
+    vaultPublicationBackfillEnabled: Boolean(
+      vaultPublicationBackfill,
+    ),
     pdfSandbox: vaultFormatValidationService
       ? process.env.PDF_SANDBOX_SERVICE_URL?.trim()
         ? "container"
@@ -130,6 +154,13 @@ if (inboxConsumer) {
 
 if (vaultFormatBackfill) {
   scheduleVaultFormatBackfillPoll(vaultFormatBackfill, 0);
+}
+
+if (vaultPublicationBackfill) {
+  scheduleVaultPublicationBackfillPoll(
+    vaultPublicationBackfill,
+    0,
+  );
 }
 
 heartbeat = setInterval(() => {
@@ -265,6 +296,47 @@ function createVaultFormatBackfill(
       },
       retryDelayMs: positiveInteger(
         process.env.VAULT_FORMAT_BACKFILL_RETRY_DELAY_MS,
+        30_000,
+      ),
+    },
+  );
+}
+
+function createVaultPublicationBackfill(
+  databasePool: ReturnType<typeof createPostgresPool>,
+  processor: IdempotentEventConsumer,
+): VaultFormatValidationBackfill {
+  return new VaultFormatValidationBackfill(
+    new PostgresVaultFormatValidationBackfillRepository(
+      databasePool,
+    ),
+    processor,
+    new SystemClock(),
+    consumerName,
+    {
+      batchSize: positiveInteger(
+        process.env.VAULT_PUBLICATION_BACKFILL_BATCH_SIZE,
+        10,
+      ),
+      eventType: "vault.file.validated",
+      maxAttempts: positiveInteger(
+        process.env.VAULT_PUBLICATION_BACKFILL_MAX_ATTEMPTS,
+        5,
+      ),
+      onError: (error, eventId) => {
+        process.stderr.write(
+          `${JSON.stringify({
+            error:
+              error instanceof Error
+                ? error.message
+                : String(error),
+            event: "vault_publication_backfill_event_failed",
+            eventId,
+          })}\n`,
+        );
+      },
+      retryDelayMs: positiveInteger(
+        process.env.VAULT_PUBLICATION_BACKFILL_RETRY_DELAY_MS,
         30_000,
       ),
     },
@@ -487,6 +559,62 @@ function createVaultFormatValidationService(
   );
 }
 
+function createVaultPublicationService(
+  databasePool: ReturnType<typeof createPostgresPool>,
+): VaultPublicationService | undefined {
+  const sourceBucket = process.env.VAULT_SOURCE_BUCKET?.trim();
+  const publicBucket = process.env.VAULT_PUBLIC_BUCKET?.trim();
+
+  if (!sourceBucket || !publicBucket) {
+    return undefined;
+  }
+
+  return new VaultPublicationService(
+    new PostgresVaultFileRepository(databasePool),
+    createVaultObjectStore(
+      sourceBucket,
+      process.env.VAULT_KMS_KEY_ID,
+    ),
+    createVaultObjectStore(
+      publicBucket,
+      process.env.VAULT_PUBLIC_KMS_KEY_ID ??
+        process.env.VAULT_KMS_KEY_ID,
+    ),
+    [
+      new SharpDerivativeTransformer({
+        maxDimension: positiveInteger(
+          process.env.DERIVATIVE_MAX_DIMENSION,
+          2_048,
+        ),
+        maxInputBytes: positiveInteger(
+          process.env.DERIVATIVE_MAX_INPUT_BYTES,
+          100 * 1024 * 1024,
+        ),
+        maxInputChannels: positiveInteger(
+          process.env.DERIVATIVE_MAX_INPUT_CHANNELS,
+          5,
+        ),
+        maxInputPixels: positiveInteger(
+          process.env.DERIVATIVE_MAX_INPUT_PIXELS,
+          100_000_000,
+        ),
+        maxOutputBytes: positiveInteger(
+          process.env.DERIVATIVE_MAX_OUTPUT_BYTES,
+          16 * 1024 * 1024,
+        ),
+        timeoutMs: positiveInteger(
+          process.env.DERIVATIVE_TIMEOUT_MS,
+          30_000,
+        ),
+      }),
+    ],
+    {
+      clock: new SystemClock(),
+      ids: new RandomIdGenerator(),
+    },
+  );
+}
+
 function createPdfFormatValidator():
   | PdfSandboxServiceValidator
   | PdfSandboxValidator {
@@ -538,7 +666,12 @@ function createPdfFormatValidator():
   });
 }
 
-function createVaultObjectStore(bucket: string): S3VaultObjectStore {
+function createVaultObjectStore(
+  bucket: string,
+  kmsKeyId?: string,
+): S3VaultObjectStore {
+  const normalizedKmsKeyId = kmsKeyId?.trim();
+
   return new S3VaultObjectStore(bucket, {
     ...(process.env.AWS_REGION
       ? { region: process.env.AWS_REGION }
@@ -554,6 +687,9 @@ function createVaultObjectStore(bucket: string): S3VaultObjectStore {
       : {}),
     ...(process.env.VAULT_S3_FORCE_PATH_STYLE === "true"
       ? { forcePathStyle: true }
+      : {}),
+    ...(normalizedKmsKeyId
+      ? { kmsKeyId: normalizedKmsKeyId }
       : {}),
   });
 }
@@ -601,6 +737,16 @@ function scheduleVaultFormatBackfillPoll(
 ): void {
   vaultFormatBackfillPollingTimer = setTimeout(
     () => void pollVaultFormatBackfill(backfill),
+    delayMs,
+  );
+}
+
+function scheduleVaultPublicationBackfillPoll(
+  backfill: VaultFormatValidationBackfill,
+  delayMs: number,
+): void {
+  vaultPublicationBackfillPollingTimer = setTimeout(
+    () => void pollVaultPublicationBackfill(backfill),
     delayMs,
   );
 }
@@ -692,6 +838,37 @@ async function pollVaultFormatBackfill(
   }
 }
 
+async function pollVaultPublicationBackfill(
+  backfill: VaultFormatValidationBackfill,
+): Promise<void> {
+  try {
+    const result = await backfill.processBatch();
+
+    if (result.candidates > 0) {
+      process.stdout.write(
+        `${JSON.stringify({
+          event: "vault_publication_backfill_batch_processed",
+          ...result,
+        })}\n`,
+      );
+    }
+  } catch (error) {
+    process.stderr.write(
+      `${JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+        event: "vault_publication_backfill_poll_failed",
+      })}\n`,
+    );
+  } finally {
+    if (!shuttingDown) {
+      scheduleVaultPublicationBackfillPoll(
+        backfill,
+        pollIntervalMs,
+      );
+    }
+  }
+}
+
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) {
     return;
@@ -709,6 +886,10 @@ async function shutdown(signal: string): Promise<void> {
 
   if (vaultFormatBackfillPollingTimer) {
     clearTimeout(vaultFormatBackfillPollingTimer);
+  }
+
+  if (vaultPublicationBackfillPollingTimer) {
+    clearTimeout(vaultPublicationBackfillPollingTimer);
   }
 
   if (heartbeat) {
