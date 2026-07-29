@@ -36,6 +36,40 @@ describe("MonitoringRunQueryService", () => {
     const summarize = vi.fn(async () => ({
       averageDurationMs: 1_500,
       matchesReceived: 7,
+      providerCalls: {
+        averageDurationMs: 900,
+        billing: {
+          confirmedCosts: [
+            {
+              amountMicros: "4000",
+              billableUnits: 2,
+              currency: "KRW",
+            },
+          ],
+          statusCounts: {
+            billed: 2,
+            notBilled: 0,
+            unreconciled: 1,
+          },
+        },
+        costEstimates: [
+          {
+            amountMicros: "4500",
+            currency: "KRW",
+            pricingVersion: "2026-07-contract",
+            requestedUnits: 3,
+            status: "succeeded" as const,
+          },
+        ],
+        requestedUnits: 3,
+        statusCounts: {
+          failed: 1,
+          started: 0,
+          succeeded: 2,
+        },
+        total: 3,
+        unpricedRequestedUnits: 0,
+      },
       recorded: 5,
       statusCounts: {
         completed: 2,
@@ -74,6 +108,40 @@ describe("MonitoringRunQueryService", () => {
       period: {
         from: "2026-07-29T00:00:00.000Z",
         to: "2026-07-29T06:00:00.000Z",
+      },
+      providerCalls: {
+        averageDurationMs: 900,
+        billing: {
+          confirmedCosts: [
+            {
+              amountMicros: "4000",
+              billableUnits: 2,
+              currency: "KRW",
+            },
+          ],
+          statusCounts: {
+            billed: 2,
+            notBilled: 0,
+            unreconciled: 1,
+          },
+        },
+        costEstimates: [
+          {
+            amountMicros: "4500",
+            currency: "KRW",
+            pricingVersion: "2026-07-contract",
+            requestedUnits: 3,
+            status: "succeeded",
+          },
+        ],
+        requestedUnits: 3,
+        statusCounts: {
+          failed: 1,
+          started: 0,
+          succeeded: 2,
+        },
+        total: 3,
+        unpricedRequestedUnits: 0,
       },
       recorded: 5,
       statusCounts: {

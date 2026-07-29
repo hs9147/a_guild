@@ -3,12 +3,16 @@ import type {
   DetectionResponse,
   ListDetectionsResponse,
   ListMonitoringAllowlistEntriesResponse,
+  ListMonitoringProviderCallsResponse,
   ListMonitoringRunsResponse,
   MonitoringAllowlistEntryResponse,
   MonitoringRunStatus,
   MonitoringRunSummaryResponse,
+  ReclassifyMonitoringAllowlistEntryResponse,
+  ReconcileMonitoringProviderCallRequest,
   RecordDetectionRequest,
   ReviewDetectionRequest,
+  UpdateMonitoringAllowlistEntryRequest,
 } from "@artist-guild/contracts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -47,6 +51,23 @@ const createAllowlistEntrySchema = z.object({
   note: z.string().max(2_000).optional(),
   workId: z.string().min(1).max(200).optional(),
 });
+const updateAllowlistEntrySchema = z
+  .object({
+    domain: z.string().min(1).max(253).optional(),
+    includeSubdomains: z.boolean().optional(),
+    note: z.string().max(2_000).nullable().optional(),
+    workId: z.string().min(1).max(200).nullable().optional(),
+  })
+  .refine(
+    (input) =>
+      input.domain !== undefined ||
+      input.includeSubdomains !== undefined ||
+      input.note !== undefined ||
+      input.workId !== undefined,
+    {
+      message: "변경할 허용 목록 값을 입력해야 합니다.",
+    },
+  );
 const allowlistEntryParamsSchema = z.object({
   entryId: z.string().min(1).max(200),
 });
@@ -63,6 +84,36 @@ const listMonitoringRunsSchema = z.object({
   to: z.iso.datetime().optional(),
   workId: z.string().min(1).max(200).optional(),
 });
+const listMonitoringProviderCallsSchema = z.object({
+  from: z.iso.datetime().optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  monitoringRunId: z.string().min(1).max(200).optional(),
+  provider: z.string().min(1).max(100).optional(),
+  status: z.enum(["failed", "started", "succeeded"]).optional(),
+  to: z.iso.datetime().optional(),
+  workId: z.string().min(1).max(200).optional(),
+});
+const monitoringProviderCallParamsSchema = z.object({
+  callId: z.string().min(1).max(200),
+});
+const reconcileMonitoringProviderCallSchema = z.discriminatedUnion(
+  "status",
+  [
+    z.object({
+      amountMicros: z.string().regex(/^(?:0|[1-9][0-9]*)$/u).max(30),
+      billableUnits: z.number().int().min(0),
+      currency: z.string().regex(/^[A-Za-z]{3}$/u),
+      note: z.string().max(2_000).optional(),
+      providerReference: z.string().max(500).optional(),
+      status: z.literal("billed"),
+    }),
+    z.object({
+      note: z.string().max(2_000).optional(),
+      providerReference: z.string().max(500).optional(),
+      status: z.literal("not_billed"),
+    }),
+  ],
+);
 const summarizeMonitoringRunsSchema = listMonitoringRunsSchema.omit({
   limit: true,
   status: true,
@@ -101,6 +152,92 @@ export function registerMonitoringRoutes(
       });
 
       return { items, nextCursor: null };
+    },
+  );
+
+  app.get<{
+    Querystring: {
+      from?: string;
+      limit?: number | string;
+      monitoringRunId?: string;
+      provider?: string;
+      status?: "failed" | "started" | "succeeded";
+      to?: string;
+      workId?: string;
+    };
+  }>(
+    "/v1/monitoring/provider-calls",
+    async (
+      request,
+    ): Promise<ListMonitoringProviderCallsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const query = listMonitoringProviderCallsSchema.parse(
+        request.query,
+      );
+      const items = await context.monitoringProviderBillingService.list({
+        ...(query.from ? { from: query.from } : {}),
+        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+        ...(query.monitoringRunId
+          ? { monitoringRunId: query.monitoringRunId }
+          : {}),
+        ...(query.provider ? { provider: query.provider } : {}),
+        ...(query.status ? { status: query.status } : {}),
+        ...(query.to ? { to: query.to } : {}),
+        ...(query.workId ? { workId: query.workId } : {}),
+        workspaceId,
+      });
+
+      return { items, nextCursor: null };
+    },
+  );
+
+  app.put<{
+    Body: ReconcileMonitoringProviderCallRequest;
+    Params: { callId: string };
+  }>(
+    "/v1/monitoring/provider-calls/:callId/billing",
+    async (request) => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "manage_billing",
+        );
+      const { callId } = monitoringProviderCallParamsSchema.parse(
+        request.params,
+      );
+      const input = reconcileMonitoringProviderCallSchema.parse(
+        request.body,
+      );
+      const reconciliation: ReconcileMonitoringProviderCallRequest =
+        input.status === "billed"
+          ? {
+              amountMicros: input.amountMicros,
+              billableUnits: input.billableUnits,
+              currency: input.currency,
+              ...(input.note ? { note: input.note } : {}),
+              ...(input.providerReference
+                ? { providerReference: input.providerReference }
+                : {}),
+              status: "billed",
+            }
+          : {
+              ...(input.note ? { note: input.note } : {}),
+              ...(input.providerReference
+                ? { providerReference: input.providerReference }
+                : {}),
+              status: "not_billed",
+            };
+
+      return context.monitoringProviderBillingService.reconcile(
+        workspaceId,
+        callId,
+        subject,
+        reconciliation,
+      );
     },
   );
 
@@ -176,6 +313,62 @@ export function registerMonitoringRoutes(
       return reply
         .code(result.created ? 201 : 200)
         .send(result.entry);
+    },
+  );
+
+  app.patch<{
+    Body: UpdateMonitoringAllowlistEntryRequest;
+    Params: { entryId: string };
+  }>(
+    "/v1/monitoring/allowlist/:entryId",
+    async (request): Promise<MonitoringAllowlistEntryResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const { entryId } = allowlistEntryParamsSchema.parse(
+        request.params,
+      );
+      const input = updateAllowlistEntrySchema.parse(request.body);
+
+      return context.monitoringAllowlistService.update(
+        workspaceId,
+        entryId,
+        {
+          ...(input.domain !== undefined
+            ? { domain: input.domain }
+            : {}),
+          ...(input.includeSubdomains !== undefined
+            ? { includeSubdomains: input.includeSubdomains }
+            : {}),
+          ...(input.note !== undefined ? { note: input.note } : {}),
+          ...(input.workId !== undefined
+            ? { workId: input.workId }
+            : {}),
+        },
+      );
+    },
+  );
+
+  app.post<{ Params: { entryId: string } }>(
+    "/v1/monitoring/allowlist/:entryId/reclassify",
+    async (
+      request,
+    ): Promise<ReclassifyMonitoringAllowlistEntryResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const { entryId } = allowlistEntryParamsSchema.parse(
+        request.params,
+      );
+
+      return context.monitoringAllowlistReclassificationService.reclassify(
+        workspaceId,
+        entryId,
+      );
     },
   );
 

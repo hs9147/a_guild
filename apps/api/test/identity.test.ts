@@ -1,4 +1,7 @@
-import type { WorkspaceResponse } from "@artist-guild/contracts";
+import type {
+  MonitoringAllowlistEntryResponse,
+  WorkspaceResponse,
+} from "@artist-guild/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createAppContext } from "../src/app-context.js";
@@ -94,6 +97,14 @@ describe("workspace identity API", () => {
       method: "GET",
       url: "/v1/monitoring/runs/summary",
     });
+    const viewerProviderCallsRead = await app.inject({
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "GET",
+      url: "/v1/monitoring/provider-calls",
+    });
     const viewerAllowlistWrite = await app.inject({
       body: { domain: "blocked.example" },
       headers: {
@@ -102,6 +113,53 @@ describe("workspace identity API", () => {
       },
       method: "POST",
       url: "/v1/monitoring/allowlist",
+    });
+    const allowlistEntry =
+      ownerAllowlistWrite.json<MonitoringAllowlistEntryResponse>();
+    const viewerAllowlistUpdate = await app.inject({
+      body: { includeSubdomains: true },
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "PATCH",
+      url: `/v1/monitoring/allowlist/${allowlistEntry.id}`,
+    });
+    const viewerAllowlistReclassification = await app.inject({
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "POST",
+      url:
+        `/v1/monitoring/allowlist/${allowlistEntry.id}` +
+        "/reclassify",
+    });
+    const viewerBillingWrite = await app.inject({
+      body: {
+        amountMicros: "1000",
+        billableUnits: 1,
+        currency: "KRW",
+        status: "billed",
+      },
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "PUT",
+      url: "/v1/monitoring/provider-calls/call-1/billing",
+    });
+    const ownerBillingWrite = await app.inject({
+      body: {
+        providerReference: "invoice-line-1",
+        status: "not_billed",
+      },
+      headers: {
+        ...ownerAuthorization,
+        "x-workspace-id": workspace.id,
+      },
+      method: "PUT",
+      url: "/v1/monitoring/provider-calls/missing/billing",
     });
     const viewerWrite = await app.inject({
       body: { title: "허용되지 않은 생성" },
@@ -133,7 +191,12 @@ describe("workspace identity API", () => {
     expect(viewerAllowlistRead.statusCode).toBe(200);
     expect(viewerMonitoringRunsRead.statusCode).toBe(200);
     expect(viewerMonitoringSummaryRead.statusCode).toBe(200);
+    expect(viewerProviderCallsRead.statusCode).toBe(200);
     expect(viewerAllowlistWrite.statusCode).toBe(403);
+    expect(viewerAllowlistUpdate.statusCode).toBe(403);
+    expect(viewerAllowlistReclassification.statusCode).toBe(403);
+    expect(viewerBillingWrite.statusCode).toBe(403);
+    expect(ownerBillingWrite.statusCode).toBe(404);
     expect(viewerWrite.statusCode).toBe(403);
     expect(viewerWrite.json()).toMatchObject({
       code: "permission_denied",

@@ -1,12 +1,40 @@
 import type { DetectionResponse } from "@artist-guild/contracts";
 import {
+  Detection,
   detectionDedupeKey,
-  type Detection,
   type DetectionRepository,
+  type OutboxEvent,
 } from "@artist-guild/domain";
 
 export class InMemoryDetectionRepository implements DetectionRepository {
   private readonly detections = new Map<string, DetectionResponse>();
+
+  async authorizeIfPending(
+    workspaceId: string,
+    detectionId: string,
+    note: string,
+    reviewedAt: string,
+    _event: OutboxEvent,
+  ): Promise<DetectionResponse | null> {
+    const snapshot = this.detections.get(detectionId);
+
+    if (!snapshot || snapshot.workspaceId !== workspaceId) {
+      return null;
+    }
+
+    const detection = Detection.restore(snapshot);
+    const authorized = detection.authorizeIfPending(note, {
+      now: () => new Date(reviewedAt),
+    });
+
+    if (!authorized) {
+      return null;
+    }
+
+    const updated = detection.snapshot();
+    this.detections.set(detectionId, updated);
+    return structuredClone(updated);
+  }
 
   async findAllByWorkspace(
     workspaceId: string,

@@ -103,6 +103,12 @@ describe("WorkspaceService", () => {
       "viewer-subject",
       "viewer",
     );
+    await service.upsertMembership(
+      workspace.id,
+      "owner-subject",
+      "editor-subject",
+      "editor",
+    );
 
     await expect(
       service.requirePermission(
@@ -116,6 +122,20 @@ describe("WorkspaceService", () => {
         workspace.id,
         "viewer-subject",
         "write",
+      ),
+    ).rejects.toBeInstanceOf(DomainForbiddenError);
+    await expect(
+      service.requirePermission(
+        workspace.id,
+        "owner-subject",
+        "manage_billing",
+      ),
+    ).resolves.toMatchObject({ role: "owner" });
+    await expect(
+      service.requirePermission(
+        workspace.id,
+        "editor-subject",
+        "manage_billing",
       ),
     ).rejects.toBeInstanceOf(DomainForbiddenError);
     await expect(

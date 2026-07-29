@@ -3,6 +3,7 @@ import type {
   MonitoringAllowlistRepository,
   SaveMonitoringAllowlistEntryResult,
 } from "@artist-guild/domain";
+import { DomainConflictError } from "@artist-guild/domain";
 
 export class InMemoryMonitoringAllowlistRepository
   implements MonitoringAllowlistRepository
@@ -79,5 +80,36 @@ export class InMemoryMonitoringAllowlistRepository
       created: true,
       entry: structuredClone(entry),
     };
+  }
+
+  async update(
+    entry: MonitoringAllowlistEntryResponse,
+  ): Promise<MonitoringAllowlistEntryResponse | null> {
+    const current = this.entries.get(entry.id);
+
+    if (
+      !current ||
+      current.workspaceId !== entry.workspaceId
+    ) {
+      return null;
+    }
+
+    const duplicate = [...this.entries.values()].find(
+      (candidate) =>
+        candidate.id !== entry.id &&
+        candidate.workspaceId === entry.workspaceId &&
+        candidate.workId === entry.workId &&
+        candidate.domain === entry.domain &&
+        candidate.includeSubdomains === entry.includeSubdomains,
+    );
+
+    if (duplicate) {
+      throw new DomainConflictError(
+        "같은 범위의 허용 규칙이 이미 있습니다.",
+      );
+    }
+
+    this.entries.set(entry.id, structuredClone(entry));
+    return structuredClone(entry);
   }
 }

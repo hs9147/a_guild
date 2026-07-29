@@ -315,6 +315,13 @@ export interface CreateMonitoringAllowlistEntryRequest {
   workId?: string;
 }
 
+export interface UpdateMonitoringAllowlistEntryRequest {
+  domain?: string;
+  includeSubdomains?: boolean;
+  note?: null | string;
+  workId?: null | string;
+}
+
 export interface MonitoringAllowlistEntryResponse {
   createdAt: string;
   domain: string;
@@ -329,6 +336,11 @@ export interface MonitoringAllowlistEntryResponse {
 export interface ListMonitoringAllowlistEntriesResponse {
   items: MonitoringAllowlistEntryResponse[];
   nextCursor: null | string;
+}
+
+export interface ReclassifyMonitoringAllowlistEntryResponse {
+  authorized: number;
+  scanned: number;
 }
 
 export type MonitoringRunTrigger =
@@ -379,7 +391,104 @@ export interface MonitoringRunSummaryResponse {
     from: string;
     to: string;
   };
+  providerCalls: MonitoringProviderCallSummary;
   recorded: number;
   statusCounts: Record<MonitoringRunStatus, number>;
   total: number;
+}
+
+export type MonitoringProviderCallStatus =
+  | "failed"
+  | "started"
+  | "succeeded";
+
+export interface MonitoringProviderCallSummary {
+  averageDurationMs: number | null;
+  billing: MonitoringProviderBillingSummary;
+  costEstimates: MonitoringProviderCostEstimate[];
+  requestedUnits: number;
+  statusCounts: Record<MonitoringProviderCallStatus, number>;
+  total: number;
+  unpricedRequestedUnits: number;
+}
+
+export interface MonitoringProviderCostEstimate {
+  amountMicros: string;
+  currency: string;
+  pricingVersion: string;
+  requestedUnits: number;
+  status: MonitoringProviderCallStatus;
+}
+
+export type MonitoringProviderBillingStatus =
+  | "billed"
+  | "not_billed";
+
+export type ReconcileMonitoringProviderCallRequest =
+  | {
+      amountMicros: string;
+      billableUnits: number;
+      currency: string;
+      note?: string;
+      providerReference?: string;
+      status: "billed";
+    }
+  | {
+      note?: string;
+      providerReference?: string;
+      status: "not_billed";
+    };
+
+export interface MonitoringProviderBillingRecordResponse {
+  amountMicros?: string;
+  billableUnits: number;
+  createdAt: string;
+  createdBySubject: string;
+  currency?: string;
+  id: string;
+  monitoringProviderCallId: string;
+  note?: string;
+  providerReference?: string;
+  reconciledAt: string;
+  status: MonitoringProviderBillingStatus;
+  workspaceId: string;
+}
+
+export interface MonitoringProviderConfirmedCost {
+  amountMicros: string;
+  billableUnits: number;
+  currency: string;
+}
+
+export interface MonitoringProviderBillingSummary {
+  confirmedCosts: MonitoringProviderConfirmedCost[];
+  statusCounts: {
+    billed: number;
+    notBilled: number;
+    unreconciled: number;
+  };
+}
+
+export interface MonitoringProviderCallResponse {
+  billing?: MonitoringProviderBillingRecordResponse;
+  currency?: string;
+  errorCode?: string;
+  finishedAt?: string;
+  id: string;
+  monitoringRunId: string;
+  pricingVersion?: string;
+  provider: string;
+  requestedUnits: number;
+  startedAt: string;
+  status: MonitoringProviderCallStatus;
+  unitType: string;
+  unitPriceMicros?: number;
+  updatedAt: string;
+  workId: string;
+  workspaceId: string;
+}
+
+export interface ListMonitoringProviderCallsResponse {
+  items: MonitoringProviderCallResponse[];
+  nextCursor: null | string;
 }

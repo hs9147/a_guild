@@ -58,6 +58,14 @@ sequenceDiagram
 - 공급자 점수는 저장하지만 서로 다른 공급자의 점수를 합치거나 침해 확률로 표현하지 않는다.
 - 사용자 판정은 `정상 사용`, `확인 필요`, `무단 사용 의심`, `제외`로 구분한다.
 
+### 허용 목록
+
+- 작업공간 전체 또는 특정 작품에 exact·명시적 하위 도메인 규칙을 적용한다.
+- 새 탐지 결과는 일치하는 규칙이 있으면 `pending`에서 `authorized`로 자동 전환한다.
+- 규칙의 도메인·하위 도메인 여부·작품 범위·메모를 수정할 수 있다.
+- 명시적 소급 판정은 규칙에 일치하는 `pending` 결과만 승인하며 사람의 기존 판정을 덮어쓰지 않는다.
+- 규칙 축소·삭제는 이전에 승인된 결과를 자동으로 되돌리지 않는다.
+
 ### 사건
 
 - `무단 사용 의심`으로 판정한 탐지 결과만 사건으로 전환할 수 있다.
@@ -97,6 +105,10 @@ stateDiagram-v2
 | `PATCH` | `/v1/detections/{detectionId}/review` | 사용자 판정과 메모 기록 |
 | `GET` | `/v1/monitoring/runs` | 모니터링 실행 이력 조회 |
 | `GET` | `/v1/monitoring/runs/summary` | 상태·처리량·실행시간 요약 |
+| `GET` | `/v1/monitoring/provider-calls` | 공급자 호출·청구 대조 상태 조회 |
+| `PUT` | `/v1/monitoring/provider-calls/{callId}/billing` | Owner·Admin 청구 대조 |
+| `PATCH` | `/v1/monitoring/allowlist/{entryId}` | 허용 규칙 수정 |
+| `POST` | `/v1/monitoring/allowlist/{entryId}/reclassify` | 일치하는 pending 결과 소급 승인 |
 | `POST` | `/v1/cases` | 의심 결과를 사건으로 전환 |
 | `GET` | `/v1/cases` | 작업공간 사건 조회 |
 | `PATCH` | `/v1/cases/{caseId}/status` | 사건 상태 변경과 타임라인 추가 |
@@ -106,7 +118,7 @@ stateDiagram-v2
 ## 다음 연결 지점
 
 1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
-2. 공급자 과금 단위 원장과 비용·health 지표
-3. 허용 규칙 수정·소급 재분류와 라이선스 구매자 대조
+2. 공급자 요청 ID·청구서 자동 가져오기와 비용·health 지표
+3. 구조화된 라이선스 구매자 대조
 4. 사건 캡처와 증거 manifest
 5. 사용자 승인 기반 대응 문서 발송

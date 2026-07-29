@@ -1,5 +1,6 @@
 import {
   IdempotentEventConsumer,
+  MeteredDetectionProvider,
   MonitoringAllowlistService,
   MonitoringExecutionService,
   MonitoringService,
@@ -9,6 +10,7 @@ import {
   VaultMalwareScanService,
   VaultPublicationService,
   WorkMonitoringService,
+  type MonitoringProviderPricingSnapshot,
   type OutboxEventHandler,
   type OutboxPublisher,
 } from "@artist-guild/domain";
@@ -22,6 +24,7 @@ import {
   PostgresInboxRepository,
   PostgresDetectionRepository,
   PostgresMonitoringAllowlistRepository,
+  PostgresMonitoringProviderCallRepository,
   PostgresMonitoringRunRepository,
   PostgresOutboxRepository,
   PostgresVaultFileRepository,
@@ -709,37 +712,47 @@ function createMonitoringExecutionService(
     clock: new SystemClock(),
     ids: new RandomIdGenerator(),
   };
-  const provider = new GoogleCloudVisionWebProvider({
-    ...(process.env.GOOGLE_CLOUD_QUOTA_PROJECT?.trim()
-      ? {
-          quotaProject:
-            process.env.GOOGLE_CLOUD_QUOTA_PROJECT.trim(),
-        }
-      : {}),
-    ...(process.env.GOOGLE_VISION_ENDPOINT?.trim()
-      ? { endpoint: process.env.GOOGLE_VISION_ENDPOINT.trim() }
-      : {}),
-    maxInputBytes: positiveInteger(
-      process.env.GOOGLE_VISION_MAX_INPUT_BYTES,
-      7 * 1024 * 1024,
-    ),
-    maxNormalizedResults: positiveInteger(
-      process.env.GOOGLE_VISION_MAX_NORMALIZED_RESULTS,
-      100,
-    ),
-    maxResponseBytes: positiveInteger(
-      process.env.GOOGLE_VISION_MAX_RESPONSE_BYTES,
-      4 * 1024 * 1024,
-    ),
-    maxResults: positiveInteger(
-      process.env.GOOGLE_VISION_MAX_RESULTS,
-      50,
-    ),
-    timeoutMs: positiveInteger(
-      process.env.GOOGLE_VISION_TIMEOUT_MS,
-      30_000,
-    ),
-  });
+  const pricing = monitoringProviderPricingFromEnvironment();
+  const provider = new MeteredDetectionProvider(
+    new GoogleCloudVisionWebProvider({
+      ...(process.env.GOOGLE_CLOUD_QUOTA_PROJECT?.trim()
+        ? {
+            quotaProject:
+              process.env.GOOGLE_CLOUD_QUOTA_PROJECT.trim(),
+          }
+        : {}),
+      ...(process.env.GOOGLE_VISION_ENDPOINT?.trim()
+        ? { endpoint: process.env.GOOGLE_VISION_ENDPOINT.trim() }
+        : {}),
+      maxInputBytes: positiveInteger(
+        process.env.GOOGLE_VISION_MAX_INPUT_BYTES,
+        7 * 1024 * 1024,
+      ),
+      maxNormalizedResults: positiveInteger(
+        process.env.GOOGLE_VISION_MAX_NORMALIZED_RESULTS,
+        100,
+      ),
+      maxResponseBytes: positiveInteger(
+        process.env.GOOGLE_VISION_MAX_RESPONSE_BYTES,
+        4 * 1024 * 1024,
+      ),
+      maxResults: positiveInteger(
+        process.env.GOOGLE_VISION_MAX_RESULTS,
+        50,
+      ),
+      timeoutMs: positiveInteger(
+        process.env.GOOGLE_VISION_TIMEOUT_MS,
+        30_000,
+      ),
+    }),
+    new PostgresMonitoringProviderCallRepository(databasePool),
+    dependencies,
+    {
+      ...(pricing ? { pricing } : {}),
+      requestedUnits: 1,
+      unitType: "image_web_detection",
+    },
+  );
   const monitoring = new MonitoringService(
     works,
     detections,
@@ -1117,6 +1130,49 @@ function positiveInteger(
 
   const parsed = Number.parseInt(value, 10);
   return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function monitoringProviderPricingFromEnvironment():
+  | MonitoringProviderPricingSnapshot
+  | undefined {
+  const pricingVersion =
+    process.env.MONITORING_PROVIDER_PRICING_VERSION?.trim();
+  const currency =
+    process.env.MONITORING_PROVIDER_PRICE_CURRENCY?.trim();
+  const unitPrice =
+    process.env.MONITORING_PROVIDER_UNIT_PRICE_MICROS?.trim();
+  const configured = [pricingVersion, currency, unitPrice].filter(
+    Boolean,
+  );
+
+  if (configured.length === 0) {
+    return undefined;
+  }
+
+  if (
+    !pricingVersion ||
+    !currency ||
+    !unitPrice ||
+    !/^\d+$/u.test(unitPrice)
+  ) {
+    throw new Error(
+      "공급자 단가는 version, currency, unit price micros를 함께 설정해야 합니다.",
+    );
+  }
+
+  const unitPriceMicros = Number(unitPrice);
+
+  if (!Number.isSafeInteger(unitPriceMicros)) {
+    throw new Error(
+      "공급자 마이크로 단가는 안전한 정수 범위여야 합니다.",
+    );
+  }
+
+  return {
+    currency,
+    pricingVersion,
+    unitPriceMicros,
+  };
 }
 
 function integerInRange(

@@ -1,6 +1,7 @@
 import type {
   CreateMonitoringAllowlistEntryRequest,
   MonitoringAllowlistEntryResponse,
+  UpdateMonitoringAllowlistEntryRequest,
 } from "@artist-guild/contracts";
 
 import { DomainValidationError } from "../errors.js";
@@ -9,6 +10,62 @@ import type { WorkDependencies } from "./work.js";
 export interface CreateMonitoringAllowlistEntryCommand
   extends CreateMonitoringAllowlistEntryRequest {
   workspaceId: string;
+}
+
+export function updateMonitoringAllowlistEntry(
+  current: MonitoringAllowlistEntryResponse,
+  input: UpdateMonitoringAllowlistEntryRequest,
+  dependencies: WorkDependencies,
+): MonitoringAllowlistEntryResponse {
+  if (
+    input.domain === undefined &&
+    input.includeSubdomains === undefined &&
+    input.note === undefined &&
+    input.workId === undefined
+  ) {
+    throw new DomainValidationError(
+      "변경할 허용 목록 값을 입력해야 합니다.",
+    );
+  }
+
+  const updated = structuredClone(current);
+
+  if (input.domain !== undefined) {
+    updated.domain = normalizeMonitoringDomain(input.domain);
+  }
+
+  if (input.includeSubdomains !== undefined) {
+    updated.includeSubdomains = input.includeSubdomains;
+  }
+
+  if (input.note !== undefined) {
+    const note =
+      input.note === null
+        ? undefined
+        : optionalText(input.note, "허용 목록 메모", 2_000);
+
+    if (note) {
+      updated.note = note;
+    } else {
+      delete updated.note;
+    }
+  }
+
+  if (input.workId !== undefined) {
+    const workId =
+      input.workId === null
+        ? undefined
+        : optionalText(input.workId, "작품 식별자", 200);
+
+    if (workId) {
+      updated.workId = workId;
+    } else {
+      delete updated.workId;
+    }
+  }
+
+  updated.updatedAt = dependencies.clock.now().toISOString();
+  return updated;
 }
 
 export function createMonitoringAllowlistEntry(

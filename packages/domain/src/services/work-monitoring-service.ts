@@ -44,6 +44,7 @@ export class WorkMonitoringService {
   async monitor(
     workspaceId: string,
     workId: string,
+    monitoringRunId?: string,
   ): Promise<WorkMonitoringResult> {
     const work = await this.works.findById(workspaceId, workId);
 
@@ -113,6 +114,10 @@ export class WorkMonitoringService {
     const matches = await this.provider.search({
       body,
       contentType: derivative.derivativeContentType,
+    }, {
+      ...(monitoringRunId ? { monitoringRunId } : {}),
+      workId,
+      workspaceId,
     });
     const uniqueMatches = deduplicateMatches(
       this.provider.id,

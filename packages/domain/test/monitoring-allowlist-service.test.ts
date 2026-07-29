@@ -8,13 +8,16 @@ import { describe, expect, it } from "vitest";
 import {
   Detection,
   detectionDedupeKey,
+  DomainConflictError,
   DomainNotFoundError,
   DomainValidationError,
+  MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
   MonitoringService,
   normalizeMonitoringDomain,
   type DetectionRepository,
   type MonitoringAllowlistRepository,
+  type OutboxEvent,
   type SaveMonitoringAllowlistEntryResult,
   type WorkRepository,
 } from "../src/index.js";
@@ -120,6 +123,61 @@ describe("MonitoringAllowlistService", () => {
     ).rejects.toBeInstanceOf(DomainNotFoundError);
   });
 
+  it("updates normalized scopes, clears optional fields, and rejects duplicates", async () => {
+    const repository = new MemoryAllowlistRepository();
+    const service = new MonitoringAllowlistService(
+      repository,
+      workRepository(),
+      dependencies(),
+    );
+    const first = await service.create({
+      domain: "old.example",
+      note: "기존 메모",
+      workId: "work-1",
+      workspaceId: "workspace-1",
+    });
+    const duplicate = await service.create({
+      domain: "duplicate.example",
+      includeSubdomains: true,
+      workspaceId: "workspace-1",
+    });
+
+    await expect(
+      service.update("workspace-1", first.entry.id, {
+        domain: "New.Example.",
+        includeSubdomains: true,
+        note: null,
+        workId: null,
+      }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        domain: "new.example",
+        includeSubdomains: true,
+      }),
+    );
+    const updated = await repository.findById(
+      "workspace-1",
+      first.entry.id,
+    );
+
+    expect(updated).not.toHaveProperty("note");
+    expect(updated).not.toHaveProperty("workId");
+    await expect(
+      service.update("workspace-1", first.entry.id, {
+        workId: "missing",
+      }),
+    ).rejects.toBeInstanceOf(DomainNotFoundError);
+    await expect(
+      service.update("workspace-1", first.entry.id, {
+        domain: duplicate.entry.domain,
+        includeSubdomains: duplicate.entry.includeSubdomains,
+      }),
+    ).rejects.toBeInstanceOf(DomainConflictError);
+    await expect(
+      service.update("workspace-1", first.entry.id, {}),
+    ).rejects.toBeInstanceOf(DomainValidationError);
+  });
+
   it("automatically authorizes pending detections without overriding human review", async () => {
     const allowlistRepository = new MemoryAllowlistRepository();
     const allowlist = new MonitoringAllowlistService(
@@ -181,6 +239,89 @@ describe("MonitoringAllowlistService", () => {
       reviewStatus: "suspected_infringement",
     });
     expect(unmatched.reviewStatus).toBe("pending");
+  });
+
+  it("retroactively authorizes only matching pending detections", async () => {
+    const sharedDependencies = dependencies();
+    const allowlistRepository = new MemoryAllowlistRepository();
+    const detectionRepository = new MemoryDetectionRepository();
+    const allowlist = new MonitoringAllowlistService(
+      allowlistRepository,
+      workRepository(),
+      sharedDependencies,
+    );
+    const monitoring = new MonitoringService(
+      workRepository(),
+      detectionRepository,
+      sharedDependencies,
+      allowlist,
+    );
+    const reclassification =
+      new MonitoringAllowlistReclassificationService(
+        allowlistRepository,
+        detectionRepository,
+        sharedDependencies,
+      );
+    const pending = await monitoring.record({
+      matchType: "exact",
+      provider: "provider-1",
+      sourceUrl: "https://cdn.partner.example/copy",
+      workId: "work-1",
+      workspaceId: "workspace-1",
+    });
+    const humanReviewed = await monitoring.record({
+      matchType: "similar",
+      provider: "provider-1",
+      sourceUrl: "https://cdn.partner.example/other-copy",
+      workId: "work-1",
+      workspaceId: "workspace-1",
+    });
+
+    await monitoring.review(
+      "workspace-1",
+      humanReviewed.id,
+      "excluded",
+      "사람이 제외함",
+    );
+    const created = await allowlist.create({
+      domain: "partner.example",
+      includeSubdomains: true,
+      workspaceId: "workspace-1",
+    });
+
+    await expect(
+      reclassification.reclassify(
+        "workspace-1",
+        created.entry.id,
+      ),
+    ).resolves.toEqual({
+      authorized: 1,
+      scanned: 1,
+    });
+    await expect(
+      detectionRepository.findById("workspace-1", pending.id),
+    ).resolves.toMatchObject({
+      reviewNote: `허용 도메인 소급 판정: partner.example (${created.entry.id})`,
+      reviewStatus: "authorized",
+    });
+    await expect(
+      detectionRepository.findById(
+        "workspace-1",
+        humanReviewed.id,
+      ),
+    ).resolves.toMatchObject({
+      reviewNote: "사람이 제외함",
+      reviewStatus: "excluded",
+    });
+    await expect(
+      reclassification.reclassify(
+        "workspace-1",
+        created.entry.id,
+      ),
+    ).resolves.toEqual({
+      authorized: 0,
+      scanned: 0,
+    });
   });
 });
 
@@ -259,10 +400,69 @@ class MemoryAllowlistRepository
       entry: structuredClone(entry),
     };
   }
+
+  async update(
+    entry: MonitoringAllowlistEntryResponse,
+  ): Promise<MonitoringAllowlistEntryResponse | null> {
+    const index = this.entries.findIndex(
+      (candidate) =>
+        candidate.workspaceId === entry.workspaceId &&
+        candidate.id === entry.id,
+    );
+
+    if (index < 0) {
+      return null;
+    }
+
+    const duplicate = this.entries.find(
+      (candidate) =>
+        candidate.id !== entry.id &&
+        candidate.workspaceId === entry.workspaceId &&
+        candidate.workId === entry.workId &&
+        candidate.domain === entry.domain &&
+        candidate.includeSubdomains === entry.includeSubdomains,
+    );
+
+    if (duplicate) {
+      throw new DomainConflictError(
+        "같은 범위의 허용 규칙이 이미 있습니다.",
+      );
+    }
+
+    this.entries[index] = structuredClone(entry);
+    return structuredClone(entry);
+  }
 }
 
 class MemoryDetectionRepository implements DetectionRepository {
   private readonly detections = new Map<string, DetectionResponse>();
+
+  async authorizeIfPending(
+    workspaceId: string,
+    detectionId: string,
+    note: string,
+    reviewedAt: string,
+    _event: OutboxEvent,
+  ): Promise<DetectionResponse | null> {
+    const snapshot = this.detections.get(detectionId);
+
+    if (!snapshot || snapshot.workspaceId !== workspaceId) {
+      return null;
+    }
+
+    const detection = Detection.restore(snapshot);
+    const authorized = detection.authorizeIfPending(note, {
+      now: () => new Date(reviewedAt),
+    });
+
+    if (!authorized) {
+      return null;
+    }
+
+    const updated = detection.snapshot();
+    this.detections.set(detectionId, updated);
+    return structuredClone(updated);
+  }
 
   async findAllByWorkspace(
     workspaceId: string,
