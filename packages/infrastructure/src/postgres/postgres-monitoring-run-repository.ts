@@ -3,12 +3,16 @@ import {
   type ClaimMonitoringRunResult,
   type CompleteMonitoringRunInput,
   type FailMonitoringRunInput,
+  type FindMonitoringRunsInput,
   type FindDueMonitoringRunsInput,
+  type MonitoringRunQueryRepository,
   type MonitoringRunRecord,
   type MonitoringRunRepository,
   type MonitoringRunSkipReason,
   type MonitoringRunStatus,
+  type MonitoringRunSummaryMetrics,
   type MonitoringRunTrigger,
+  type SummarizeMonitoringRunsInput,
 } from "@artist-guild/domain";
 import type { Pool, QueryResultRow } from "pg";
 
@@ -42,6 +46,17 @@ interface WorkCandidateRow extends QueryResultRow {
   id: string;
 }
 
+interface MonitoringRunSummaryRow extends QueryResultRow {
+  average_duration_ms: null | string;
+  completed_count: string;
+  failed_count: string;
+  matches_received: string;
+  recorded: string;
+  running_count: string;
+  skipped_count: string;
+  total: string;
+}
+
 const SELECT_COLUMNS = `
   id,
   workspace_id,
@@ -62,7 +77,7 @@ const SELECT_COLUMNS = `
 `;
 
 export class PostgresMonitoringRunRepository
-  implements MonitoringRunRepository
+  implements MonitoringRunRepository, MonitoringRunQueryRepository
 {
   constructor(private readonly pool: Pool) {}
 
@@ -347,6 +362,114 @@ export class PostgresMonitoringRunRepository
         return result.rows[0]
           ? mapMonitoringRun(result.rows[0])
           : null;
+      },
+    );
+  }
+
+  async findAll(
+    input: FindMonitoringRunsInput,
+  ): Promise<MonitoringRunRecord[]> {
+    return withWorkspaceTransaction(
+      this.pool,
+      input.workspaceId,
+      async (client) => {
+        const result = await client.query<MonitoringRunRow>(
+          `
+            SELECT ${SELECT_COLUMNS}
+            FROM monitoring_runs
+            WHERE workspace_id = $1
+              AND started_at >= $2
+              AND started_at <= $3
+              AND ($4::text IS NULL OR work_id = $4)
+              AND ($5::text IS NULL OR provider = $5)
+              AND ($6::text IS NULL OR status = $6)
+            ORDER BY started_at DESC, id DESC
+            LIMIT $7
+          `,
+          [
+            input.workspaceId,
+            input.from,
+            input.to,
+            input.workId ?? null,
+            input.provider ?? null,
+            input.status ?? null,
+            input.limit,
+          ],
+        );
+
+        return result.rows.map(mapMonitoringRun);
+      },
+    );
+  }
+
+  async summarize(
+    input: SummarizeMonitoringRunsInput,
+  ): Promise<MonitoringRunSummaryMetrics> {
+    return withWorkspaceTransaction(
+      this.pool,
+      input.workspaceId,
+      async (client) => {
+        const result = await client.query<MonitoringRunSummaryRow>(
+          `
+            SELECT
+              count(*)::text AS total,
+              count(*) FILTER (
+                WHERE status = 'running'
+              )::text AS running_count,
+              count(*) FILTER (
+                WHERE status = 'completed'
+              )::text AS completed_count,
+              count(*) FILTER (
+                WHERE status = 'skipped'
+              )::text AS skipped_count,
+              count(*) FILTER (
+                WHERE status = 'failed'
+              )::text AS failed_count,
+              coalesce(sum(matches_received), 0)::text
+                AS matches_received,
+              coalesce(sum(recorded), 0)::text AS recorded,
+              round(
+                avg(
+                  extract(epoch FROM (finished_at - started_at)) *
+                  1000
+                )
+              )::text AS average_duration_ms
+            FROM monitoring_runs
+            WHERE workspace_id = $1
+              AND started_at >= $2
+              AND started_at <= $3
+              AND ($4::text IS NULL OR work_id = $4)
+              AND ($5::text IS NULL OR provider = $5)
+          `,
+          [
+            input.workspaceId,
+            input.from,
+            input.to,
+            input.workId ?? null,
+            input.provider ?? null,
+          ],
+        );
+        const row = result.rows[0];
+
+        if (!row) {
+          throw new Error("모니터링 실행 요약을 집계하지 못했습니다.");
+        }
+
+        return {
+          averageDurationMs:
+            row.average_duration_ms === null
+              ? null
+              : Number(row.average_duration_ms),
+          matchesReceived: Number(row.matches_received),
+          recorded: Number(row.recorded),
+          statusCounts: {
+            completed: Number(row.completed_count),
+            failed: Number(row.failed_count),
+            running: Number(row.running_count),
+            skipped: Number(row.skipped_count),
+          },
+          total: Number(row.total),
+        };
       },
     );
   }

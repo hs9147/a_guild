@@ -95,6 +95,8 @@ stateDiagram-v2
 | `POST` | `/v1/detections` | 정규화된 공급자 결과 기록 |
 | `GET` | `/v1/detections` | 작업공간 또는 작품별 탐지 결과 조회 |
 | `PATCH` | `/v1/detections/{detectionId}/review` | 사용자 판정과 메모 기록 |
+| `GET` | `/v1/monitoring/runs` | 모니터링 실행 이력 조회 |
+| `GET` | `/v1/monitoring/runs/summary` | 상태·처리량·실행시간 요약 |
 | `POST` | `/v1/cases` | 의심 결과를 사건으로 전환 |
 | `GET` | `/v1/cases` | 작업공간 사건 조회 |
 | `PATCH` | `/v1/cases/{caseId}/status` | 사건 상태 변경과 타임라인 추가 |
@@ -103,9 +105,8 @@ stateDiagram-v2
 
 ## 다음 연결 지점
 
-1. 탐지 중복 기록의 원자적 upsert
-2. 트랜잭션 Outbox를 통한 탐지·사건 이벤트 발행
-3. 공개용 파생본과 탐지 공급자 어댑터
-4. 허용 도메인·라이선스 대조
-5. 사건 캡처와 증거 manifest
-6. 사용자 승인 기반 대응 문서 발송
+1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
+2. 공급자 과금 단위 원장과 비용·health 지표
+3. 허용 규칙 수정·소급 재분류와 라이선스 구매자 대조
+4. 사건 캡처와 증거 manifest
+5. 사용자 승인 기반 대응 문서 발송

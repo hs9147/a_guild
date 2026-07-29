@@ -3,11 +3,15 @@ import { createHash } from "node:crypto";
 import type {
   CreateVaultUploadResponse,
   DetectionResponse,
+  MonitoringAllowlistEntryResponse,
+  MonitoringRunResponse,
   RightsCaseResponse,
   WorkResponse,
 } from "@artist-guild/contracts";
+import { InMemoryMonitoringRunQueryRepository } from "@artist-guild/infrastructure";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { createAppContext } from "../src/app-context.js";
 import { createServer } from "../src/server.js";
 
 const apps: ReturnType<typeof createServer>[] = [];
@@ -168,6 +172,201 @@ describe("API server", () => {
       timeline: expect.arrayContaining([
         expect.objectContaining({ toStatus: "reviewing" }),
       ]),
+    });
+  });
+
+  it("manages monitoring allowlist entries and auto-authorizes matching detections", async () => {
+    const app = createServer();
+    apps.push(app);
+    const headers = {
+      "x-workspace-id": "workspace-allowlist",
+    };
+    const createdWork = await app.inject({
+      body: { title: "허용 목록 작품" },
+      headers,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const work = createdWork.json<WorkResponse>();
+
+    await app.inject({
+      body: { status: "active" },
+      headers,
+      method: "PATCH",
+      url: `/v1/works/${work.id}/status`,
+    });
+    const created = await app.inject({
+      body: {
+        domain: "Licensed.Example",
+        includeSubdomains: true,
+        note: "공식 배포처",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/monitoring/allowlist",
+    });
+    const entry =
+      created.json<MonitoringAllowlistEntryResponse>();
+    const duplicate = await app.inject({
+      body: {
+        domain: "licensed.example",
+        includeSubdomains: true,
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/monitoring/allowlist",
+    });
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/monitoring/allowlist?workId=${work.id}`,
+    });
+    const authorized = await app.inject({
+      body: {
+        matchType: "exact",
+        provider: "provider-allowlist",
+        sourceUrl:
+          "https://cdn.licensed.example/copied-image",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/detections",
+    });
+    const removed = await app.inject({
+      headers,
+      method: "DELETE",
+      url: `/v1/monitoring/allowlist/${entry.id}`,
+    });
+    const pending = await app.inject({
+      body: {
+        matchType: "similar",
+        provider: "provider-allowlist",
+        sourceUrl:
+          "https://other.licensed.example/another-image",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/detections",
+    });
+
+    expect(created.statusCode).toBe(201);
+    expect(entry).toMatchObject({
+      domain: "licensed.example",
+      includeSubdomains: true,
+      note: "공식 배포처",
+      workId: work.id,
+      workspaceId: "workspace-allowlist",
+    });
+    expect(duplicate.statusCode).toBe(200);
+    expect(duplicate.json()).toMatchObject({ id: entry.id });
+    expect(listed.json()).toMatchObject({
+      items: [expect.objectContaining({ id: entry.id })],
+      nextCursor: null,
+    });
+    expect(authorized.json()).toMatchObject({
+      reviewNote:
+        "허용 도메인 자동 판정: licensed.example",
+      reviewStatus: "authorized",
+    });
+    expect(removed.statusCode).toBe(204);
+    expect(pending.json()).toMatchObject({
+      reviewStatus: "pending",
+    });
+  });
+
+  it("lists and summarizes monitoring run history within a workspace", async () => {
+    const runs: MonitoringRunResponse[] = [
+      {
+        attemptCount: 1,
+        derivativeFileId: "file-1",
+        finishedAt: "2026-07-29T00:00:01.000Z",
+        id: "run-completed",
+        idempotencyKey: "event-completed",
+        matchesReceived: 4,
+        provider: "provider-a",
+        recorded: 3,
+        startedAt: "2026-07-29T00:00:00.000Z",
+        status: "completed",
+        trigger: "scheduled",
+        updatedAt: "2026-07-29T00:00:01.000Z",
+        workId: "work-1",
+        workspaceId: "workspace-runs",
+      },
+      {
+        attemptCount: 2,
+        errorCode: "provider_execution_failed",
+        finishedAt: "2026-07-29T00:01:03.000Z",
+        id: "run-failed",
+        idempotencyKey: "event-failed",
+        provider: "provider-b",
+        startedAt: "2026-07-29T00:01:00.000Z",
+        status: "failed",
+        trigger: "manual",
+        updatedAt: "2026-07-29T00:01:03.000Z",
+        workId: "work-1",
+        workspaceId: "workspace-runs",
+      },
+      {
+        attemptCount: 1,
+        id: "run-other-workspace",
+        idempotencyKey: "event-other",
+        provider: "provider-a",
+        startedAt: "2026-07-29T00:02:00.000Z",
+        status: "running",
+        trigger: "scheduled",
+        updatedAt: "2026-07-29T00:02:00.000Z",
+        workId: "work-2",
+        workspaceId: "workspace-other",
+      },
+    ];
+    const context = createAppContext({
+      monitoringRunQueryRepository:
+        new InMemoryMonitoringRunQueryRepository(runs),
+    });
+    const app = createServer({ context });
+    apps.push(app);
+    const headers = { "x-workspace-id": "workspace-runs" };
+    const period =
+      "from=2026-07-29T00%3A00%3A00.000Z&to=2026-07-29T01%3A00%3A00.000Z";
+
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url:
+        `/v1/monitoring/runs?${period}` +
+        "&provider=provider-a&status=completed&limit=1",
+    });
+    const summary = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/monitoring/runs/summary?${period}&workId=work-1`,
+    });
+
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toEqual({
+      items: [runs[0]],
+      nextCursor: null,
+    });
+    expect(summary.statusCode).toBe(200);
+    expect(summary.json()).toEqual({
+      averageDurationMs: 2_000,
+      matchesReceived: 4,
+      period: {
+        from: "2026-07-29T00:00:00.000Z",
+        to: "2026-07-29T01:00:00.000Z",
+      },
+      recorded: 3,
+      statusCounts: {
+        completed: 1,
+        failed: 1,
+        running: 0,
+        skipped: 0,
+      },
+      total: 2,
     });
   });
 

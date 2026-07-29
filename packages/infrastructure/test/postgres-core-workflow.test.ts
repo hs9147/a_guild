@@ -4,6 +4,7 @@ import {
   CaseService,
   createOutboxEvent,
   IdempotentEventConsumer,
+  MonitoringAllowlistService,
   MonitoringExecutionService,
   MonitoringService,
   type OutboxEvent,
@@ -75,10 +76,16 @@ describePostgres("PostgreSQL core rights workflow", () => {
       },
     };
     const works = new WorkService(repositories.works, dependencies);
+    const allowlist = new MonitoringAllowlistService(
+      repositories.monitoringAllowlist,
+      repositories.works,
+      dependencies,
+    );
     const monitoring = new MonitoringService(
       repositories.works,
       repositories.detections,
       dependencies,
+      allowlist,
     );
     const cases = new CaseService(
       repositories.works,
@@ -92,6 +99,16 @@ describePostgres("PostgreSQL core rights workflow", () => {
     });
 
     await works.changeStatus(workspaceId, work.id, "active");
+    const allowlistEntry = await allowlist.create({
+      domain: "example.com",
+      workId: work.id,
+      workspaceId,
+    });
+    const duplicateAllowlistEntry = await allowlist.create({
+      domain: "EXAMPLE.COM.",
+      workId: work.id,
+      workspaceId,
+    });
     const first = await monitoring.record({
       matchType: "similar",
       provider: "integration-provider",
@@ -162,6 +179,17 @@ describePostgres("PostgreSQL core rights workflow", () => {
       id: first.id,
       matchType: "exact",
       occurrenceCount: 2,
+    });
+    expect(first).toMatchObject({
+      reviewNote: "허용 도메인 자동 판정: example.com",
+      reviewStatus: "authorized",
+    });
+    expect(allowlistEntry.created).toBe(true);
+    expect(duplicateAllowlistEntry).toMatchObject({
+      created: false,
+      entry: {
+        id: allowlistEntry.entry.id,
+      },
     });
     expect(restoredCases).toHaveLength(1);
     expect(restoredCases[0]).toMatchObject({
@@ -580,6 +608,21 @@ describePostgres("PostgreSQL core rights workflow", () => {
         updatedAt: "2026-07-26T00:05:00.000Z",
       },
     );
+    const runHistory = await runRepository.findAll({
+      from: "2026-07-26T00:00:00.000Z",
+      limit: 10,
+      provider: "integration-web-detection",
+      status: "completed",
+      to: "2026-07-26T23:59:59.999Z",
+      workId: work.id,
+      workspaceId,
+    });
+    const runSummary = await runRepository.summarize({
+      from: "2026-07-26T00:00:00.000Z",
+      to: "2026-07-26T23:59:59.999Z",
+      workId: work.id,
+      workspaceId,
+    });
     const dueAfterRun = await runRepository.findDue({
       dueBefore: "2026-07-25T00:00:00.000Z",
       limit: 10_000,
@@ -676,6 +719,27 @@ describePostgres("PostgreSQL core rights workflow", () => {
         id: `${workspaceId}-concurrent-3`,
         status: "running",
       },
+    });
+    expect(runHistory).toEqual([
+      expect.objectContaining({
+        id: monitoringResult.run.id,
+        matchesReceived: 1,
+        provider: "integration-web-detection",
+        recorded: 1,
+        status: "completed",
+      }),
+    ]);
+    expect(runSummary).toEqual({
+      averageDurationMs: 60_000,
+      matchesReceived: 1,
+      recorded: 1,
+      statusCounts: {
+        completed: 1,
+        failed: 1,
+        running: 0,
+        skipped: 1,
+      },
+      total: 3,
     });
     expect(dueAfterRun).not.toEqual(
       expect.arrayContaining([
@@ -1096,6 +1160,27 @@ describePostgres("PostgreSQL core rights workflow", () => {
       throw new Error("RLS 모니터링 실행 fixture를 만들지 못했습니다.");
     }
 
+    const allowlistA =
+      await repositories.monitoringAllowlist.save({
+        createdAt: "2026-07-26T00:00:00.000Z",
+        domain: "allowed-a.example",
+        id: `rls-allowlist-a-${randomUUID()}`,
+        includeSubdomains: false,
+        updatedAt: "2026-07-26T00:00:00.000Z",
+        workId: workA.id,
+        workspaceId: workspaceA,
+      });
+    const allowlistB =
+      await repositories.monitoringAllowlist.save({
+        createdAt: "2026-07-26T00:00:00.000Z",
+        domain: "allowed-b.example",
+        id: `rls-allowlist-b-${randomUUID()}`,
+        includeSubdomains: false,
+        updatedAt: "2026-07-26T00:00:00.000Z",
+        workId: workB.id,
+        workspaceId: workspaceB,
+      });
+
     const role = await pool.query<{ rolsuper: boolean }>(
       `
         SELECT rolsuper
@@ -1128,6 +1213,9 @@ describePostgres("PostgreSQL core rights workflow", () => {
       );
       await pool.query(
         "GRANT SELECT, UPDATE ON monitoring_runs TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT, UPDATE ON monitoring_allowlist_entries TO artist_guild_rls_test",
       );
     }
 
@@ -1192,6 +1280,26 @@ describePostgres("PostgreSQL core rights workflow", () => {
         "UPDATE monitoring_runs SET updated_at = $1 WHERE id = $2",
         ["2026-07-26T00:01:00.000Z", runB.run.id],
       );
+      const visibleAllowlistFromA = await client.query<{
+        id: string;
+        workspace_id: string;
+      }>(
+        `
+          SELECT id, workspace_id
+          FROM monitoring_allowlist_entries
+          WHERE id = ANY($1::text[])
+          ORDER BY id
+        `,
+        [[allowlistA.entry.id, allowlistB.entry.id]],
+      );
+      const crossTenantAllowlistUpdate = await client.query(
+        `
+          UPDATE monitoring_allowlist_entries
+          SET note = $1
+          WHERE id = $2
+        `,
+        ["변경되면 안 됨", allowlistB.entry.id],
+      );
 
       await client.query(
         "SELECT set_config('app.workspace_id', $1, true)",
@@ -1223,6 +1331,13 @@ describePostgres("PostgreSQL core rights workflow", () => {
         { id: runA.run.id, workspace_id: workspaceA },
       ]);
       expect(crossTenantRunUpdate.rowCount).toBe(0);
+      expect(visibleAllowlistFromA.rows).toEqual([
+        {
+          id: allowlistA.entry.id,
+          workspace_id: workspaceA,
+        },
+      ]);
+      expect(crossTenantAllowlistUpdate.rowCount).toBe(0);
       expect(visibleFromB.rows).toEqual([
         {
           id: workB.id,

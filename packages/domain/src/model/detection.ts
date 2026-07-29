@@ -88,6 +88,15 @@ export class Detection {
     assignOptionalDetectionFields(this.state, command);
   }
 
+  authorizeIfPending(note: string, clock: Clock): boolean {
+    if (this.state.reviewStatus !== "pending") {
+      return false;
+    }
+
+    this.review("authorized", note, clock);
+    return true;
+  }
+
   review(
     status: Exclude<DetectionReviewStatus, "pending">,
     note: string | undefined,

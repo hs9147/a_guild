@@ -1,9 +1,12 @@
 import {
   CaseService,
+  MonitoringAllowlistService,
+  MonitoringRunQueryService,
   MonitoringService,
   WorkService,
   WorkspaceService,
   VaultService,
+  type MonitoringRunQueryRepository,
   type VaultObjectStore,
   type VaultServiceOptions,
 } from "@artist-guild/domain";
@@ -11,6 +14,8 @@ import {
   type RepositorySet,
   InMemoryCaseRepository,
   InMemoryDetectionRepository,
+  InMemoryMonitoringAllowlistRepository,
+  InMemoryMonitoringRunQueryRepository,
   InMemoryWorkRepository,
   InMemoryWorkspaceRepository,
   InMemoryVaultFileRepository,
@@ -24,6 +29,8 @@ import { WorkspaceAccess } from "./auth/workspace-access.js";
 
 export interface AppContext {
   caseService: CaseService;
+  monitoringAllowlistService: MonitoringAllowlistService;
+  monitoringRunQueryService: MonitoringRunQueryService;
   monitoringService: MonitoringService;
   workspaceAccess: WorkspaceAccess;
   workspaceService: WorkspaceService;
@@ -33,6 +40,7 @@ export interface AppContext {
 
 export interface AppContextOptions {
   authenticator?: RequestAuthenticator;
+  monitoringRunQueryRepository?: MonitoringRunQueryRepository;
   repositories?: RepositorySet;
   vaultObjectStore?: VaultObjectStore;
   vaultOptions?: VaultServiceOptions;
@@ -44,6 +52,9 @@ export function createAppContext(
   const repositories = options.repositories ?? {
     cases: new InMemoryCaseRepository(),
     detections: new InMemoryDetectionRepository(),
+    monitoringAllowlist:
+      new InMemoryMonitoringAllowlistRepository(),
+    monitoringRuns: new InMemoryMonitoringRunQueryRepository(),
     works: new InMemoryWorkRepository(),
     workspaces: new InMemoryWorkspaceRepository(),
     vaultFiles: new InMemoryVaultFileRepository(),
@@ -59,6 +70,12 @@ export function createAppContext(
   );
   const vaultObjectStore =
     options.vaultObjectStore ?? new InMemoryVaultObjectStore();
+  const monitoringAllowlistService =
+    new MonitoringAllowlistService(
+      repositories.monitoringAllowlist,
+      repositories.works,
+      dependencies,
+    );
 
   return {
     caseService: new CaseService(
@@ -67,10 +84,17 @@ export function createAppContext(
       repositories.cases,
       dependencies,
     ),
+    monitoringAllowlistService,
+    monitoringRunQueryService: new MonitoringRunQueryService(
+      options.monitoringRunQueryRepository ??
+        repositories.monitoringRuns,
+      dependencies.clock,
+    ),
     monitoringService: new MonitoringService(
       repositories.works,
       repositories.detections,
       dependencies,
+      monitoringAllowlistService,
     ),
     workspaceAccess: new WorkspaceAccess(
       workspaceService,

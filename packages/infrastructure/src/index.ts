@@ -1,6 +1,8 @@
 export * from "./memory/in-memory-case-repository.js";
 export * from "./memory/in-memory-detection-repository.js";
 export * from "./memory/in-memory-job-queue.js";
+export * from "./memory/in-memory-monitoring-allowlist-repository.js";
+export * from "./memory/in-memory-monitoring-run-query-repository.js";
 export * from "./memory/in-memory-work-repository.js";
 export * from "./memory/in-memory-workspace-repository.js";
 export * from "./memory/in-memory-vault-file-repository.js";
@@ -27,6 +29,7 @@ export * from "./postgres/postgres-outbox-repository.js";
 export * from "./postgres/postgres-case-repository.js";
 export * from "./postgres/postgres-detection-repository.js";
 export * from "./postgres/postgres-inbox-repository.js";
+export * from "./postgres/postgres-monitoring-allowlist-repository.js";
 export * from "./postgres/postgres-monitoring-run-repository.js";
 export * from "./postgres/postgres-work-repository.js";
 export * from "./postgres/postgres-workspace-repository.js";

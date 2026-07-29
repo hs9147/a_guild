@@ -301,6 +301,7 @@ flowchart LR
 - 모니터링 정책과 사용량 한도
 - 공급자 어댑터
 - 작업 예약과 실행 이력
+- 작업공간별 실행 이력·운영 요약 조회
 - 공급자별 응답 정규화
 - 결과 중복 제거와 허용 목록
 - 사용자 판정과 품질 피드백
@@ -531,6 +532,8 @@ DetectionProvider
 
 `vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 비용·health 지표는 후속 범위다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
 
+정규화된 탐지 hostname은 작업공간 전체 및 작품별 허용 목록과 대조한다. exact 규칙과 명시적 하위 도메인 포함 규칙만 사용하며, 일치한 `pending` 결과는 자동 `authorized`로 전환한다. 사용자가 이미 검토한 상태는 자동 판정이 덮어쓰지 않는다.
+
 정규화 결과에는 다음 필드를 사용한다.
 
 - 공급자와 외부 결과 ID
@@ -658,7 +661,8 @@ DetectionProvider
 /v1/works
 /v1/works/{workId}/versions
 /v1/uploads
-/v1/monitor-policies
+/v1/monitoring/allowlist
+/v1/monitoring/runs
 /v1/detections
 /v1/cases
 /v1/cases/{caseId}/approvals

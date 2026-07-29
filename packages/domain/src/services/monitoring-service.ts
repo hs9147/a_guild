@@ -16,12 +16,17 @@ import {
 } from "../model/detection.js";
 import type { DetectionRepository } from "../ports/detection-repository.js";
 import type { WorkRepository } from "../ports/work-repository.js";
+import type { MonitoringAllowlistService } from "./monitoring-allowlist-service.js";
 
 export class MonitoringService {
   constructor(
     private readonly works: WorkRepository,
     private readonly detections: DetectionRepository,
     private readonly dependencies: DetectionDependencies,
+    private readonly allowlist?: Pick<
+      MonitoringAllowlistService,
+      "match"
+    >,
   ) {}
 
   async record(command: RecordDetectionCommand): Promise<DetectionResponse> {
@@ -54,6 +59,23 @@ export class MonitoringService {
       detection.recordOccurrence(command, this.dependencies.clock);
     }
 
+    const candidate = detection.snapshot();
+
+    if (candidate.reviewStatus === "pending" && this.allowlist) {
+      const authorization = await this.allowlist.match(
+        candidate.workspaceId,
+        candidate.workId,
+        candidate.domain,
+      );
+
+      if (authorization) {
+        detection.authorizeIfPending(
+          `허용 도메인 자동 판정: ${authorization.domain}`,
+          this.dependencies.clock,
+        );
+      }
+    }
+
     const snapshot = detection.snapshot();
     const event = createOutboxEvent(
       {
@@ -66,6 +88,7 @@ export class MonitoringService {
           matchType: snapshot.matchType,
           occurrenceCount: snapshot.occurrenceCount,
           provider: snapshot.provider,
+          reviewStatus: snapshot.reviewStatus,
           workId: snapshot.workId,
         },
         type: existing ? "detection.seen" : "detection.created",

@@ -1,6 +1,7 @@
 import type {
   MonitoringRunRecord,
   MonitoringRunSkipReason,
+  MonitoringRunStatus,
   MonitoringRunTrigger,
 } from "../model/monitoring-run.js";
 
@@ -82,4 +83,39 @@ export interface MonitoringRunRepository {
     workspaceId: string,
     runId: string,
   ): Promise<MonitoringRunRecord | null>;
+}
+
+export interface FindMonitoringRunsInput {
+  from: string;
+  limit: number;
+  provider?: string;
+  status?: MonitoringRunStatus;
+  to: string;
+  workId?: string;
+  workspaceId: string;
+}
+
+export interface SummarizeMonitoringRunsInput {
+  from: string;
+  provider?: string;
+  to: string;
+  workId?: string;
+  workspaceId: string;
+}
+
+export interface MonitoringRunSummaryMetrics {
+  averageDurationMs: number | null;
+  matchesReceived: number;
+  recorded: number;
+  statusCounts: Record<MonitoringRunStatus, number>;
+  total: number;
+}
+
+export interface MonitoringRunQueryRepository {
+  findAll(
+    input: FindMonitoringRunsInput,
+  ): Promise<MonitoringRunRecord[]>;
+  summarize(
+    input: SummarizeMonitoringRunsInput,
+  ): Promise<MonitoringRunSummaryMetrics>;
 }

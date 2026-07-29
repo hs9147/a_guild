@@ -23,6 +23,10 @@ export const MONITORING_RUNS_MIGRATION_ID =
   "014_monitoring_runs";
 export const MONITORING_RUN_CONCURRENCY_MIGRATION_ID =
   "015_monitoring_run_concurrency";
+export const MONITORING_ALLOWLIST_MIGRATION_ID =
+  "016_monitoring_allowlist";
+export const MONITORING_RUN_HISTORY_MIGRATION_ID =
+  "017_monitoring_run_history";
 
 export const CORE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS works (
@@ -1004,4 +1008,58 @@ WHERE run.id = ranked.id
 CREATE UNIQUE INDEX IF NOT EXISTS monitoring_runs_single_active_idx
   ON monitoring_runs (workspace_id, work_id, provider)
   WHERE status = 'running';
+`;
+
+export const MONITORING_ALLOWLIST_SQL = `
+CREATE TABLE IF NOT EXISTS monitoring_allowlist_entries (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  work_id text,
+  domain text NOT NULL CHECK (
+    char_length(domain) BETWEEN 1 AND 253 AND
+    domain = lower(domain)
+  ),
+  include_subdomains boolean NOT NULL DEFAULT false,
+  note text CHECK (
+    note IS NULL OR char_length(note) BETWEEN 1 AND 2000
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  FOREIGN KEY (workspace_id, work_id)
+    REFERENCES works (workspace_id, id)
+    ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS
+  monitoring_allowlist_scope_domain_idx
+  ON monitoring_allowlist_entries (
+    workspace_id,
+    coalesce(work_id, ''),
+    domain,
+    include_subdomains
+  );
+
+CREATE INDEX IF NOT EXISTS monitoring_allowlist_workspace_domain_idx
+  ON monitoring_allowlist_entries (
+    workspace_id,
+    domain,
+    work_id
+  );
+
+ALTER TABLE monitoring_allowlist_entries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_allowlist_entries FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_allowlist_workspace_isolation
+  ON monitoring_allowlist_entries
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+`;
+
+export const MONITORING_RUN_HISTORY_SQL = `
+CREATE INDEX IF NOT EXISTS monitoring_runs_workspace_started_idx
+  ON monitoring_runs (workspace_id, started_at DESC, id DESC);
 `;

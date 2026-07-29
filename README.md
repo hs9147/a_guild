@@ -29,6 +29,8 @@
 - PostgreSQL Inbox 기반 소비자 이벤트 ID 멱등 처리
 - 공개 WebP 파생본만 전송하는 Google Cloud Vision Web Detection 어댑터
 - 탐지 결과의 full·partial·similar 정규화와 PostgreSQL 중복 병합
+- 작업공간·작품별 허용 도메인과 pending 탐지 자동 승인
+- 최근 24시간 기본 범위의 모니터링 실행 이력·운영 요약 API
 - 데이터베이스 미설정 시 사용하는 인메모리 저장소
 - Outbox claim·지수 백오프·JSON Lines/SQS 발행 워커
 - 스케줄러 프로세스 골격
@@ -284,6 +286,20 @@ curl -X POST \
   http://127.0.0.1:4000/v1/detections
 ```
 
+모니터링 실행 이력과 같은 기간의 상태·처리량 요약을 조회할 수 있습니다.
+
+```bash
+curl \
+  -H 'x-workspace-id: local-workspace' \
+  'http://127.0.0.1:4000/v1/monitoring/runs?status=completed&limit=50'
+```
+
+```bash
+curl \
+  -H 'x-workspace-id: local-workspace' \
+  'http://127.0.0.1:4000/v1/monitoring/runs/summary'
+```
+
 OIDC 모드에서는 Bearer 토큰으로 작업공간을 만들고, 이후 업무 요청에 토큰과 작업공간 헤더를 함께 보냅니다.
 
 ```bash
@@ -340,6 +356,8 @@ docs/
 ├── vault-malware-scanning.md
 ├── vault-format-validation.md
 ├── vault-publication.md
+├── monitoring-provider.md
+├── monitoring-operations.md
 └── implementation-skeleton.md
 
 deploy/
@@ -355,8 +373,8 @@ deploy/
 
 ## 다음 구현 순서
 
-1. 허용 목록과 탐지 결과 자동 분류
-2. 실행 이력 조회 API와 공급자 비용·health 지표
+1. 공급자 과금 단위 원장과 검증 가능한 비용·health 지표
+2. 허용 목록 수정·소급 재분류와 라이선스 연동
 3. 증거 패키지·라이선스 도메인
 4. 데이터베이스 런타임 역할·백업·복구 자동화
 
@@ -372,6 +390,8 @@ deploy/
 - [Identity & Tenant Isolation](./docs/identity-and-tenant-isolation.md)
 - [Vault 업로드·무결성](./docs/vault-upload.md)
 - [Vault 악성 파일 검사](./docs/vault-malware-scanning.md)
+- [공개 파생본 기반 이미지 탐지 공급자](./docs/monitoring-provider.md)
+- [모니터링 실행 이력과 운영 요약](./docs/monitoring-operations.md)
 - [Vault 이미지 제한 구조 검증](./docs/vault-format-validation.md)
 - [Vault 불변 원본·공개 파생본](./docs/vault-publication.md)
 - [공개 파생본 기반 이미지 탐지 공급자](./docs/monitoring-provider.md)

@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.1 |
+| 문서 버전 | v1.2 |
 | 기준일 | 2026-07-29 |
 | 구현 공급자 | Google Cloud Vision Web Detection |
 | 입력 | Public Derivative bucket의 `image/webp` |
@@ -44,7 +44,8 @@ sequenceDiagram
         Adapter->>Vision: WEB_DETECTION + OAuth Bearer
         Vision-->>Adapter: pages·full·partial·similar images
         Adapter-->>Worker: 정규화된 match 목록
-        Worker->>DB: URL 중복 제거·Detection 저장·Outbox
+        Worker->>DB: URL 중복 제거·허용 도메인 대조
+        Worker->>DB: Detection 저장·Outbox
         Worker->>DB: completed 실행 완료
     end
 ```
@@ -80,6 +81,19 @@ Cloud Vision 응답의 의미는 공식 `WebDetection` 계약을 따른다. full
 HTTP(S) URL만 수용하며 인증 정보와 fragment를 거부·제거하고 추적 query parameter를 정규화한다. 같은 응답에서 정규화 page URL이 중복되면 `exact > partial > similar` 순으로 하나만 남긴다. 외부 결과 ID가 없으므로 match type·source URL·image URL의 SHA-256을 `providerResultId`로 사용한다.
 
 Google의 WebImage·WebPage score는 deprecated 상태이므로 값이 유한할 때만 공급자 원시 점수로 보존하며 다른 공급자의 점수나 침해 확률과 비교하지 않는다.
+
+정규화된 결과의 hostname은 `monitoring_allowlist_entries`와 대조한다. 규칙은 작업공간 전체 또는 특정 작품 범위이며 exact 일치와 `includeSubdomains=true`인 명시적 하위 도메인 일치만 지원한다. 단순 문자열 접미사를 사용하지 않으므로 `example.com.evil.test`는 `example.com` 규칙과 일치하지 않는다. 일치한 `pending` 결과는 자동 `authorized`가 되지만 사용자가 이미 내린 판정은 변경하지 않는다.
+
+허용 목록 관리 API:
+
+| 메서드 | 경로 | 권한 | 동작 |
+| --- | --- | --- | --- |
+| `GET` | `/v1/monitoring/allowlist` | `read` | 전체 규칙 조회 |
+| `GET` | `/v1/monitoring/allowlist?workId=...` | `read` | 작품에 적용되는 전역·작품 규칙 조회 |
+| `POST` | `/v1/monitoring/allowlist` | `write` | 도메인 규칙을 멱등 생성 |
+| `DELETE` | `/v1/monitoring/allowlist/{entryId}` | `write` | 규칙 제거 |
+
+`domain`에는 scheme, path, port나 wildcard 없이 hostname만 입력한다. 하위 도메인 적용은 wildcard 문자열 대신 `includeSubdomains` boolean으로 설정한다.
 
 ## 5. 인증과 설정
 
@@ -130,11 +144,14 @@ Vision API는 이미지 파일은 20MB까지 허용하지만 JSON 요청 객체�
 - PostgreSQL Detection·Outbox 저장 통합 검사
 - PostgreSQL 실행 claim·완료·완료 중복 제거와 주기 후보 제외
 - SQS 작업 envelope 발행·소비·실패 메시지 보존
+- 작업공간·작품 범위 exact·하위 도메인 매칭과 사용자 판정 보존
+- 실행 기간·작품·공급자·상태 필터와 작업공간 RLS
+- 상태 수·수신·기록 건수와 종료 실행 평균시간 집계
 
 ## 7. 현재 한계
 
 - 최초 탐지와 주기별 재탐지는 모두 실행 ledger를 사용한다. 다음 실행 시각은 별도 컬럼이 아니라 최근 실행과 설정 주기로 계산한다.
 - 공급자 호출 성공 뒤 ledger 완료 전에 Worker가 중단되면 lease 만료 뒤 호출이 반복될 수 있다. Detection URL은 병합되지만 이 짧은 장애 구간의 공급자 비용까지 exactly-once로 만들지는 않는다.
-- 원시 공급자 응답 보관·만료, 호출 비용 집계와 공급자 health 지표는 아직 없다.
-- 허용 도메인·라이선스 구매자 자동 제외는 아직 적용하지 않는다.
+- 실행 이력과 운영 요약은 제공한다. 원시 공급자 응답 보관·만료, 과금 단위 원장, 검증 가능한 호출 비용과 공급자 health 지표는 아직 없다.
+- 허용 도메인 자동 승인은 적용한다. 규칙 수정·소급 재분류와 구조화된 라이선스 구매자 자동 승인은 아직 없다.
 - 실제 계정의 탐지 품질·비용 검증은 credential과 과금 승인이 필요한 운영 PoC다.

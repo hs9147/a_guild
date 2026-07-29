@@ -1,5 +1,6 @@
 import {
   IdempotentEventConsumer,
+  MonitoringAllowlistService,
   MonitoringExecutionService,
   MonitoringService,
   OutboxDispatcher,
@@ -20,6 +21,7 @@ import {
   PdfSandboxValidator,
   PostgresInboxRepository,
   PostgresDetectionRepository,
+  PostgresMonitoringAllowlistRepository,
   PostgresMonitoringRunRepository,
   PostgresOutboxRepository,
   PostgresVaultFileRepository,
@@ -742,6 +744,11 @@ function createMonitoringExecutionService(
     works,
     detections,
     dependencies,
+    new MonitoringAllowlistService(
+      new PostgresMonitoringAllowlistRepository(databasePool),
+      works,
+      dependencies,
+    ),
   );
 
   const target = new WorkMonitoringService(

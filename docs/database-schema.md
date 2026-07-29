@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.0 |
+| 문서 버전 | v1.2 |
 | 기준일 | 2026-07-29 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
@@ -24,6 +24,7 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 작품·Vault·�
 | `works` | 작품 원장 | 제목, 설명, 작품 상태 |
 | `vault_files` | 파일 버전·무결성 | source·파생본 key와 hash, 선언·판별 MIME, 처리 상태 |
 | `monitoring_runs` | 탐지 실행 ledger | 공급자·트리거·멱등 키, 실행 결과와 재시도 횟수 |
+| `monitoring_allowlist_entries` | 정상 사용 허용 규칙 | 작업공간·작품 범위 도메인과 하위 도메인 정책 |
 | `detections` | 탐지 결과 | 발견 URL, 공급자 정보, 판정, 반복 발견 정보 |
 | `rights_cases` | 권리 사건 | 연결 작품·탐지, 사건 상태, 대상 URL |
 | `case_timeline_events` | 사건 변경 이력 | 생성·상태 변경 이벤트와 메모 |
@@ -36,6 +37,7 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 작품·Vault·�
 erDiagram
     WORKSPACES ||--o{ WORKSPACE_MEMBERSHIPS : "workspace_id"
     WORKSPACES ||--o{ WORKS : "logical tenant scope"
+    WORKSPACES ||--o{ MONITORING_ALLOWLIST_ENTRIES : "workspace_id"
     WORKS ||--o{ VAULT_FILES : "workspace_id + work_id"
     WORKS ||--o{ MONITORING_RUNS : "workspace_id + work_id"
     WORKS ||--o{ DETECTIONS : "workspace_id + work_id"
@@ -107,6 +109,17 @@ erDiagram
         integer attempt_count
         timestamptz started_at
         timestamptz finished_at
+    }
+
+    MONITORING_ALLOWLIST_ENTRIES {
+        text id PK
+        text workspace_id
+        text work_id FK
+        text domain
+        boolean include_subdomains
+        text note
+        timestamptz created_at
+        timestamptz updated_at
     }
 
     RIGHTS_CASES {
@@ -297,7 +310,24 @@ erDiagram
 
 작품·공급자·멱등 키 조합은 하나만 저장한다. 완료·제외 실행은 중복 요청을 즉시 흡수하고, 실패 실행이나 lease가 만료된 `running` 실행만 회수한다. 작품·공급자당 `running` 행은 부분 유일 인덱스로 하나만 허용하고 claim 트랜잭션은 같은 범위의 advisory lock을 획득한다. 같은 멱등 키의 재시도는 기존 ID와 `attempt_count`를 이어가며, 다른 키가 만료 실행을 대체하면 기존 실행을 `lease_expired` 실패로 닫는다. 상태별 결과 필드 조합은 CHECK 제약으로 강제한다.
 
-### 3.7 `rights_cases`
+실행 이력 API는 `started_at`의 포함 범위로 조회하고 최신 시작 시각 순으로 반환한다. `017_monitoring_run_history` 마이그레이션은 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가해 작업공간 최근 이력과 결정적 정렬을 지원한다. 요약은 같은 작업공간·기간·선택적 작품·공급자 조건에서 상태별 수, `matches_received`, `recorded` 합계와 종료된 행의 평균 실행시간을 집계한다.
+
+### 3.7 `monitoring_allowlist_entries`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 허용 규칙 식별자 |
+| `workspace_id` | `text` | 불가 | 작업공간 범위 |
+| `work_id` | `text` | 가능 | 없으면 작업공간 전체, 있으면 특정 작품 |
+| `domain` | `text` | 불가 | 소문자·punycode 정규화 hostname |
+| `include_subdomains` | `boolean` | 불가 | 명시적 하위 도메인 포함 여부 |
+| `note` | `text` | 가능 | 규칙 근거 메모, 최대 2,000자 |
+| `created_at` | `timestamptz` | 불가 | 생성 시각 |
+| `updated_at` | `timestamptz` | 불가 | 변경 시각 |
+
+`(workspace_id, coalesce(work_id, ''), domain, include_subdomains)` 표현식 인덱스가 같은 범위의 중복 규칙을 차단한다. 작품 범위는 복합 외래 키로 같은 작업공간 작품만 참조하며 작품 삭제 시 함께 제거된다.
+
+### 3.8 `rights_cases`
 
 | 컬럼 | 형식 | Null | 설명 |
 | --- | --- | --- | --- |
@@ -336,7 +366,7 @@ erDiagram
 
 도메인 서비스는 `suspected_infringement` 판정이 있는 탐지만 사건으로 전환하며, 데이터베이스 유일성 제약은 같은 탐지가 중복 사건으로 저장되는 것을 추가로 방지한다.
 
-### 3.8 `case_timeline_events`
+### 3.9 `case_timeline_events`
 
 | 컬럼 | 형식 | Null | 설명 |
 | --- | --- | --- | --- |
@@ -362,7 +392,7 @@ erDiagram
 
 `from_status`와 `to_status`의 허용 상태값 및 상태 전이 규칙은 현재 도메인 계층에서 검증한다. 데이터베이스에는 두 컬럼의 상태값 CHECK가 아직 없다.
 
-### 3.9 `outbox_events`
+### 3.10 `outbox_events`
 
 | 컬럼 | 형식 | Null | 기본값 | 설명 |
 | --- | --- | --- | --- | --- |
@@ -393,7 +423,7 @@ erDiagram
 
 `aggregate_id`는 여러 업무 테이블을 가리키는 다형 참조이므로 외래 키를 두지 않는다. 도메인 서비스와 동일 트랜잭션의 저장소 어댑터가 연결 일관성을 보장한다.
 
-### 3.10 `consumer_event_receipts`
+### 3.11 `consumer_event_receipts`
 
 | 컬럼 | 형식 | Null | 기본값 | 설명 |
 | --- | --- | --- | --- | --- |
@@ -418,7 +448,7 @@ erDiagram
 
 완료된 이벤트가 다시 전달되면 handler를 실행하지 않고 SQS 메시지만 삭제한다. 처리 중 claim이 유효하면 다른 작업자는 메시지를 삭제하지 않으며, 실패 또는 임대 만료 후에는 다시 claim할 수 있다.
 
-### 3.11 `vault_files`
+### 3.12 `vault_files`
 
 | 컬럼 | 형식 | Null | 설명 |
 | --- | --- | --- | --- |
@@ -473,9 +503,9 @@ erDiagram
 
 무결성 검증 파일은 악성 파일 검사 전까지 `quarantined`, clean 판정 후 `verified`로 유지한다. 허용된 PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF 제한 검사까지 통과하면 `validated`다. 원본을 불변 key로 승격하고 지원 raster, PDF 첫 페이지 또는 8-bit RGB·Gray·Indexed PSD composite의 WebP 파생본까지 저장하면 `available`이 된다. PSD renderer 정책 밖의 정상 파일은 승격 뒤에도 `validated`를 유지한다. 기존 배포에서 남은 `verified` 상태는 같은 트랜잭션에 저장된 `vault.file.verified` Outbox 이력을 이용해 backfill한다. source·파생본 object key는 API 응답에 포함하지 않는다.
 
-### 3.12 작업공간 RLS 정책
+### 3.13 작업공간 RLS 정책
 
-`works`, `vault_files`, `monitoring_runs`, `detections`, `rights_cases`, `case_timeline_events`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `vault_files`, `monitoring_runs`, `monitoring_allowlist_entries`, `detections`, `rights_cases`, `case_timeline_events`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -581,6 +611,8 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 13 | `013_vault_publication` | `available`, source·파생본 메타데이터·불변성 trigger와 validated backfill 인덱스 |
 | 14 | `014_monitoring_runs` | 탐지 실행 ledger, 상태 결과 제약, 작품·공급자 멱등성과 RLS |
 | 15 | `015_monitoring_run_concurrency` | 작품·공급자당 단일 running 실행 부분 유일 인덱스 |
+| 16 | `016_monitoring_allowlist` | 작업공간·작품 허용 도메인, 범위 중복 방지와 RLS |
+| 17 | `017_monitoring_run_history` | 작업공간 실행 이력의 시작 시각·ID 정렬 인덱스 |
 
 실행 방식:
 
@@ -601,6 +633,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - 같은 작품의 Vault 버전·내부 object key 중복 저장 차단
 - Vault 선언 MIME과 판별 MIME 및 거부 사유 보존
 - 이벤트·주기별 탐지 실행의 중복 claim과 상태별 결과 무결성 보장
+- 같은 작업공간·작품 범위 허용 도메인 규칙의 중복 저장 차단
 - Vault 격리·악성 검사 상태와 후속 이벤트의 원자적 커밋
 - `verified`와 악성 `rejected` 상태에 필요한 검사 메타데이터 강제
 - `available`에 완전한 파생본 메타데이터와 source 승격 기록 강제
@@ -618,6 +651,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - 활성 작품에만 탐지 결과 기록
 - URL 정규화와 추적 파라미터 제거
 - 일치 유형 강화 순서
+- exact·명시적 하위 도메인 허용 규칙과 pending 탐지 자동 승인
 - 의심 판정 이후에만 사건 생성
 - 모든 업무 조회의 작업공간 조건
 - OIDC subject의 Membership과 역할 권한 검사

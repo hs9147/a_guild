@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.22 |
+| 문서 버전 | v0.24 |
 | 기준일 | 2026-07-29 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
@@ -22,11 +22,11 @@
 | --- | ---: |
 | 실행 애플리케이션 | 6개: Web, API, Worker, Scheduler, PDF Sandbox, Image Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
-| HTTP API | 19개: 시스템 2개, Identity 4개, Vault 4개, 업무 9개 |
+| HTTP API | 24개: 시스템 2개, Identity 4개, Vault 4개, 업무 14개 |
 | 핵심 도메인 모델 | 5개: Workspace, Work, VaultFile, Detection, RightsCase |
-| PostgreSQL 테이블 | Identity·업무·Vault·Outbox·Inbox 9개 + 마이그레이션 이력 1개 |
-| 마이그레이션 | 13개 |
-| 기본 자동 테스트 | 183개 통과 |
+| PostgreSQL 테이블 | Identity·업무·Vault·Outbox·Inbox 11개 + 마이그레이션 이력 1개 |
+| 마이그레이션 | 17개 |
+| 기본 자동 테스트 | 191개 통과 |
 | PostgreSQL 통합 테스트 | 7개 통과 |
 
 ## 2. 구현 범위
@@ -53,7 +53,7 @@
 | PostgreSQL | 완료 | Identity·업무·Vault·Outbox·탐지 실행 ledger 영속화, RLS와 통합 테스트 |
 | 비동기 이벤트 | 부분 구현 | 원자 저장, SQS·DLQ, 완료 중복 제거와 Vault handler; 추가 업무 handler 예정 |
 | Vault | 부분 구현 | 서명 PUT, 해시·ClamAV·6개 형식 제한 파서, 불변 source와 JPEG·PNG·WebP·TIFF·PDF·지원 PSD 파생본 완료 |
-| Monitoring | 부분 구현 | Google Vision Web Detection, 공개 파생본 입력·실행 ledger·주기 scheduler·정규화·중복 제거 완료; 허용 목록 예정 |
+| Monitoring | 부분 구현 | Google Vision, 공개 파생본, 실행 ledger, 주기 scheduler, 허용 도메인 자동 승인, 실행 이력·운영 요약 API 완료; 검증 가능한 비용·health 지표 예정 |
 | Case | 부분 구현 | 전환·상태·타임라인 완료, 증거·승인·발송 예정 |
 | Licensing | 예정 | 구조화된 조건·문서 |
 | 인증 | 완료 | OIDC JWT 검증, Workspace Membership, RBAC와 운영 fail-closed |
@@ -137,6 +137,11 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `GET` | `/v1/detections` | 완료 | 전체 또는 작품별 탐지 결과 |
 | `POST` | `/v1/detections` | 완료 | 공급자 결과 기록·중복 병합 |
 | `PATCH` | `/v1/detections/{detectionId}/review` | 완료 | 사용자 판정과 메모 |
+| `GET` | `/v1/monitoring/allowlist` | 완료 | 작업공간 전체 또는 작품 적용 허용 도메인 |
+| `POST` | `/v1/monitoring/allowlist` | 완료 | exact·하위 도메인 허용 규칙 생성 |
+| `DELETE` | `/v1/monitoring/allowlist/{entryId}` | 완료 | 허용 규칙 제거 |
+| `GET` | `/v1/monitoring/runs` | 완료 | 기간·작품·공급자·상태별 실행 이력 |
+| `GET` | `/v1/monitoring/runs/summary` | 완료 | 상태 수·처리량·평균 실행시간 |
 | `GET` | `/v1/cases` | 완료 | 사건과 타임라인 목록 |
 | `POST` | `/v1/cases` | 완료 | 의심 탐지를 사건으로 전환 |
 | `PATCH` | `/v1/cases/{caseId}/status` | 완료 | 사건 상태 변경 |
@@ -147,7 +152,6 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 - 커서 기반 실제 페이지네이션
 - 다운로드, 삭제와 파일 보존 정책 API
 - 악성 파일 검사와 공개 파생본 처리 API
-- 모니터링 정책과 실행 이력
 - 사건 증거·승인·대응 문서
 - 라이선스·문서·내보내기·삭제 요청
 - 멤버 초대·삭제, Owner 이전과 강화 인증 세션
@@ -218,10 +222,10 @@ flowchart LR
 | 검증 | 결과 | 포함 범위 |
 | --- | --- | --- |
 | `pnpm typecheck` | 통과 | 전체 9개 workspace 프로젝트 |
-| `pnpm test` | 183개 통과 | Domain, Identity, Vault 검사·불변 source·raster/PDF/PSD WebP, Google Vision·실행 ledger·scheduler 계약, PDF·Image container·backfill, API, Worker, S3·이벤트/작업 SQS 어댑터 |
+| `pnpm test` | 191개 통과 | Domain, Identity, Vault 검사·불변 source·raster/PDF/PSD WebP, Google Vision·실행 ledger·조회·scheduler·허용 도메인 계약, PDF·Image container·backfill, API, Worker, S3·이벤트/작업 SQS 어댑터 |
 | `pnpm build` | 통과 | Next.js 프로덕션 빌드와 전체 TypeScript 빌드 |
-| `pnpm test:postgres` | 7개 통과 | 핵심 흐름·Identity·Vault·메시징·backfill 동시 claim·RLS |
-| API 스모크 테스트 | 통과 | 생성·활성화·탐지·판정·사건·상태 |
+| `pnpm test:postgres` | 7개 통과 | 핵심 흐름·Identity·Vault·모니터링 실행 집계·메시징·backfill 동시 claim·RLS |
+| API 스모크 테스트 | 통과 | 생성·활성화·탐지·실행 요약·판정·사건·상태 |
 | 재시작 영속성 | 통과 | API 재시작 후 작품·탐지·사건·타임라인 재조회 |
 
 주요 자동 검증:
@@ -297,7 +301,7 @@ PostgreSQL 업무 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 
 
 무결성과 magic bytes를 통과하면 `quarantined`, ClamAV까지 통과하면 `verified`다. 허용된 PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF는 제한 구조 preflight까지 통과하면 `validated`다. 새 이벤트와 기존 verified 이벤트 backfill은 같은 Inbox 임대를 공유한다. PDF는 설정에 따라 전용 container 또는 로컬 자식 프로세스에서 검사한다. 검증된 source는 checksum을 확인해 불변 key로 승격하며 JPEG·PNG·WebP·TIFF 첫 이미지, PDF 첫 페이지와 8-bit RGB·Gray·Indexed PSD composite는 인증된 이미지 sandbox에서 메타데이터 없는 최대 2,048px WebP로 재인코딩한 뒤 `available`로 전환한다. 운영 환경은 이미지 서비스가 없으면 publication handler를 구성하지 않는 fail-closed 정책이고, 비운영 환경의 로컬 Sharp fallback은 raster만 처리한다. renderer 정책 밖의 정상 PSD는 source 승격 뒤 `validated`에 머문다. 스캐너·객체 스트림·sandbox·파생본 처리 장애는 처리 전 상태를 보존하고 receipt를 실패 처리한다.
 
-Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, `work.activated` 또는 주기 SQS 작업이 활성 작품의 최신 WebP 파생본을 Public Derivative bucket에서 읽어 Web Detection에 전달한다. 원본 key·해시·파일명과 테넌트 메타데이터는 공급자 요청에 포함하지 않는다. 결과는 page·image URL을 `exact`, `partial`, `similar`로 정규화하고 기존 PostgreSQL Detection·Outbox 경계로 저장한다. 모든 경로는 실행 ledger에 `running`, `completed`, `skipped`, `failed`와 시도 횟수를 남기며 완료 멱등 키와 유효 lease의 중복 실행을 차단한다.
+Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, `work.activated` 또는 주기 SQS 작업이 활성 작품의 최신 WebP 파생본을 Public Derivative bucket에서 읽어 Web Detection에 전달한다. 원본 key·해시·파일명과 테넌트 메타데이터는 공급자 요청에 포함하지 않는다. 결과는 page·image URL을 `exact`, `partial`, `similar`로 정규화하고 기존 PostgreSQL Detection·Outbox 경계로 저장한다. 모든 경로는 실행 ledger에 `running`, `completed`, `skipped`, `failed`와 시도 횟수를 남기며 완료 멱등 키와 유효 lease의 중복 실행을 차단한다. 읽기 권한 사용자는 기본 24시간 범위에서 실행 목록과 상태 수·수신·기록 건수·종료 실행 평균시간을 조회할 수 있다. 작업공간 전역 또는 작품별 허용 도메인이 exact·명시적 하위 도메인 규칙에 맞으면 `pending` 결과만 `authorized`로 자동 판정하고, 기존 사용자 판정은 덮어쓰지 않는다.
 
 ### UI
 
@@ -305,10 +309,10 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 
 ## 9. 다음 마일스톤
 
-`Monitoring Schedule & Allowlist`를 다음 마일스톤으로 권장한다.
+`Monitoring Observability`를 다음 마일스톤으로 권장한다.
 
-1. 허용 목록과 탐지 결과 자동 분류
-2. 실행 이력 조회 API와 공급자 비용·health 지표
+1. 공급자 과금 단위 원장과 검증 가능한 비용·health 지표
+2. 허용 목록 수정·소급 재분류와 라이선스 구매자 연동
 3. 추가 업무 handler와 sandbox 운영 메트릭
 4. 파생본 보존·재생성 정책
 
@@ -328,3 +332,4 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 - [Vault 악성 파일 검사](./vault-malware-scanning.md)
 - [Vault 불변 원본·공개 파생본](./vault-publication.md)
 - [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)
+- [모니터링 실행 이력과 운영 요약](./monitoring-operations.md)
