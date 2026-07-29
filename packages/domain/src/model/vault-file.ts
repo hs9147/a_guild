@@ -30,7 +30,18 @@ export interface VaultFileInspection {
 }
 
 export interface VaultFileSnapshot extends VaultFileResponse {
+  derivativeObjectKey?: string;
   objectKey: string;
+}
+
+export interface VaultDerivativeRecord {
+  contentType: string;
+  height: number;
+  objectKey: string;
+  processor: string;
+  sha256: string;
+  sizeBytes: number;
+  width: number;
 }
 
 export type VaultFileDependencies = WorkDependencies;
@@ -119,6 +130,14 @@ export class VaultFile {
 
   isVerified(): boolean {
     return this.state.status === "verified";
+  }
+
+  isValidated(): boolean {
+    return this.state.status === "validated";
+  }
+
+  isAvailable(): boolean {
+    return this.state.status === "available";
   }
 
   rejectIfExpired(dependencies: VaultFileDependencies): boolean {
@@ -252,12 +271,115 @@ export class VaultFile {
     return true;
   }
 
+  recordSourceStorage(
+    objectKey: string,
+    dependencies: VaultFileDependencies,
+  ): boolean {
+    if (!this.isValidated() || this.state.sourceStoredAt) {
+      return false;
+    }
+
+    if (this.state.fileKind !== "source" || !this.state.sha256) {
+      throw new DomainValidationError(
+        "검증된 source 파일만 불변 위치에 저장할 수 있습니다.",
+      );
+    }
+
+    const normalizedObjectKey = requiredText(objectKey, "source 객체 키");
+
+    if (!normalizedObjectKey.startsWith("source/")) {
+      throw new DomainValidationError(
+        "source 객체 키는 source/ prefix를 사용해야 합니다.",
+      );
+    }
+
+    const storedAt = dependencies.clock.now().toISOString();
+    this.state.objectKey = normalizedObjectKey;
+    this.state.sourceStoredAt = storedAt;
+    this.state.updatedAt = storedAt;
+    return true;
+  }
+
+  recordDerivative(
+    derivative: VaultDerivativeRecord,
+    dependencies: VaultFileDependencies,
+  ): boolean {
+    if (this.isAvailable()) {
+      return false;
+    }
+
+    if (
+      !this.isValidated() ||
+      !this.state.sourceStoredAt ||
+      this.state.fileKind !== "source"
+    ) {
+      throw new DomainValidationError(
+        "불변 저장된 source만 공개 파생본을 기록할 수 있습니다.",
+      );
+    }
+
+    const objectKey = requiredText(
+      derivative.objectKey,
+      "공개 파생본 객체 키",
+    );
+    const contentType = normalizeContentType(derivative.contentType);
+    const processor = normalizedProcessorName(derivative.processor);
+    const sha256 = derivative.sha256.trim().toLowerCase();
+
+    if (!objectKey.startsWith("public/")) {
+      throw new DomainValidationError(
+        "공개 파생본 객체 키는 public/ prefix를 사용해야 합니다.",
+      );
+    }
+
+    if (contentType !== "image/webp") {
+      throw new DomainValidationError(
+        "공개 파생본은 image/webp 형식이어야 합니다.",
+      );
+    }
+
+    if (!SHA256_PATTERN.test(sha256)) {
+      throw new DomainValidationError(
+        "공개 파생본 SHA-256이 올바르지 않습니다.",
+      );
+    }
+
+    for (const [name, value] of [
+      ["크기", derivative.sizeBytes],
+      ["너비", derivative.width],
+      ["높이", derivative.height],
+    ] as const) {
+      if (!Number.isSafeInteger(value) || value <= 0) {
+        throw new DomainValidationError(
+          `공개 파생본 ${name}는 1 이상의 정수여야 합니다.`,
+        );
+      }
+    }
+
+    const createdAt = dependencies.clock.now().toISOString();
+    this.state.derivativeContentType = contentType;
+    this.state.derivativeCreatedAt = createdAt;
+    this.state.derivativeHeight = derivative.height;
+    this.state.derivativeObjectKey = objectKey;
+    this.state.derivativeProcessor = processor;
+    this.state.derivativeSha256 = sha256;
+    this.state.derivativeSizeBytes = derivative.sizeBytes;
+    this.state.derivativeWidth = derivative.width;
+    this.state.status = "available";
+    this.state.updatedAt = createdAt;
+    return true;
+  }
+
   snapshot(): VaultFileSnapshot {
     return structuredClone(this.state);
   }
 
   response(): VaultFileResponse {
-    const { objectKey: _objectKey, ...response } = this.snapshot();
+    const {
+      derivativeObjectKey: _derivativeObjectKey,
+      objectKey: _objectKey,
+      ...response
+    } = this.snapshot();
     return response;
   }
 
@@ -340,4 +462,16 @@ function normalizedFormatValidator(value: string): string {
   }
 
   return validator;
+}
+
+function normalizedProcessorName(value: string): string {
+  const processor = value.trim();
+
+  if (processor.length === 0 || processor.length > 100) {
+    throw new DomainValidationError(
+      "파생본 처리기 이름이 올바르지 않습니다.",
+    );
+  }
+
+  return processor;
 }

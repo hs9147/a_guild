@@ -2,20 +2,20 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.9 |
+| 문서 버전 | v2.1 |
 | 기준일 | 2026-07-29 |
-| 상태 | 업로드 세션, 격리 저장, SHA-256·시그니처·ClamAV·형식 구조·PDF container 검사 완료 |
+| 상태 | 업로드·격리·보안 검사, 불변 source 승격과 raster·PDF·PSD 파생본 완료 |
 | 운영 저장소 | Amazon S3 호환 비공개 bucket |
-| 데이터 상태 | `pending_upload → quarantined → verified → validated` 또는 `rejected` |
+| 데이터 상태 | `pending_upload → quarantined → verified → validated → available` 또는 `rejected` |
 
 ## 1. 구현 범위
 
-작품의 원본·공개용 파일을 API 서버 메모리를 거치지 않고 객체 저장소에 직접 업로드하고, 완료 시 저장소에서 실제 객체를 다시 읽어 SHA-256과 메타데이터를 검증한다.
+작품의 원본을 API 서버 메모리를 거치지 않고 객체 저장소에 직접 업로드하고, 완료 시 저장소에서 실제 객체를 다시 읽어 SHA-256과 메타데이터를 검증한다. 공개 파생본은 검증된 원본에서만 서버가 생성하며 클라이언트가 직접 업로드할 수 없다.
 
 구현된 항목:
 
 - 작품별 파일 버전 번호
-- `source`, `public` 파일 구분
+- 클라이언트 `source` 전용 업로드와 서버 생성 `public` 파생본 분리
 - 15분 단기 PUT 업로드 권한
 - 100 MiB 기본 최대 크기
 - 허용 Content-Type 정책
@@ -28,13 +28,18 @@
 - PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF 구조·자원 상한 검사
 - non-root·read-only·무외부통신 PDF parser container와 streaming gateway
 - 과거 `vault.file.verified` Outbox 이력 자동 backfill
+- SHA-256을 포함한 결정적 key로 source server-side copy
+- JPEG·PNG·WebP·TIFF 첫 이미지의 최대 2,048px WebP 재인코딩
+- PDF 첫 페이지의 최대 2,048px WebP 제한 렌더링
+- 8-bit RGB·Gray·Indexed PSD composite의 최대 2,048px WebP 제한 렌더링
+- 메타데이터 제거, 파생본 checksum·크기·치수·처리기 기록
+- source·파생본 기록의 데이터베이스 불변성 trigger
+- 과거 `vault.file.validated` Outbox 이력 publication backfill
 - 스캐너 장애의 Inbox·SQS 재시도
 - PostgreSQL 영속화·RLS
-- `vault.file.quarantined`, `vault.file.verified`, `vault.file.validated`, `vault.file.rejected` Outbox 이벤트
+- `vault.file.quarantined`, `vault.file.verified`, `vault.file.validated`, `vault.file.available`, `vault.file.rejected` Outbox 이벤트
 - 개발용 인메모리 업로드 경로
-- KMS·버전 관리·공개 차단을 포함한 S3 CloudFormation
-
-source 객체의 불변 위치 이동, 파생본 생성과 `available` 전환은 다음 처리 단계다.
+- source·파생본별 KMS·버전 관리·공개 차단을 포함한 S3 CloudFormation
 
 ## 2. 처리 흐름
 
@@ -47,6 +52,8 @@ sequenceDiagram
     participant Outbox as Outbox Worker
     participant ClamAV
     participant Parser as Format Parser
+    participant Codec as Image Sandbox
+    participant Public as Derivative Vault
 
     Client->>API: POST 작품 upload session
     API->>API: OIDC·Membership·write 권한
@@ -69,6 +76,14 @@ sequenceDiagram
                 Outbox->>Parser: bounded structure preflight
                 alt valid
                     Outbox->>DB: validated + vault.file.validated
+                    Outbox->>Store: quarantine → immutable source copy
+                    alt JPEG·PNG·WebP·TIFF·PDF·지원 PSD
+                        Outbox->>Codec: bounded raster·PSD decode 또는 PDF 첫 페이지 render
+                        Outbox->>Public: 파생본 checksum PUT
+                        Outbox->>DB: available + vault.file.available
+                    else renderer 정책 밖의 정상 PSD
+                        Outbox->>DB: validated 유지
+                    end
                 else trailing bytes
                     Outbox->>DB: rejected + polyglot_suspected
                 else invalid structure
@@ -96,6 +111,7 @@ sequenceDiagram
 | `quarantined` | 실제 객체 무결성 확인 완료, 보안 검사 대기 |
 | `verified` | ClamAV 검사까지 통과, 후속 안전 파싱 대기 |
 | `validated` | 구현된 형식 제한 파서까지 통과, 불변 보관 대기 |
+| `available` | 불변 source와 공개용 WebP 파생본 기록 완료 |
 | `rejected` | 무결성·시그니처·악성·구조 검사 실패 |
 
 | 실패 코드 | 조건 |
@@ -110,7 +126,7 @@ sequenceDiagram
 | `file_structure_invalid` | 이미지 구조·순서·padding·자원 상한 위반 |
 | `polyglot_suspected` | 명확한 이미지 종결 또는 PDF `%%EOF` 뒤에 다른 바이트가 존재함 |
 
-`validated`를 포함해 공개 파생본이 완성되기 전에는 다운로드 URL이나 외부 탐지 입력을 제공하지 않는다.
+`validated`를 포함해 공개 파생본이 완성되기 전에는 다운로드 URL이나 외부 탐지 입력을 제공하지 않는다. PDF 첫 페이지와 지원되는 8-bit PSD composite는 제한 WebP가 생성되면 `available`이 된다. PSD의 CMYK·Lab·고 bit-depth 등 renderer 정책 밖의 정상 파일은 source만 승격하고 `validated`에 머문다.
 
 ## 4. 지원 정책
 
@@ -135,7 +151,14 @@ magic bytes 검사는 1차 형식 식별이며 ClamAV는 알려진 악성 시그
 quarantine/{workspaceId}/{workId}/{fileId}
 ```
 
-API 응답에는 내부 bucket과 object key를 노출하지 않는다.
+형식 검증을 통과한 source는 다음 불변 key로 복사된다. 지원 raster·PDF·PSD 파생본은 별도 bucket의 결정적 key에 기록된다.
+
+```text
+source/{workspaceId}/{workId}/{fileId}/{sha256}
+public/{workspaceId}/{workId}/{fileId}/monitoring-v1.webp
+```
+
+API 응답에는 내부 bucket과 object key를 노출하지 않는다. 자세한 파생본 정책은 [Vault 불변 원본·공개 파생본](./vault-publication.md)을 참고한다.
 
 ## 5. API
 
@@ -162,6 +185,8 @@ API 응답에는 내부 bucket과 object key를 노출하지 않는다.
 
 응답의 `target.url`, `target.method`, `target.headers`를 그대로 사용해야 한다. 특히 checksum, Content-Type과 서버 측 암호화 헤더를 누락하면 S3 서명이 일치하지 않는다.
 
+요청의 `fileKind`는 반드시 `source`여야 한다. `public`을 보내면 API가 요청 단계에서 거부한다.
+
 ## 6. 로컬 개발
 
 S3 설정이 없고 운영 환경이 아니면 인메모리 객체 저장소를 사용한다. 생성 응답의 상대 URL에 바이너리를 전송한다.
@@ -181,8 +206,10 @@ curl -X PUT \
 | 변수 | 필수 | 설명 |
 | --- | --- | --- |
 | `VAULT_SOURCE_BUCKET` | 운영 필수 | 비공개 Source Vault bucket |
+| `VAULT_PUBLIC_BUCKET` | Worker 필수 | 비공개 Public Derivative bucket |
 | `AWS_REGION` | 환경에 따라 | SDK 리전 |
 | `VAULT_KMS_KEY_ID` | 권장 | PUT에 고정할 KMS key ID/ARN |
+| `VAULT_PUBLIC_KMS_KEY_ID` | 선택 | 미설정 시 source KMS key 사용 |
 | `VAULT_EXPECTED_BUCKET_OWNER` | 권장 | 잘못된 계정 bucket 방지 |
 | `VAULT_S3_ENDPOINT` | 선택 | LocalStack 등 S3 호환 endpoint |
 | `VAULT_S3_FORCE_PATH_STYLE` | 선택 | `true`이면 path-style 사용 |
@@ -191,7 +218,7 @@ curl -X PUT \
 
 [`deploy/aws/s3-vault.yaml`](../deploy/aws/s3-vault.yaml)은 다음을 생성한다.
 
-- 공개 접근이 모두 차단된 S3 bucket
+- 공개 접근이 모두 차단된 Source·Public Derivative S3 bucket
 - 자동 회전 KMS key와 bucket key
 - bucket versioning
 - HTTPS가 아닌 요청 거부
@@ -200,15 +227,17 @@ curl -X PUT \
 - temporary 객체 1일 만료
 - bucket과 KMS key의 삭제 방지
 
-API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KMS encrypt/decrypt 권한이 필요하다.
+API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KMS encrypt/decrypt 권한이 필요하다. Worker에는 source copy·read와 파생본 PUT 권한이 추가로 필요하다.
 
 ## 8. PostgreSQL
 
-`vault_files`는 파일명·종류·버전, 선언·실제 크기, client/server SHA-256, 선언·판별 MIME, 악성 검사기·완료 시각·탐지명, 내부 object key와 상태를 보존한다.
+`vault_files`는 파일명·종류·버전, 선언·실제 크기, client/server SHA-256, 선언·판별 MIME, 악성 검사기·완료 시각·탐지명, 내부 source key, source 승격 시각, 파생본 key·MIME·SHA-256·크기·치수·처리기·생성 시각과 상태를 보존한다.
 
 - `(workspace_id, work_id, version_number)` 유일성
 - 같은 작업공간의 작품만 참조하는 복합 외래 키
 - 상태·파일 종류·checksum 형식 CHECK
+- `available`일 때 완전한 파생본 메타데이터를 강제하는 CHECK
+- 기록된 source·파생본 무결성 필드의 UPDATE를 거부하는 trigger
 - `FORCE ROW LEVEL SECURITY`
 - 파일 상태와 Outbox 이벤트의 동일 트랜잭션 저장
 
@@ -230,22 +259,27 @@ API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KM
 - PSD header·resource·layer/mask·raw/RLE/ZIP composite 경계 검사
 - PDF xref·catalog·page operator 격리 파싱과 능동 콘텐츠 거부
 - PDF 프로세스 heap·timeout·페이지·operator 상한과 container 자원·권한·network 격리
+- 이미지 sandbox 인증·streaming 계약과 Sharp container 자원·권한·network 격리
 - 지원 형식 검사 성공의 `validated` 전환과 멱등성
+- source 불변 key 승격과 checksum 검증
+- raster WebP 파생본의 2,048px·byte·pixel·timeout 상한과 메타데이터 제거
+- 파생본 저장 성공의 `available` 전환과 재전달 멱등성
+- PDF 첫 페이지와 PSD composite renderer의 `available` 전환
+- PSD Raw·RLE·ZIP·ZIP Prediction decode, Indexed palette·Gray alpha와 정책 제외 시 `validated` 유지
 - 과거 verified 이벤트의 실패 지연·최대 시도와 동시 Worker claim
 - 파서 스트림 오류 시 `verified` 유지와 메시지 재시도
 - API 직접 업로드·완료·목록 흐름
 - S3 PUT의 KMS·checksum·만료 헤더
 - S3 객체 스트리밍 SHA-256
 - S3 404 오류 매핑
-- PostgreSQL round trip과 Outbox 원자 저장
+- PostgreSQL 파생본 round trip·불변성 trigger와 Outbox 원자 저장
 - Vault RLS 교차 작업공간 조회·수정 차단
 
 ## 10. 다음 단계
 
-1. source 객체의 불변 보관 위치 이동
-2. 공개용 파생본 생성과 `available` 전환
-3. 공개 파생본만 사용하는 탐지 공급자 어댑터
-4. 실패 업로드 정리와 감사 이벤트
+1. 허용 목록과 탐지 결과 자동 분류
+2. 실패 업로드 정리와 감사 이벤트
+3. 이미지 sandbox 운영 지표와 파생본 재생성 정책
 
 ## 11. 참고
 
@@ -256,3 +290,4 @@ API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KM
 - [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
 - [Vault 악성 파일 검사](./vault-malware-scanning.md)
 - [Vault 이미지 제한 구조 검증](./vault-format-validation.md)
+- [Vault 불변 원본·공개 파생본](./vault-publication.md)

@@ -61,6 +61,48 @@ describe("workspace identity API", () => {
       method: "GET",
       url: "/v1/works",
     });
+    const ownerAllowlistWrite = await app.inject({
+      body: { domain: "licensed.example" },
+      headers: {
+        ...ownerAuthorization,
+        "x-workspace-id": workspace.id,
+      },
+      method: "POST",
+      url: "/v1/monitoring/allowlist",
+    });
+    const viewerAllowlistRead = await app.inject({
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "GET",
+      url: "/v1/monitoring/allowlist",
+    });
+    const viewerMonitoringRunsRead = await app.inject({
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "GET",
+      url: "/v1/monitoring/runs",
+    });
+    const viewerMonitoringSummaryRead = await app.inject({
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "GET",
+      url: "/v1/monitoring/runs/summary",
+    });
+    const viewerAllowlistWrite = await app.inject({
+      body: { domain: "blocked.example" },
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "POST",
+      url: "/v1/monitoring/allowlist",
+    });
     const viewerWrite = await app.inject({
       body: { title: "허용되지 않은 생성" },
       headers: {
@@ -87,6 +129,11 @@ describe("workspace identity API", () => {
     expect(created.statusCode).toBe(201);
     expect(addedViewer.statusCode).toBe(200);
     expect(viewerRead.statusCode).toBe(200);
+    expect(ownerAllowlistWrite.statusCode).toBe(201);
+    expect(viewerAllowlistRead.statusCode).toBe(200);
+    expect(viewerMonitoringRunsRead.statusCode).toBe(200);
+    expect(viewerMonitoringSummaryRead.statusCode).toBe(200);
+    expect(viewerAllowlistWrite.statusCode).toBe(403);
     expect(viewerWrite.statusCode).toBe(403);
     expect(viewerWrite.json()).toMatchObject({
       code: "permission_denied",

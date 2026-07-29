@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.6 |
+| 문서 버전 | v1.8 |
 | 기준일 | 2026-07-29 |
 | 구현 형식 | PNG, JPEG, 정적·Animated WebP, Classic TIFF, PSD, PDF |
 | 상태 전이 | `verified → validated` 또는 `rejected` |
@@ -268,9 +268,9 @@ Compose는 로컬 검증 가능한 기본 배포 예시다. 운영 오케스트�
 - 로컬 fallback의 PDF 격리 프로세스는 kernel·container 수준 권한 분리가 아니다.
 - container 경계도 host kernel과 Docker daemon 설정에 의존하므로 단독 보안 보증은 아니다.
 - 통과 결과는 파일이 무해하다는 단독 보증이 아니다.
-- `validated` 파일도 아직 외부 URL이나 탐지 공급자 입력으로 제공하지 않는다.
+- `validated` 파일은 아직 외부 URL이나 탐지 공급자 입력으로 제공하지 않는다. 별도 publication 단계를 완료한 `available` 파생본만 후속 adapter 입력 대상이다.
 
-공개 파생본 단계에서는 검증된 이미지·PDF 렌더러로 픽셀을 제한 디코딩하고 메타데이터와 능동 콘텐츠를 제거한 새 파일을 인코딩해야 한다. 원본 바이트를 그대로 공개 파일로 복사해서는 안 된다.
+공개 파생본 단계는 JPEG·PNG·WebP·TIFF의 제한된 첫 이미지 디코딩, PDF 첫 페이지 렌더링과 8-bit RGB·Gray·Indexed PSD composite 디코딩 후 메타데이터 제거 WebP 재인코딩으로 구현됐다. PSD renderer는 Raw·PackBits RLE·ZIP·ZIP Prediction을 지원하지만 layer 개별 데이터는 렌더링하지 않는다. 원본 바이트를 공개 파일로 그대로 복사하지 않는다. decoder와 renderer는 인증 gateway 뒤의 non-root·read-only·무외부통신 container에서 실행하고, 운영 환경은 이 서비스가 없으면 fail-closed한다. PSD renderer 정책 밖의 정상 파일은 source만 승격하고 `validated`를 유지한다.
 
 ## 12. 검증
 
@@ -294,6 +294,8 @@ Compose는 로컬 검증 가능한 기본 배포 예시다. 운영 오케스트�
 - PSD header·section 경계·padding·additional layer info
 - PSD PackBits row 복원 길이와 raw·RLE 후행 데이터
 - PSD decoded byte·RLE row·stream 상한
+- PSD composite Raw·RLE·ZIP·ZIP Prediction 파생본과 Indexed palette·Gray alpha
+- PSD renderer 자원·color mode·depth 정책 제외 시 `validated` 유지
 - 1바이트 단위 정상 PDF, 여러 page와 xref table·stream
 - PDF header·`startxref`·`%%EOF`와 후행 polyglot 데이터
 - PDF JavaScript action과 embedded file 거부
@@ -312,9 +314,8 @@ Compose는 로컬 검증 가능한 기본 배포 예시다. 운영 오케스트�
 
 ## 13. 다음 단계
 
-1. source 객체의 불변 위치 이동
-2. 제한 디코딩·재인코딩 기반 공개 파생본과 `available` 전환
-3. 운영 오케스트레이터용 network policy·AppArmor 프로필과 이미지 취약점 검사
+1. 운영 오케스트레이터용 network policy·AppArmor 프로필과 이미지 취약점 검사
+2. parser·decoder 자원 사용량과 실패 유형 메트릭
 
 ## 14. 참고
 
@@ -333,3 +334,4 @@ Compose는 로컬 검증 가능한 기본 배포 예시다. 운영 오케스트�
 - [Vault 업로드·무결성](./vault-upload.md)
 - [Vault 악성 파일 검사](./vault-malware-scanning.md)
 - [Transactional Outbox](./transactional-outbox.md)
+- [Vault 불변 원본·공개 파생본](./vault-publication.md)

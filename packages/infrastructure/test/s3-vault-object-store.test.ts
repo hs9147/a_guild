@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  CopyObjectCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -94,6 +95,92 @@ describe("S3VaultObjectStore", () => {
       headBytes: Uint8Array.from(bytes),
       sha256,
       sizeBytes: bytes.byteLength,
+    });
+  });
+
+  it("copies a validated source to an encrypted immutable key and verifies its checksum", async () => {
+    const sha256 = createHash("sha256")
+      .update("source")
+      .digest("hex");
+    let command: CopyObjectCommand | undefined;
+    const client = {
+      send: async (candidate: CopyObjectCommand) => {
+        command = candidate;
+        return {
+          CopyObjectResult: {
+            ChecksumSHA256: Buffer.from(sha256, "hex").toString(
+              "base64",
+            ),
+          },
+        };
+      },
+    } as unknown as S3Client;
+    const store = new S3VaultObjectStore("source-vault", {
+      client,
+      kmsKeyId: "source-key",
+    });
+
+    await store.copyObject({
+      contentType: "image/png",
+      destinationObjectKey:
+        "source/workspace/work/file/sha256",
+      sha256,
+      sourceObjectKey: "quarantine/workspace/work/file name",
+    });
+
+    expect(command).toBeInstanceOf(CopyObjectCommand);
+    expect(command?.input).toMatchObject({
+      Bucket: "source-vault",
+      ChecksumAlgorithm: "SHA256",
+      ContentType: "image/png",
+      CopySource:
+        "source-vault/quarantine/workspace/work/file%20name",
+      Key: "source/workspace/work/file/sha256",
+      Metadata: { "source-sha256": sha256 },
+      MetadataDirective: "REPLACE",
+      SSEKMSKeyId: "source-key",
+      ServerSideEncryption: "aws:kms",
+    });
+  });
+
+  it("stores a derivative with an authoritative checksum", async () => {
+    const body = Uint8Array.from(Buffer.from("webp-derivative"));
+    let command: PutObjectCommand | undefined;
+    const client = {
+      send: async (candidate: PutObjectCommand) => {
+        command = candidate;
+        return {};
+      },
+    } as unknown as S3Client;
+    const store = new S3VaultObjectStore("public-vault", {
+      client,
+    });
+
+    const result = await store.storeObject({
+      body,
+      contentType: "image/webp",
+      metadata: {
+        "source-file-id": "file-1",
+      },
+      objectKey: "public/workspace/work/file/monitoring-v1.webp",
+    });
+    const sha256 = createHash("sha256").update(body).digest("hex");
+
+    expect(result).toEqual({
+      sha256,
+      sizeBytes: body.byteLength,
+    });
+    expect(command).toBeInstanceOf(PutObjectCommand);
+    expect(command?.input).toMatchObject({
+      Bucket: "public-vault",
+      ChecksumSHA256: Buffer.from(sha256, "hex").toString(
+        "base64",
+      ),
+      ContentLength: body.byteLength,
+      ContentType: "image/webp",
+      Key: "public/workspace/work/file/monitoring-v1.webp",
+      Metadata: { "source-file-id": "file-1" },
+      ServerSideEncryption: "AES256",
     });
   });
 

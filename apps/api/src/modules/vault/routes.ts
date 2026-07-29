@@ -13,7 +13,7 @@ import { HttpRequestError } from "../../http-errors.js";
 const createUploadSchema = z.object({
   clientSha256: z.string().regex(/^[a-fA-F0-9]{64}$/),
   contentType: z.string().min(1).max(255),
-  fileKind: z.enum(["source", "public"]),
+  fileKind: z.literal("source"),
   fileName: z.string().min(1).max(255),
   sizeBytes: z.number().int().positive(),
 });

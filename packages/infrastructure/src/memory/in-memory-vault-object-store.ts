@@ -2,9 +2,12 @@ import { createHash } from "node:crypto";
 
 import type {
   CreateVaultUploadTargetInput,
+  CopyVaultObjectInput,
   PutVaultObjectInput,
+  StoreVaultObjectInput,
   VaultObjectInspection,
   VaultObjectStore,
+  VaultStoredObject,
 } from "@artist-guild/domain";
 import {
   VAULT_SIGNATURE_SAMPLE_SIZE,
@@ -75,5 +78,43 @@ export class InMemoryVaultObjectStore implements VaultObjectStore {
       body: Uint8Array.from(input.body),
       contentType: input.contentType,
     });
+  }
+
+  async copyObject(input: CopyVaultObjectInput): Promise<void> {
+    const source = this.objects.get(input.sourceObjectKey);
+
+    if (!source) {
+      throw new VaultObjectNotFoundError(
+        "인메모리 Vault 객체를 찾을 수 없습니다.",
+      );
+    }
+
+    const sha256 = createHash("sha256")
+      .update(source.body)
+      .digest("hex");
+
+    if (
+      sha256 !== input.sha256 ||
+      source.contentType !== input.contentType
+    ) {
+      throw new Error("source 객체의 무결성 기록이 일치하지 않습니다.");
+    }
+
+    this.objects.set(input.destinationObjectKey, {
+      body: Uint8Array.from(source.body),
+      contentType: source.contentType,
+    });
+  }
+
+  async storeObject(
+    input: StoreVaultObjectInput,
+  ): Promise<VaultStoredObject> {
+    await this.putObject(input);
+    return {
+      sha256: createHash("sha256")
+        .update(input.body)
+        .digest("hex"),
+      sizeBytes: input.body.byteLength,
+    };
   }
 }

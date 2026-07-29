@@ -41,6 +41,7 @@ sequenceDiagram
 | `vault.file.quarantined` | 업로드 객체의 크기·MIME·SHA-256·시그니처 검증 완료 | `workId`, `fileKind`, `detectedContentType` |
 | `vault.file.verified` | ClamAV 검사 통과 | `workId`, `fileKind` |
 | `vault.file.validated` | 형식 제한 검사 통과 | `workId`, `fileKind`, `formatValidator` |
+| `vault.file.available` | 불변 source 승격과 공개 파생본 기록 완료 | `workId`, `fileKind`, `derivativeContentType`, `derivativeProcessor` |
 | `vault.file.rejected` | 악성 파일·구조 위반·polyglot 의심 | `workId`, `fileKind`, `failureCode` |
 | `detection.created` | 최초 탐지 저장 | `workId`, `provider`, `matchType`, `occurrenceCount` |
 | `detection.seen` | 정규화 키가 같은 탐지 재발견 | `workId`, `provider`, `matchType`, `occurrenceCount` |
@@ -100,6 +101,32 @@ pnpm start:worker
 | `INBOX_WAIT_TIME_SECONDS` | `20` | SQS long polling 시간 |
 | `INBOX_SQS_ENDPOINT` | AWS 기본 endpoint | 소비용 호환 endpoint |
 | `VAULT_SOURCE_BUCKET` | 없음 | Vault 검사 대상 S3 bucket |
+| `VAULT_PUBLIC_BUCKET` | 없음 | WebP 파생본 대상 S3 bucket |
+| `VAULT_KMS_KEY_ID` | 없음 | source copy KMS key |
+| `VAULT_PUBLIC_KMS_KEY_ID` | source key | 파생본 PUT KMS key |
+| `DERIVATIVE_MAX_DIMENSION` | `2048` | 파생본 한 변 최대 px |
+| `DERIVATIVE_MAX_INPUT_BYTES` | `104857600` | 파생본 입력 byte 상한 |
+| `DERIVATIVE_MAX_INPUT_CHANNELS` | `5` | 파생본 decoder channel 상한 |
+| `DERIVATIVE_MAX_INPUT_PIXELS` | `100000000` | 파생본 decoder 픽셀 상한 |
+| `DERIVATIVE_MAX_OUTPUT_BYTES` | `16777216` | 파생본 출력 byte 상한 |
+| `DERIVATIVE_TIMEOUT_MS` | `30000` | 파생본 처리 timeout |
+| `PDF_DERIVATIVE_RENDER_SCALE` | `2` | PDF 첫 페이지 기본 render 배율 |
+| `PDF_DERIVATIVE_MAX_RENDER_PIXELS` | `16777216` | PDF canvas 픽셀 상한 |
+| `PSD_DERIVATIVE_MAX_SOURCE_PIXELS` | `25000000` | PSD renderer 원본 픽셀 상한 |
+| `PSD_DERIVATIVE_MAX_DECODED_BYTES` | `134217728` | PSD composite 복원 byte 상한 |
+| `IMAGE_SANDBOX_SERVICE_URL` | 없음 | 설정 시 전용 이미지 container gateway 사용 |
+| `IMAGE_SANDBOX_SERVICE_TIMEOUT_MS` | `60000` | Worker의 전체 이미지 service 요청 timeout |
+| `IMAGE_SANDBOX_AUTH_TOKEN` | 없음 | Worker와 image service의 공유 Bearer token |
+| `GOOGLE_VISION_WEB_DETECTION_ENABLED` | `false` | 명시적 Google Web Detection 활성화 |
+| `GOOGLE_CLOUD_QUOTA_PROJECT` | 없음 | Google API quota project |
+| `GOOGLE_VISION_MAX_INPUT_BYTES` | `7340032` | Base64 inline WebP 입력 상한 |
+| `GOOGLE_VISION_MAX_RESPONSE_BYTES` | `4194304` | 공급자 JSON 응답 상한 |
+| `GOOGLE_VISION_MAX_RESULTS` | `50` | 공급자 요청 결과 수 |
+| `GOOGLE_VISION_MAX_NORMALIZED_RESULTS` | `100` | 호출당 내부 결과 상한 |
+| `GOOGLE_VISION_TIMEOUT_MS` | `30000` | ADC·HTTP 전체 timeout |
+| `VAULT_PUBLICATION_BACKFILL_BATCH_SIZE` | `10` | validated 이벤트 backfill 후보 수 |
+| `VAULT_PUBLICATION_BACKFILL_RETRY_DELAY_MS` | `30000` | publication 실패 receipt 재조회 지연 |
+| `VAULT_PUBLICATION_BACKFILL_MAX_ATTEMPTS` | `5` | publication backfill 자동 claim 상한 |
 | `VAULT_FORMAT_BACKFILL_BATCH_SIZE` | `10` | verified 이벤트 backfill 후보 수 |
 | `VAULT_FORMAT_BACKFILL_RETRY_DELAY_MS` | `30000` | 실패 receipt 재조회 지연 |
 | `VAULT_FORMAT_BACKFILL_MAX_ATTEMPTS` | `5` | backfill 자동 claim 최대 횟수 |
@@ -209,9 +236,11 @@ pnpm start:worker
 5. 처리 또는 완료 중복 메시지만 SQS에서 삭제한다.
 6. 처리 중 충돌, 잘못된 메시지와 handler 실패는 삭제하지 않아 SQS 재시도·DLQ 대상으로 남긴다.
 
-Worker는 `vault.file.quarantined`와 `vault.file.verified`를 실제 업무 handler로 처리한다. 격리 객체를 ClamAV에 스트리밍하고 clean이면 `verified`, infected이면 `rejected`와 새 이벤트를 원자 저장한다. 허용된 6개 형식의 `verified` 파일은 다시 스트리밍해 제한 구조를 검사하고 `validated` 또는 `rejected`로 전환한다. PDF는 `PDF_SANDBOX_SERVICE_URL`이 있으면 원본을 전용 container gateway에 스트리밍하고, 없으면 별도 PDF.js 자식 프로세스를 사용한다. service의 비정상 상태·응답·timeout은 handler 실패로 전파되어 Inbox·SQS 재시도 대상이 된다. 그 외 이벤트는 구조화 로그 경계로 처리하며 후속 업무 handler는 같은 `IdempotentEventConsumer`에 연결한다.
+Worker는 `vault.file.quarantined`, `vault.file.verified`, `vault.file.validated`를 실제 업무 handler로 처리한다. 격리 객체를 ClamAV에 스트리밍하고 clean이면 `verified`, infected이면 `rejected`와 새 이벤트를 원자 저장한다. 허용된 6개 형식의 `verified` 파일은 다시 스트리밍해 제한 구조를 검사하고 `validated` 또는 `rejected`로 전환한다. PDF는 `PDF_SANDBOX_SERVICE_URL`이 있으면 원본을 전용 container gateway에 스트리밍하고, 없으면 별도 PDF.js 자식 프로세스를 사용한다. 검증된 source는 불변 key로 복사하고 JPEG·PNG·WebP·TIFF, PDF 첫 페이지와 지원되는 8-bit PSD composite는 `IMAGE_SANDBOX_SERVICE_URL`의 인증된 container gateway에서 제한 WebP로 재인코딩해 `available`로 전환한다. 운영 환경은 이미지 service URL이나 token이 없으면 publication handler를 조립하지 않고 fail-closed하며 이미지 서비스 자체도 token 없이 시작되지 않는다. 비운영 환경의 로컬 Sharp fallback은 raster만 처리한다. renderer 정책 밖의 정상 PSD는 source만 승격하고 `validated`를 유지한다. Google Vision이 명시적으로 활성화되면 `vault.file.available`과 `work.activated`가 최신 공개 WebP만 사용한 최초 Web Detection을 실행한다. provider 결과는 같은 Inbox handler에서 Detection·Outbox로 저장하고, service의 비정상 상태·응답·timeout은 Inbox·SQS 재시도 대상이 된다. 그 외 이벤트는 구조화 로그 경계로 처리한다.
 
 `VAULT_SOURCE_BUCKET`이 구성되면 Worker는 과거 `vault.file.verified` Outbox 이력도 별도로 polling한다. SQS와 backfill은 동일한 consumer 이름과 이벤트 ID로 Inbox receipt를 claim하므로 동시에 같은 이벤트를 발견해도 한쪽만 handler를 실행한다. 실패 이벤트는 설정된 지연 뒤 최대 횟수까지 다시 후보가 되고, 한도에 도달하면 운영자 확인을 위해 실패 receipt로 남는다. backfill 완료 전에는 해당 Outbox 이력을 보존해야 한다.
+
+`VAULT_SOURCE_BUCKET`과 `VAULT_PUBLIC_BUCKET`이 모두 구성되면 같은 방식으로 과거 `vault.file.validated` 이력도 publication 대상으로 polling한다. 두 backfill은 이벤트 유형이 다르고 동일한 Inbox 멱등 경계를 사용한다.
 
 S3 읽기·ClamAV 연결·timeout·프로토콜 또는 형식 검사 스트림 오류가 발생하면 handler가 실패한다. Inbox receipt는 `failed`와 attempts를 기록하고 SQS 메시지는 삭제하지 않는다. 재전달 시 파일이 해당 처리 전 상태면 다시 검사한다. 상태 저장 후 receipt 완료 전에 중단된 경우에는 이미 다음 상태로 전이된 파일을 재검사하지 않고 receipt만 완료한다. 구조 위반은 재시도 대상 장애가 아니라 결정적 `rejected` 결과다.
 
@@ -229,6 +258,8 @@ Inbox receipt는 정상적인 완료 후 중복 전달을 차단한다. handler�
 - Vault 격리 상태와 `vault.file.quarantined` 이벤트 원자 저장
 - Vault `verified`·악성 `rejected` 상태와 후속 이벤트 원자 저장
 - Vault 이미지 `validated`·구조 `rejected` 상태와 후속 이벤트 원자 저장
+- Vault source 승격·WebP 파생본 `available`과 후속 이벤트 원자 저장
+- source·파생본 S3 checksum·KMS 명령과 publication 재전달 멱등성
 - Vault handler 실패 시 SQS 잔류와 Inbox attempts 재시도
 - 이벤트 claim과 `published_at` 완료 기록
 - Outbox insert 실패 시 aggregate insert도 rollback

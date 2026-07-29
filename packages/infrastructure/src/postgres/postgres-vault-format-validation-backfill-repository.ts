@@ -43,7 +43,7 @@ export class PostgresVaultFormatValidationBackfillRepository
           LEFT JOIN consumer_event_receipts AS receipt
             ON receipt.consumer_name = $1
             AND receipt.event_id = event.id
-          WHERE event.event_type = 'vault.file.verified'
+          WHERE event.event_type = $6
             AND event.aggregate_type = 'vault_file'
             AND (
               receipt.event_id IS NULL
@@ -77,6 +77,7 @@ export class PostgresVaultFormatValidationBackfillRepository
           input.limit,
           input.retryDelayMs,
           input.maxAttempts,
+          input.eventType,
         ],
       );
 

@@ -19,8 +19,18 @@
 - PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF 제한 구조 검사
 - heap·timeout·페이지 상한이 적용된 PDF.js 격리 프로세스
 - non-root·read-only·무외부통신 PDF parser container와 streaming gateway
+- 검증된 source의 SHA-256 기반 불변 key 승격
+- JPEG·PNG·WebP·TIFF의 메타데이터 제거 WebP 파생본과 `available` 상태
+- PDF 첫 페이지의 제한 WebP 렌더링과 `available` 상태
+- 8-bit RGB·Gray·Indexed PSD composite의 제한 WebP 렌더링
+- non-root·read-only·무외부통신 파생본 decoder container와 streaming gateway
+- source·파생본 S3 bucket 분리와 데이터베이스 불변성 trigger
 - 업무 저장과 이벤트 기록을 원자적으로 묶는 Transactional Outbox
 - PostgreSQL Inbox 기반 소비자 이벤트 ID 멱등 처리
+- 공개 WebP 파생본만 전송하는 Google Cloud Vision Web Detection 어댑터
+- 탐지 결과의 full·partial·similar 정규화와 PostgreSQL 중복 병합
+- 작업공간·작품별 허용 도메인과 pending 탐지 자동 승인
+- 최근 24시간 기본 범위의 모니터링 실행 이력·운영 요약 API
 - 데이터베이스 미설정 시 사용하는 인메모리 저장소
 - Outbox claim·지수 백오프·JSON Lines/SQS 발행 워커
 - 스케줄러 프로세스 골격
@@ -143,6 +153,44 @@ CLAMAV_HOST=127.0.0.1 \
 pnpm start:worker
 ```
 
+검증된 source를 불변 key로 승격하고 raster 파생본을 생성하려면 별도 파생본 bucket을 함께 설정합니다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+AWS_REGION=ap-northeast-2 \
+INBOX_QUEUE_URL=https://sqs.ap-northeast-2.amazonaws.com/123456789012/dev-artist-guild-events \
+VAULT_SOURCE_BUCKET=dev-artist-guild-source-vault \
+VAULT_PUBLIC_BUCKET=dev-artist-guild-public-derivatives \
+VAULT_KMS_KEY_ID=alias/dev-artist-guild-vault \
+pnpm start:worker
+```
+
+JPEG·PNG·WebP·TIFF, PDF 첫 페이지와 지원되는 8-bit PSD composite는 최대 2,048px WebP로 재인코딩되어 `available`이 된다. CMYK·Lab·16/32-bit 등 렌더러 정책 밖의 정상 PSD는 source만 승격하고 `validated`를 유지한다.
+
+Google Cloud Vision Web Detection은 비용 발생을 막기 위해 명시적으로 활성화해야 한다. Application Default Credentials는 배포 환경에서 제공하며 credential 파일을 저장소에 커밋하지 않는다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+VAULT_PUBLIC_BUCKET=dev-artist-guild-public-derivatives \
+GOOGLE_VISION_WEB_DETECTION_ENABLED=true \
+GOOGLE_CLOUD_QUOTA_PROJECT=your-google-cloud-project \
+pnpm start:worker
+```
+
+활성 작품의 최신 `available` WebP만 공급자에게 전송한다. `vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 보완하며 원본 key·해시·파일명·작품 메타데이터는 요청에 포함하지 않는다.
+
+주기 재탐지는 integration event queue와 분리한 SQS 작업 queue를 사용한다. Worker와 Scheduler에 같은 `JOB_QUEUE_URL`을 설정하고 Scheduler를 명시적으로 활성화한다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+JOB_QUEUE_URL=https://sqs.ap-northeast-2.amazonaws.com/123456789012/dev-artist-guild-jobs \
+MONITORING_SCHEDULER_ENABLED=true \
+MONITORING_INTERVAL_MS=86400000 \
+pnpm start:scheduler
+```
+
+Worker는 동일 queue를 long polling하고 모든 이벤트·예약 작업을 `monitoring_runs` ledger로 멱등 처리한다.
+
 로컬 ClamAV는 loopback에만 노출되는 선택 profile로 실행할 수 있습니다.
 
 ```bash
@@ -170,6 +218,30 @@ pnpm start:worker
 
 ```bash
 curl http://127.0.0.1:4100/health
+```
+
+Sharp native decoder와 PDF 첫 페이지 renderer를 Worker와 분리하려면 이미지 샌드박스 profile을 실행합니다. parser·decoder는 internal network에만 연결되고, 제한된 streaming gateway만 loopback `4200`에 게시됩니다.
+
+```bash
+IMAGE_SANDBOX_AUTH_TOKEN=local-image-secret \
+docker compose --profile image-sandbox up -d --build image-sandbox image-sandbox-gateway
+```
+
+Worker에는 gateway URL과 같은 token을 전달합니다. 운영 환경은 `IMAGE_SANDBOX_SERVICE_URL` 또는 `IMAGE_SANDBOX_AUTH_TOKEN`이 없으면 publication handler를 구성하지 않고 fail-closed로 재시도하며, 이미지 서비스 자체도 token 없이 시작되지 않습니다. 비운영 환경만 로컬 Sharp fallback을 사용합니다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+VAULT_SOURCE_BUCKET=dev-artist-guild-source-vault \
+VAULT_PUBLIC_BUCKET=dev-artist-guild-public-derivatives \
+IMAGE_SANDBOX_SERVICE_URL=http://127.0.0.1:4200 \
+IMAGE_SANDBOX_AUTH_TOKEN=local-image-secret \
+pnpm start:worker
+```
+
+상태 확인:
+
+```bash
+curl http://127.0.0.1:4200/health
 ```
 
 실제 PostgreSQL 통합 테스트:
@@ -214,6 +286,20 @@ curl -X POST \
   http://127.0.0.1:4000/v1/detections
 ```
 
+모니터링 실행 이력과 같은 기간의 상태·처리량 요약을 조회할 수 있습니다.
+
+```bash
+curl \
+  -H 'x-workspace-id: local-workspace' \
+  'http://127.0.0.1:4000/v1/monitoring/runs?status=completed&limit=50'
+```
+
+```bash
+curl \
+  -H 'x-workspace-id: local-workspace' \
+  'http://127.0.0.1:4000/v1/monitoring/runs/summary'
+```
+
 OIDC 모드에서는 Bearer 토큰으로 작업공간을 만들고, 이후 업무 요청에 토큰과 작업공간 헤더를 함께 보냅니다.
 
 ```bash
@@ -246,6 +332,7 @@ curl -X POST \
 ```text
 apps/
 ├── api/          REST API와 모듈 조립
+├── image-sandbox/ 제한된 Sharp 변환 서비스·gateway
 ├── pdf-sandbox/  제한된 PDF.js parsing 서비스·gateway
 ├── web/          사용자 웹 애플리케이션
 ├── worker/       비동기 작업 런타임
@@ -268,23 +355,28 @@ docs/
 ├── vault-upload.md
 ├── vault-malware-scanning.md
 ├── vault-format-validation.md
+├── vault-publication.md
+├── monitoring-provider.md
+├── monitoring-operations.md
 └── implementation-skeleton.md
 
 deploy/
 ├── aws/
+│   ├── sqs-jobs.yaml
 │   ├── sqs-outbox.yaml
 │   └── s3-vault.yaml
+├── image-sandbox/
+│   └── Dockerfile
 └── pdf-sandbox/
     └── Dockerfile
 ```
 
 ## 다음 구현 순서
 
-1. source 불변 위치 이동과 공개용 파생본·`available` 전환
-2. 이미지 탐지 공급자 어댑터
-3. 허용 목록·증거 패키지·라이선스 도메인
-4. 추가 업무별 이벤트 handler와 운영 메트릭
-6. 데이터베이스 런타임 역할·백업·복구 자동화
+1. 공급자 과금 단위 원장과 검증 가능한 비용·health 지표
+2. 허용 목록 수정·소급 재분류와 라이선스 연동
+3. 증거 패키지·라이선스 도메인
+4. 데이터베이스 런타임 역할·백업·복구 자동화
 
 ## 문서
 
@@ -298,5 +390,9 @@ deploy/
 - [Identity & Tenant Isolation](./docs/identity-and-tenant-isolation.md)
 - [Vault 업로드·무결성](./docs/vault-upload.md)
 - [Vault 악성 파일 검사](./docs/vault-malware-scanning.md)
+- [공개 파생본 기반 이미지 탐지 공급자](./docs/monitoring-provider.md)
+- [모니터링 실행 이력과 운영 요약](./docs/monitoring-operations.md)
 - [Vault 이미지 제한 구조 검증](./docs/vault-format-validation.md)
+- [Vault 불변 원본·공개 파생본](./docs/vault-publication.md)
+- [공개 파생본 기반 이미지 탐지 공급자](./docs/monitoring-provider.md)
 - [구현 현황](./docs/implementation-skeleton.md)

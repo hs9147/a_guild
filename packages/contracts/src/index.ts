@@ -103,6 +103,7 @@ export interface UpdateWorkStatusRequest {
 export type VaultFileKind = "public" | "source";
 
 export type VaultFileStatus =
+  | "available"
   | "pending_upload"
   | "quarantined"
   | "verified"
@@ -123,7 +124,7 @@ export type VaultFileFailureCode =
 export interface CreateVaultUploadRequest {
   clientSha256: string;
   contentType: string;
-  fileKind: VaultFileKind;
+  fileKind: Extract<VaultFileKind, "source">;
   fileName: string;
   sizeBytes: number;
 }
@@ -133,6 +134,13 @@ export interface VaultFileResponse {
   clientSha256?: string;
   contentType: string;
   createdAt: string;
+  derivativeContentType?: string;
+  derivativeCreatedAt?: string;
+  derivativeHeight?: number;
+  derivativeProcessor?: string;
+  derivativeSha256?: string;
+  derivativeSizeBytes?: number;
+  derivativeWidth?: number;
   detectedContentType?: string;
   expectedSizeBytes: number;
   expiresAt: string;
@@ -147,6 +155,7 @@ export interface VaultFileResponse {
   malwareThreatName?: string;
   receivedAt?: string;
   sha256?: string;
+  sourceStoredAt?: string;
   status: VaultFileStatus;
   updatedAt: string;
   versionNumber: number;
@@ -290,5 +299,87 @@ export interface JobEnvelope<TPayload = unknown> {
 }
 
 export interface MonitorWorkPayload {
+  idempotencyKey?: string;
+  trigger?:
+    | "manual"
+    | "scheduled"
+    | "vault_file_available"
+    | "work_activated";
   workId: string;
+}
+
+export interface CreateMonitoringAllowlistEntryRequest {
+  domain: string;
+  includeSubdomains?: boolean;
+  note?: string;
+  workId?: string;
+}
+
+export interface MonitoringAllowlistEntryResponse {
+  createdAt: string;
+  domain: string;
+  id: string;
+  includeSubdomains: boolean;
+  note?: string;
+  updatedAt: string;
+  workId?: string;
+  workspaceId: string;
+}
+
+export interface ListMonitoringAllowlistEntriesResponse {
+  items: MonitoringAllowlistEntryResponse[];
+  nextCursor: null | string;
+}
+
+export type MonitoringRunTrigger =
+  | "manual"
+  | "scheduled"
+  | "vault_file_available"
+  | "work_activated";
+
+export type MonitoringRunStatus =
+  | "completed"
+  | "failed"
+  | "running"
+  | "skipped";
+
+export type MonitoringRunSkipReason =
+  | "derivative_unavailable"
+  | "derivative_unsupported"
+  | "work_not_active";
+
+export interface MonitoringRunResponse {
+  attemptCount: number;
+  derivativeFileId?: string;
+  errorCode?: string;
+  finishedAt?: string;
+  id: string;
+  idempotencyKey: string;
+  matchesReceived?: number;
+  provider: string;
+  recorded?: number;
+  skipReason?: MonitoringRunSkipReason;
+  startedAt: string;
+  status: MonitoringRunStatus;
+  trigger: MonitoringRunTrigger;
+  updatedAt: string;
+  workId: string;
+  workspaceId: string;
+}
+
+export interface ListMonitoringRunsResponse {
+  items: MonitoringRunResponse[];
+  nextCursor: null | string;
+}
+
+export interface MonitoringRunSummaryResponse {
+  averageDurationMs: number | null;
+  matchesReceived: number;
+  period: {
+    from: string;
+    to: string;
+  };
+  recorded: number;
+  statusCounts: Record<MonitoringRunStatus, number>;
+  total: number;
 }

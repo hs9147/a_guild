@@ -18,6 +18,16 @@
       "types": "./src/aws/sqs-outbox-consumer.ts",
       "import": "./dist/aws/sqs-outbox-consumer.js",
       "default": "./dist/aws/sqs-outbox-consumer.js"
+    },
+    "./aws/sqs-job-consumer": {
+      "types": "./src/aws/sqs-job-consumer.ts",
+      "import": "./dist/aws/sqs-job-consumer.js",
+      "default": "./dist/aws/sqs-job-consumer.js"
+    },
+    "./aws/sqs-job-queue": {
+      "types": "./src/aws/sqs-job-queue.ts",
+      "import": "./dist/aws/sqs-job-queue.js",
+      "default": "./dist/aws/sqs-job-queue.js"
     }
   },
   "scripts": {
@@ -31,8 +41,11 @@
     "@aws-sdk/client-s3": "^3.1095.0",
     "@aws-sdk/client-sqs": "^3.1095.0",
     "@aws-sdk/s3-request-presigner": "^3.1095.0",
+    "@napi-rs/canvas": "1.0.2",
+    "google-auth-library": "10.9.0",
     "pdfjs-dist": "6.1.200",
-    "pg": "^8.22.0"
+    "pg": "^8.22.0",
+    "sharp": "0.34.5"
   },
   "devDependencies": {
     "@types/pg": "^8.20.0"
