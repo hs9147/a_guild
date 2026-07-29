@@ -1,0 +1,46 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Artist Guild scheduled job queue and dead-letter queue
+
+Parameters:
+  EnvironmentName:
+    Type: String
+    Default: dev
+    AllowedPattern: "^[a-z0-9-]+$"
+
+Resources:
+  JobDeadLetterQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${EnvironmentName}-artist-guild-jobs-dlq"
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+      Tags:
+        - Key: application
+          Value: artist-guild
+        - Key: environment
+          Value: !Ref EnvironmentName
+
+  JobQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "${EnvironmentName}-artist-guild-jobs"
+      MessageRetentionPeriod: 345600
+      ReceiveMessageWaitTimeSeconds: 20
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt JobDeadLetterQueue.Arn
+        maxReceiveCount: 5
+      SqsManagedSseEnabled: true
+      VisibilityTimeout: 360
+      Tags:
+        - Key: application
+          Value: artist-guild
+        - Key: environment
+          Value: !Ref EnvironmentName
+
+Outputs:
+  JobDeadLetterQueueArn:
+    Value: !GetAtt JobDeadLetterQueue.Arn
+  JobQueueArn:
+    Value: !GetAtt JobQueue.Arn
+  JobQueueUrl:
+    Value: !Ref JobQueue

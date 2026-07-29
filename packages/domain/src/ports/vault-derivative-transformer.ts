@@ -9,6 +9,7 @@ export interface VaultDerivativeTransformResult {
 export interface VaultDerivativeTransformer {
   supports(contentType: string): boolean;
   transform(
+    contentType: string,
     source: AsyncIterable<Uint8Array>,
-  ): Promise<VaultDerivativeTransformResult>;
+  ): Promise<VaultDerivativeTransformResult | null>;
 }

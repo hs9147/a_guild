@@ -4,7 +4,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.2 |
+| 문서 버전 | v0.3 |
 | 작성일 | 2026-07-29 |
 | 문서 상태 | MVP 기준안 + Vault publication 구현 반영 |
 | 관련 기획 | [Artist Guild 제품 기획안](./artist-guild-product-plan.md) |
@@ -152,6 +152,8 @@ flowchart TB
         Worker["비동기 워커"]
         PdfIngress["PDF streaming ingress"]
         PdfParser["PDF parser sandbox"]
+        ImageIngress["Derivative streaming ingress"]
+        ImageDecoder["Raster·PDF·PSD derivative sandbox"]
     end
 
     subgraph Data["데이터 계층"]
@@ -188,6 +190,8 @@ flowchart TB
     Worker --> Source
     Worker --> PdfIngress
     PdfIngress --> PdfParser
+    Worker --> ImageIngress
+    ImageIngress --> ImageDecoder
     Worker --> Public
     Worker --> Evidence
     Worker --> DetectAPI
@@ -205,6 +209,8 @@ flowchart TB
 | 비동기 워커 | 파일 검사, 파생본, 탐지, 캡처, PDF, 알림 | 작업 중 임시 데이터 |
 | PDF streaming ingress | Worker의 PDF stream을 internal parser로 전달 | 없음 |
 | PDF parser sandbox | non-root·read-only·무외부통신 경계에서 제한 PDF.js 파싱 | `/tmp` 16 MiB |
+| Derivative streaming ingress | Worker의 raster·PDF·PSD stream과 인증 헤더를 internal parser로 전달 | 없음 |
+| Raster·PDF·PSD derivative sandbox | non-root·read-only·무외부통신 경계에서 제한 WebP 재인코딩 | `/tmp` 16 MiB |
 | PostgreSQL | 메타데이터, 관계, 상태, Outbox, 감사 인덱스 | 영속 |
 | 작업 큐 | 비동기 명령 전달, 재시도, DLQ | 단기 영속 |
 | 원본 저장소 | 비공개 원본과 버전 | 영속 |
@@ -440,6 +446,7 @@ sequenceDiagram
     participant Store as 원본 저장소
     participant Queue as 작업 큐
     participant Worker as 파일 워커
+    participant Decoder as 이미지 샌드박스
 
     User->>Web: 작품과 파일 정보 입력
     Web->>API: 업로드 세션 생성
@@ -454,7 +461,8 @@ sequenceDiagram
     Worker->>Store: 격리 객체 읽기
     Worker->>Worker: 악성·형식 제한 검사
     Worker->>Store: SHA-256 기반 불변 source copy
-    Worker->>Worker: raster 크기 제한·메타데이터 제거 재인코딩
+    Worker->>Decoder: raster·PDF·PSD stream + Content-Type
+    Decoder-->>Worker: 첫 이미지·첫 페이지 제한 WebP
     Worker->>Store: 별도 bucket에 WebP 파생본 저장
     Worker->>DB: source·파생본 hash와 available 원자 기록
     API-->>Web: 처리 상태 제공
@@ -468,8 +476,8 @@ sequenceDiagram
 - 새 파일은 격리 영역에 저장한 뒤 검사 완료 전 다운로드와 탐지를 금지한다.
 - 해시는 워커가 저장소에서 읽은 실제 객체를 기준으로 계산한다.
 - 클라이언트 계산 해시는 전송 오류 확인에 사용할 수 있지만 최종 기록으로 신뢰하지 않는다.
-- PSD·PDF 등 복합 파일의 미리보기 생성기는 별도 격리 환경에서 실행한다. 현재 구현은 두 형식의 source만 승격하고 파생본 생성을 보류한다.
-- 현재 JPEG·PNG·WebP·TIFF Sharp decoder는 Worker 안에서 실행하므로 전용 container 분리가 다음 보안 보강 항목이다.
+- PDF 첫 페이지 renderer와 PSD composite decoder는 JPEG·PNG·WebP·TIFF Sharp decoder와 같은 비루트·read-only container의 internal network에서 실행한다. Worker는 제한 gateway를 통해서만 인증된 stream을 전달하며 운영 환경에서 서비스가 없으면 fail-closed한다.
+- PSD는 8-bit RGB·Gray·Indexed composite와 Raw·RLE·ZIP·ZIP Prediction만 렌더링한다. CMYK·Lab·고 bit-depth 또는 자원 상한 밖의 정상 PSD는 source만 승격하고 `validated`를 유지한다.
 
 ### 7.3 저장소 분리
 
@@ -516,12 +524,12 @@ sequenceDiagram
 
 ```text
 DetectionProvider
-├── submit(asset, options)
-├── normalize(rawResponse)
-├── checkHealth()
-├── estimateCost(request)
-└── capabilities()
+└── search(publicDerivative)
 ```
+
+현재 `google-cloud-vision-web-v1` adapter가 Google ADC OAuth와 `WEB_DETECTION` REST 요청을 구현한다. Worker는 활성 작품의 최신 `available` 파일을 고르고 Public Derivative bucket에서 `image/webp`만 읽는다. 공급자 요청에는 원본 key·SHA-256, 파일명, 작품·작업공간 메타데이터를 포함하지 않는다.
+
+`vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 비용·health 지표는 후속 범위다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
 
 정규화 결과에는 다음 필드를 사용한다.
 
@@ -945,6 +953,7 @@ OpenTelemetry 호환 방식으로 로그, 메트릭과 트레이스를 연결한
 apps/
 ├── web/
 ├── api/
+├── image-sandbox/
 ├── pdf-sandbox/
 ├── worker/
 └── scheduler/

@@ -19,6 +19,10 @@ export const VAULT_FORMAT_BACKFILL_MIGRATION_ID =
   "012_vault_format_backfill";
 export const VAULT_PUBLICATION_MIGRATION_ID =
   "013_vault_publication";
+export const MONITORING_RUNS_MIGRATION_ID =
+  "014_monitoring_runs";
+export const MONITORING_RUN_CONCURRENCY_MIGRATION_ID =
+  "015_monitoring_run_concurrency";
 
 export const CORE_SCHEMA_SQL = `
 CREATE TABLE IF NOT EXISTS works (
@@ -860,4 +864,144 @@ CREATE TRIGGER vault_file_publication_immutability
 BEFORE UPDATE ON vault_files
 FOR EACH ROW
 EXECUTE FUNCTION enforce_vault_file_publication_immutability();
+`;
+
+export const MONITORING_RUNS_SQL = `
+CREATE TABLE IF NOT EXISTS monitoring_runs (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  work_id text NOT NULL,
+  provider text NOT NULL CHECK (
+    char_length(provider) BETWEEN 1 AND 100
+  ),
+  trigger text NOT NULL CHECK (
+    trigger IN (
+      'manual',
+      'scheduled',
+      'vault_file_available',
+      'work_activated'
+    )
+  ),
+  idempotency_key text NOT NULL CHECK (
+    char_length(idempotency_key) BETWEEN 1 AND 200
+  ),
+  status text NOT NULL CHECK (
+    status IN ('running', 'completed', 'skipped', 'failed')
+  ),
+  attempt_count integer NOT NULL DEFAULT 1 CHECK (
+    attempt_count > 0
+  ),
+  derivative_file_id text,
+  matches_received integer CHECK (
+    matches_received IS NULL OR matches_received >= 0
+  ),
+  recorded integer CHECK (
+    recorded IS NULL OR recorded >= 0
+  ),
+  skip_reason text CHECK (
+    skip_reason IS NULL OR skip_reason IN (
+      'derivative_unavailable',
+      'derivative_unsupported',
+      'work_not_active'
+    )
+  ),
+  error_code text CHECK (
+    error_code IS NULL OR char_length(error_code) BETWEEN 1 AND 100
+  ),
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (
+    workspace_id,
+    work_id,
+    provider,
+    idempotency_key
+  ),
+  FOREIGN KEY (workspace_id, work_id)
+    REFERENCES works (workspace_id, id)
+    ON DELETE CASCADE,
+  CONSTRAINT monitoring_runs_result_check CHECK (
+    (
+      status = 'running' AND
+      finished_at IS NULL AND
+      derivative_file_id IS NULL AND
+      matches_received IS NULL AND
+      recorded IS NULL AND
+      skip_reason IS NULL AND
+      error_code IS NULL
+    ) OR (
+      status = 'completed' AND
+      finished_at IS NOT NULL AND
+      derivative_file_id IS NOT NULL AND
+      matches_received IS NOT NULL AND
+      recorded IS NOT NULL AND
+      skip_reason IS NULL AND
+      error_code IS NULL
+    ) OR (
+      status = 'skipped' AND
+      finished_at IS NOT NULL AND
+      derivative_file_id IS NULL AND
+      matches_received IS NULL AND
+      recorded IS NULL AND
+      skip_reason IS NOT NULL AND
+      error_code IS NULL
+    ) OR (
+      status = 'failed' AND
+      finished_at IS NOT NULL AND
+      derivative_file_id IS NULL AND
+      matches_received IS NULL AND
+      recorded IS NULL AND
+      skip_reason IS NULL AND
+      error_code IS NOT NULL
+    )
+  )
+);
+
+CREATE INDEX IF NOT EXISTS monitoring_runs_work_finished_idx
+  ON monitoring_runs (
+    workspace_id,
+    work_id,
+    provider,
+    finished_at DESC
+  );
+
+CREATE INDEX IF NOT EXISTS monitoring_runs_active_idx
+  ON monitoring_runs (provider, updated_at ASC)
+  WHERE status IN ('running', 'failed');
+
+ALTER TABLE monitoring_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_runs FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_runs_workspace_isolation ON monitoring_runs
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+`;
+
+export const MONITORING_RUN_CONCURRENCY_SQL = `
+WITH ranked_running AS (
+  SELECT
+    id,
+    row_number() OVER (
+      PARTITION BY workspace_id, work_id, provider
+      ORDER BY updated_at DESC, id DESC
+    ) AS position
+  FROM monitoring_runs
+  WHERE status = 'running'
+)
+UPDATE monitoring_runs AS run
+SET
+  status = 'failed',
+  error_code = 'superseded_running_claim',
+  finished_at = run.updated_at
+FROM ranked_running AS ranked
+WHERE run.id = ranked.id
+  AND ranked.position > 1;
+
+CREATE UNIQUE INDEX IF NOT EXISTS monitoring_runs_single_active_idx
+  ON monitoring_runs (workspace_id, work_id, provider)
+  WHERE status = 'running';
 `;

@@ -84,7 +84,15 @@ export class VaultPublicationService {
     const source = await this.sourceObjects.readObject(
       storedSource.objectKey,
     );
-    const derivative = await transformer.transform(source);
+    const derivative = await transformer.transform(
+      storedSource.detectedContentType ?? "",
+      source,
+    );
+
+    if (!derivative) {
+      return storedSource;
+    }
+
     const objectKey = derivativeObjectKey(storedSource);
     const stored = await this.publicObjects.storeObject({
       body: derivative.body,

@@ -1,29 +1,36 @@
 import {
   IdempotentEventConsumer,
+  MonitoringExecutionService,
+  MonitoringService,
   OutboxDispatcher,
   VaultFormatValidationBackfill,
   VaultFormatValidationService,
   VaultMalwareScanService,
   VaultPublicationService,
+  WorkMonitoringService,
   type OutboxEventHandler,
   type OutboxPublisher,
 } from "@artist-guild/domain";
 import {
   ClamAvMalwareScanner,
   createPostgresPool,
+  GoogleCloudVisionWebProvider,
   JpegStructureValidator,
   PdfSandboxServiceValidator,
   PdfSandboxValidator,
   PostgresInboxRepository,
+  PostgresDetectionRepository,
+  PostgresMonitoringRunRepository,
   PostgresOutboxRepository,
   PostgresVaultFileRepository,
   PostgresVaultFormatValidationBackfillRepository,
+  PostgresWorkRepository,
   PngStructureValidator,
   PsdStructureValidator,
   RandomIdGenerator,
   runPostgresMigrations,
   S3VaultObjectStore,
-  SharpDerivativeTransformer,
+  SqsJobConsumer,
   SystemClock,
   TiffStructureValidator,
   WebpStructureValidator,
@@ -31,19 +38,20 @@ import {
 import { SqsOutboxConsumer } from "@artist-guild/infrastructure/aws/sqs-outbox-consumer";
 import { SqsOutboxPublisher } from "@artist-guild/infrastructure/aws/sqs-outbox-publisher";
 
-import { handleMonitorWork } from "./handlers/monitor-work.js";
+import { createMonitorWorkHandler } from "./handlers/monitor-work.js";
 import { createIntegrationEventHandler } from "./integration-event-handler.js";
 import { JsonLineOutboxPublisher } from "./outbox-publisher.js";
 import { WorkerRuntime } from "./runtime.js";
+import { createVaultDerivativeTransformer } from "./vault-derivative-transformer-factory.js";
 
 const pollIntervalMs = positiveInteger(
   process.env.WORKER_POLL_INTERVAL_MS,
   1_000,
 );
 const runtime = new WorkerRuntime();
-runtime.register("monitor.work.requested", handleMonitorWork);
 const databaseUrl = process.env.DATABASE_URL;
 const inboxQueueUrl = process.env.INBOX_QUEUE_URL;
+const jobQueueUrl = process.env.JOB_QUEUE_URL;
 const outboxPublisherName = process.env.OUTBOX_QUEUE_URL
   ? "sqs"
   : "json-lines";
@@ -53,6 +61,7 @@ const consumerName =
   process.env.INBOX_CONSUMER_NAME ?? "artist-guild-worker";
 let pool: ReturnType<typeof createPostgresPool> | undefined;
 let inboxPollingTimer: NodeJS.Timeout | undefined;
+let jobPollingTimer: NodeJS.Timeout | undefined;
 let outboxPollingTimer: NodeJS.Timeout | undefined;
 let vaultFormatBackfillPollingTimer:
   | NodeJS.Timeout
@@ -75,6 +84,25 @@ const vaultFormatValidationService = pool
 const vaultPublicationService = pool
   ? createVaultPublicationService(pool)
   : undefined;
+const monitoringExecutionService =
+  createMonitoringExecutionService(pool);
+runtime.register(
+  "monitor.work.requested",
+  monitoringExecutionService
+    ? createMonitorWorkHandler(monitoringExecutionService)
+    : async (job) => {
+        process.stdout.write(
+          `${JSON.stringify({
+            event: "monitor_work_skipped",
+            jobId: job.id,
+            reason: "provider_not_configured",
+            traceId: job.traceId,
+            workId: job.payload.workId,
+            workspaceId: job.workspaceId,
+          })}\n`,
+        );
+      },
+);
 const integrationEventHandler = createIntegrationEventHandler({
   log: (entry) => {
     process.stdout.write(`${JSON.stringify(entry)}\n`);
@@ -86,6 +114,9 @@ const integrationEventHandler = createIntegrationEventHandler({
     ? { vaultPublicationService }
     : {}),
   ...(vaultScanService ? { vaultScanService } : {}),
+  ...(monitoringExecutionService
+    ? { monitoringExecutionService }
+    : {}),
 });
 const integrationEventProcessor = pool
   ? createIntegrationEventProcessor(
@@ -100,6 +131,9 @@ const inboxConsumer =
         integrationEventProcessor,
       )
     : undefined;
+const jobConsumer = jobQueueUrl
+  ? createJobConsumer(jobQueueUrl)
+  : undefined;
 const vaultFormatBackfill =
   pool &&
   integrationEventProcessor &&
@@ -124,9 +158,17 @@ process.stdout.write(
     event: "worker_ready",
     handlers: ["monitor.work.requested"],
     inboxEnabled: Boolean(inboxConsumer),
+    jobQueueEnabled: Boolean(jobConsumer),
+    imageSandbox: vaultPublicationService
+      ? process.env.IMAGE_SANDBOX_SERVICE_URL?.trim()
+        ? "container"
+        : "local-process"
+      : "disabled",
     outboxEnabled: Boolean(dispatcher),
     outboxPublisher: dispatcher ? outboxPublisherName : "disabled",
     pollIntervalMs,
+    monitoringProvider:
+      monitoringExecutionService?.providerId ?? "disabled",
     vaultFormatBackfillEnabled: Boolean(vaultFormatBackfill),
     vaultScanEnabled: Boolean(vaultScanService),
     vaultPublicationEnabled: Boolean(vaultPublicationService),
@@ -150,6 +192,10 @@ if (dispatcher) {
 
 if (inboxConsumer) {
   scheduleInboxPoll(inboxConsumer, 0);
+}
+
+if (jobConsumer) {
+  scheduleJobPoll(jobConsumer, 0);
 }
 
 if (vaultFormatBackfill) {
@@ -255,6 +301,39 @@ function createInboxConsumer(
     },
     waitTimeSeconds: integerInRange(
       process.env.INBOX_WAIT_TIME_SECONDS,
+      20,
+      0,
+      20,
+    ),
+  });
+}
+
+function createJobConsumer(queueUrl: string): SqsJobConsumer {
+  return new SqsJobConsumer(queueUrl, runtime, {
+    ...(process.env.AWS_REGION
+      ? { region: process.env.AWS_REGION }
+      : {}),
+    ...(process.env.JOB_SQS_ENDPOINT
+      ? { endpoint: process.env.JOB_SQS_ENDPOINT }
+      : {}),
+    maxMessages: integerInRange(
+      process.env.JOB_MAX_MESSAGES,
+      10,
+      1,
+      10,
+    ),
+    onError: (error, message) => {
+      process.stderr.write(
+        `${JSON.stringify({
+          error:
+            error instanceof Error ? error.message : String(error),
+          event: "job_message_failed",
+          messageId: message.messageId,
+        })}\n`,
+      );
+    },
+    waitTimeSeconds: integerInRange(
+      process.env.JOB_WAIT_TIME_SECONDS,
       20,
       0,
       20,
@@ -569,6 +648,12 @@ function createVaultPublicationService(
     return undefined;
   }
 
+  const transformer = createVaultDerivativeTransformer();
+
+  if (!transformer) {
+    return undefined;
+  }
+
   return new VaultPublicationService(
     new PostgresVaultFileRepository(databasePool),
     createVaultObjectStore(
@@ -580,37 +665,106 @@ function createVaultPublicationService(
       process.env.VAULT_PUBLIC_KMS_KEY_ID ??
         process.env.VAULT_KMS_KEY_ID,
     ),
-    [
-      new SharpDerivativeTransformer({
-        maxDimension: positiveInteger(
-          process.env.DERIVATIVE_MAX_DIMENSION,
-          2_048,
-        ),
-        maxInputBytes: positiveInteger(
-          process.env.DERIVATIVE_MAX_INPUT_BYTES,
-          100 * 1024 * 1024,
-        ),
-        maxInputChannels: positiveInteger(
-          process.env.DERIVATIVE_MAX_INPUT_CHANNELS,
-          5,
-        ),
-        maxInputPixels: positiveInteger(
-          process.env.DERIVATIVE_MAX_INPUT_PIXELS,
-          100_000_000,
-        ),
-        maxOutputBytes: positiveInteger(
-          process.env.DERIVATIVE_MAX_OUTPUT_BYTES,
-          16 * 1024 * 1024,
-        ),
-        timeoutMs: positiveInteger(
-          process.env.DERIVATIVE_TIMEOUT_MS,
-          30_000,
-        ),
-      }),
-    ],
+    [transformer],
     {
       clock: new SystemClock(),
       ids: new RandomIdGenerator(),
+    },
+  );
+}
+
+function createMonitoringExecutionService(
+  databasePool:
+    | ReturnType<typeof createPostgresPool>
+    | undefined,
+): MonitoringExecutionService | undefined {
+  if (
+    process.env.GOOGLE_VISION_WEB_DETECTION_ENABLED
+      ?.trim()
+      .toLowerCase() !== "true"
+  ) {
+    return undefined;
+  }
+
+  if (!databasePool) {
+    throw new Error(
+      "Google Vision 모니터링에는 DATABASE_URL이 필요합니다.",
+    );
+  }
+
+  const publicBucket = process.env.VAULT_PUBLIC_BUCKET?.trim();
+
+  if (!publicBucket) {
+    throw new Error(
+      "Google Vision 모니터링에는 VAULT_PUBLIC_BUCKET이 필요합니다.",
+    );
+  }
+
+  const works = new PostgresWorkRepository(databasePool);
+  const detections = new PostgresDetectionRepository(databasePool);
+  const files = new PostgresVaultFileRepository(databasePool);
+  const dependencies = {
+    clock: new SystemClock(),
+    ids: new RandomIdGenerator(),
+  };
+  const provider = new GoogleCloudVisionWebProvider({
+    ...(process.env.GOOGLE_CLOUD_QUOTA_PROJECT?.trim()
+      ? {
+          quotaProject:
+            process.env.GOOGLE_CLOUD_QUOTA_PROJECT.trim(),
+        }
+      : {}),
+    ...(process.env.GOOGLE_VISION_ENDPOINT?.trim()
+      ? { endpoint: process.env.GOOGLE_VISION_ENDPOINT.trim() }
+      : {}),
+    maxInputBytes: positiveInteger(
+      process.env.GOOGLE_VISION_MAX_INPUT_BYTES,
+      7 * 1024 * 1024,
+    ),
+    maxNormalizedResults: positiveInteger(
+      process.env.GOOGLE_VISION_MAX_NORMALIZED_RESULTS,
+      100,
+    ),
+    maxResponseBytes: positiveInteger(
+      process.env.GOOGLE_VISION_MAX_RESPONSE_BYTES,
+      4 * 1024 * 1024,
+    ),
+    maxResults: positiveInteger(
+      process.env.GOOGLE_VISION_MAX_RESULTS,
+      50,
+    ),
+    timeoutMs: positiveInteger(
+      process.env.GOOGLE_VISION_TIMEOUT_MS,
+      30_000,
+    ),
+  });
+  const monitoring = new MonitoringService(
+    works,
+    detections,
+    dependencies,
+  );
+
+  const target = new WorkMonitoringService(
+    works,
+    files,
+    createVaultObjectStore(
+      publicBucket,
+      process.env.VAULT_PUBLIC_KMS_KEY_ID ??
+        process.env.VAULT_KMS_KEY_ID,
+    ),
+    provider,
+    monitoring,
+  );
+
+  return new MonitoringExecutionService(
+    target,
+    new PostgresMonitoringRunRepository(databasePool),
+    dependencies,
+    {
+      leaseDurationMs: positiveInteger(
+        process.env.MONITORING_RUN_LEASE_DURATION_MS,
+        5 * 60_000,
+      ),
     },
   );
 }
@@ -731,6 +885,16 @@ function scheduleInboxPoll(
   );
 }
 
+function scheduleJobPoll(
+  consumer: SqsJobConsumer,
+  delayMs: number,
+): void {
+  jobPollingTimer = setTimeout(
+    () => void pollJobs(consumer),
+    delayMs,
+  );
+}
+
 function scheduleVaultFormatBackfillPoll(
   backfill: VaultFormatValidationBackfill,
   delayMs: number,
@@ -775,6 +939,34 @@ async function pollInbox(
   } finally {
     if (!shuttingDown) {
       scheduleInboxPoll(consumer, pollIntervalMs);
+    }
+  }
+}
+
+async function pollJobs(
+  consumer: SqsJobConsumer,
+): Promise<void> {
+  try {
+    const result = await consumer.poll();
+
+    if (result.received > 0) {
+      process.stdout.write(
+        `${JSON.stringify({
+          event: "job_batch_consumed",
+          ...result,
+        })}\n`,
+      );
+    }
+  } catch (error) {
+    process.stderr.write(
+      `${JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+        event: "job_poll_failed",
+      })}\n`,
+    );
+  } finally {
+    if (!shuttingDown) {
+      scheduleJobPoll(consumer, pollIntervalMs);
     }
   }
 }
@@ -884,6 +1076,10 @@ async function shutdown(signal: string): Promise<void> {
     clearTimeout(inboxPollingTimer);
   }
 
+  if (jobPollingTimer) {
+    clearTimeout(jobPollingTimer);
+  }
+
   if (vaultFormatBackfillPollingTimer) {
     clearTimeout(vaultFormatBackfillPollingTimer);
   }
@@ -897,6 +1093,7 @@ async function shutdown(signal: string): Promise<void> {
   }
 
   inboxConsumer?.close();
+  jobConsumer?.close();
   await pool?.end();
   process.stdout.write(
     `${JSON.stringify({ event: "worker_stopped", signal })}\n`,

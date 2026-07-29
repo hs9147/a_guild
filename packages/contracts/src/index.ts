@@ -299,5 +299,11 @@ export interface JobEnvelope<TPayload = unknown> {
 }
 
 export interface MonitorWorkPayload {
+  idempotencyKey?: string;
+  trigger?:
+    | "manual"
+    | "scheduled"
+    | "vault_file_available"
+    | "work_activated";
   workId: string;
 }

@@ -2,9 +2,9 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v2.0 |
+| 문서 버전 | v2.1 |
 | 기준일 | 2026-07-29 |
-| 상태 | 업로드·격리·보안 검사, 불변 source 승격과 raster 파생본 완료 |
+| 상태 | 업로드·격리·보안 검사, 불변 source 승격과 raster·PDF·PSD 파생본 완료 |
 | 운영 저장소 | Amazon S3 호환 비공개 bucket |
 | 데이터 상태 | `pending_upload → quarantined → verified → validated → available` 또는 `rejected` |
 
@@ -30,6 +30,8 @@
 - 과거 `vault.file.verified` Outbox 이력 자동 backfill
 - SHA-256을 포함한 결정적 key로 source server-side copy
 - JPEG·PNG·WebP·TIFF 첫 이미지의 최대 2,048px WebP 재인코딩
+- PDF 첫 페이지의 최대 2,048px WebP 제한 렌더링
+- 8-bit RGB·Gray·Indexed PSD composite의 최대 2,048px WebP 제한 렌더링
 - 메타데이터 제거, 파생본 checksum·크기·치수·처리기 기록
 - source·파생본 기록의 데이터베이스 불변성 trigger
 - 과거 `vault.file.validated` Outbox 이력 publication backfill
@@ -50,7 +52,7 @@ sequenceDiagram
     participant Outbox as Outbox Worker
     participant ClamAV
     participant Parser as Format Parser
-    participant Codec as Raster Codec
+    participant Codec as Image Sandbox
     participant Public as Derivative Vault
 
     Client->>API: POST 작품 upload session
@@ -75,11 +77,11 @@ sequenceDiagram
                 alt valid
                     Outbox->>DB: validated + vault.file.validated
                     Outbox->>Store: quarantine → immutable source copy
-                    alt JPEG·PNG·WebP·TIFF
-                        Outbox->>Codec: bounded WebP 재인코딩
+                    alt JPEG·PNG·WebP·TIFF·PDF·지원 PSD
+                        Outbox->>Codec: bounded raster·PSD decode 또는 PDF 첫 페이지 render
                         Outbox->>Public: 파생본 checksum PUT
                         Outbox->>DB: available + vault.file.available
-                    else PSD·PDF
+                    else renderer 정책 밖의 정상 PSD
                         Outbox->>DB: validated 유지
                     end
                 else trailing bytes
@@ -124,7 +126,7 @@ sequenceDiagram
 | `file_structure_invalid` | 이미지 구조·순서·padding·자원 상한 위반 |
 | `polyglot_suspected` | 명확한 이미지 종결 또는 PDF `%%EOF` 뒤에 다른 바이트가 존재함 |
 
-`validated`를 포함해 공개 파생본이 완성되기 전에는 다운로드 URL이나 외부 탐지 입력을 제공하지 않는다. PSD·PDF는 현재 안전한 전용 렌더러가 없어 source만 승격하고 `validated`에 머문다.
+`validated`를 포함해 공개 파생본이 완성되기 전에는 다운로드 URL이나 외부 탐지 입력을 제공하지 않는다. PDF 첫 페이지와 지원되는 8-bit PSD composite는 제한 WebP가 생성되면 `available`이 된다. PSD의 CMYK·Lab·고 bit-depth 등 renderer 정책 밖의 정상 파일은 source만 승격하고 `validated`에 머문다.
 
 ## 4. 지원 정책
 
@@ -149,7 +151,7 @@ magic bytes 검사는 1차 형식 식별이며 ClamAV는 알려진 악성 시그
 quarantine/{workspaceId}/{workId}/{fileId}
 ```
 
-형식 검증을 통과한 source는 다음 불변 key로 복사된다. 지원 raster 파생본은 별도 bucket의 결정적 key에 기록된다.
+형식 검증을 통과한 source는 다음 불변 key로 복사된다. 지원 raster·PDF·PSD 파생본은 별도 bucket의 결정적 key에 기록된다.
 
 ```text
 source/{workspaceId}/{workId}/{fileId}/{sha256}
@@ -257,11 +259,13 @@ API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KM
 - PSD header·resource·layer/mask·raw/RLE/ZIP composite 경계 검사
 - PDF xref·catalog·page operator 격리 파싱과 능동 콘텐츠 거부
 - PDF 프로세스 heap·timeout·페이지·operator 상한과 container 자원·권한·network 격리
+- 이미지 sandbox 인증·streaming 계약과 Sharp container 자원·권한·network 격리
 - 지원 형식 검사 성공의 `validated` 전환과 멱등성
 - source 불변 key 승격과 checksum 검증
 - raster WebP 파생본의 2,048px·byte·pixel·timeout 상한과 메타데이터 제거
 - 파생본 저장 성공의 `available` 전환과 재전달 멱등성
-- PSD·PDF의 source 승격 후 `validated` 유지
+- PDF 첫 페이지와 PSD composite renderer의 `available` 전환
+- PSD Raw·RLE·ZIP·ZIP Prediction decode, Indexed palette·Gray alpha와 정책 제외 시 `validated` 유지
 - 과거 verified 이벤트의 실패 지연·최대 시도와 동시 Worker claim
 - 파서 스트림 오류 시 `verified` 유지와 메시지 재시도
 - API 직접 업로드·완료·목록 흐름
@@ -273,10 +277,9 @@ API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KM
 
 ## 10. 다음 단계
 
-1. Sharp decoder 전용 container 격리
-2. PSD·PDF 제한 renderer
-3. 공개 파생본만 사용하는 탐지 공급자 어댑터
-4. 실패 업로드 정리와 감사 이벤트
+1. 허용 목록과 탐지 결과 자동 분류
+2. 실패 업로드 정리와 감사 이벤트
+3. 이미지 sandbox 운영 지표와 파생본 재생성 정책
 
 ## 11. 참고
 

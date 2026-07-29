@@ -75,8 +75,15 @@ export class SharpDerivativeTransformer
   }
 
   async transform(
+    contentType: string,
     source: AsyncIterable<Uint8Array>,
   ): Promise<VaultDerivativeTransformResult> {
+    if (!this.supports(contentType)) {
+      throw new Error(
+        "공개 파생본 변환기가 지원하지 않는 Content-Type입니다.",
+      );
+    }
+
     const input = await readBounded(source, this.maxInputBytes);
     const metadata = await sharp(input, {
       animated: false,

@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.17 |
+| 문서 버전 | v0.22 |
 | 기준일 | 2026-07-29 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
@@ -14,19 +14,19 @@
 
 > 작품 생성 → 원본 업로드·격리·해시·악성·형식 검사 → 불변 source·공개 파생본 → 작품 활성화 → 탐지 결과 정규화·중복 제거 → 사용자 판정 → 사건 생성 → 이벤트 발행
 
-`DATABASE_URL`을 설정하면 PostgreSQL에 업무·Vault 상태가 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. OIDC를 설정하면 Workspace Membership과 역할을 검증한다. S3 설정 시 원본을 직접 업로드하고 실제 저장 바이트의 SHA-256과 magic bytes 기반 MIME을 계산한다. Worker는 격리 이벤트를 받아 S3 객체를 ClamAV로 스트리밍하고 장애 시 SQS로 재시도한다. 허용된 6개 형식은 clean 판정 뒤 제한 구조 검사를 수행하며 WebP는 정적·애니메이션을 모두 지원한다. PDF는 heap·timeout 상한이 있는 PDF.js 자식 프로세스를 전용 non-root·read-only container에서 실행하고 page operator까지 파싱한다. 로컬 개발에는 기존 프로세스 fallback도 유지한다. 과거 `vault.file.verified` Outbox 이벤트도 동일한 Inbox claim으로 backfill한다. 검증된 source는 SHA-256 기반 불변 key로 승격되고 JPEG·PNG·WebP·TIFF는 메타데이터 없는 제한 WebP 파생본으로 저장된다. 실제 탐지 공급자, 외부 발송과 라이선스는 아직 구현되지 않았다.
+`DATABASE_URL`을 설정하면 PostgreSQL에 업무·Vault 상태가 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. OIDC를 설정하면 Workspace Membership과 역할을 검증한다. S3 설정 시 원본을 직접 업로드하고 실제 저장 바이트의 SHA-256과 magic bytes 기반 MIME을 계산한다. Worker는 격리 이벤트를 받아 S3 객체를 ClamAV로 스트리밍하고 장애 시 SQS로 재시도한다. 허용된 6개 형식은 clean 판정 뒤 제한 구조 검사를 수행하며 WebP는 정적·애니메이션을 모두 지원한다. PDF는 heap·timeout 상한이 있는 PDF.js 자식 프로세스를 전용 non-root·read-only container에서 실행하고 page operator까지 파싱한다. 검증된 source는 SHA-256 기반 불변 key로 승격되고 JPEG·PNG·WebP·TIFF 첫 이미지, PDF 첫 페이지와 지원되는 8-bit PSD composite는 별도 non-root·read-only Image Sandbox에서 메타데이터 없는 제한 WebP 파생본으로 저장된다. Google Cloud Vision Web Detection adapter는 활성 작품의 최신 공개 WebP만 전송하고 full·partial·similar 결과를 기존 Detection 모델에 저장한다. 두 sandbox 모두 internal network의 parser와 제한 gateway를 분리하며 로컬 개발 fallback은 raster만 Worker 프로세스에서 처리한다. 외부 발송과 라이선스는 아직 구현되지 않았다.
 
 ### 1.1 구현 규모
 
 | 항목 | 현재 수량 |
 | --- | ---: |
-| 실행 애플리케이션 | 5개: Web, API, Worker, Scheduler, PDF Sandbox |
+| 실행 애플리케이션 | 6개: Web, API, Worker, Scheduler, PDF Sandbox, Image Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
 | HTTP API | 19개: 시스템 2개, Identity 4개, Vault 4개, 업무 9개 |
 | 핵심 도메인 모델 | 5개: Workspace, Work, VaultFile, Detection, RightsCase |
 | PostgreSQL 테이블 | Identity·업무·Vault·Outbox·Inbox 9개 + 마이그레이션 이력 1개 |
 | 마이그레이션 | 13개 |
-| 기본 자동 테스트 | 136개 통과 |
+| 기본 자동 테스트 | 183개 통과 |
 | PostgreSQL 통합 테스트 | 7개 통과 |
 
 ## 2. 구현 범위
@@ -45,14 +45,15 @@
 | API | 완료 | Identity, Vault 업로드, 작품·탐지·사건 흐름 |
 | 도메인 | 완료 | Workspace 역할, Work, VaultFile, Detection, RightsCase 규칙 |
 | 저장소 | 완료 | PostgreSQL 어댑터, 마이그레이션, 인메모리 폴백 |
-| 워커 | 부분 구현 | Outbox·Inbox, SQS 재시도와 Vault 검사·source 승격·raster 파생본 handler·verified/validated backfill |
+| 워커 | 부분 구현 | Outbox·Inbox·Job SQS, Vault 검사·publication·Google Vision 최초·주기 탐지 handler와 verified/validated backfill |
 | PDF Sandbox | 완료 | streaming HTTP 계약, PDF.js 자식 격리, 제한 gateway와 container 자원·권한·network 경계 |
-| 스케줄러 | 골격 | 정기 작업 메시지 생성 |
+| Image Sandbox | 완료 | Sharp raster·PDF.js 첫 페이지·제한 PSD composite streaming 계약, 메타데이터 제거 WebP 변환, 제한 gateway와 container 자원·권한·network 경계 |
+| 스케줄러 | 부분 구현 | PostgreSQL 주기 후보 조회, SQS 작업 발행, 실패·lease backoff |
 | 공통 계약 | 완료 | API DTO, 상태값, 오류, 작업 메시지 |
-| PostgreSQL | 완료 | Identity·업무·Vault·Outbox 영속화, RLS와 통합 테스트 |
+| PostgreSQL | 완료 | Identity·업무·Vault·Outbox·탐지 실행 ledger 영속화, RLS와 통합 테스트 |
 | 비동기 이벤트 | 부분 구현 | 원자 저장, SQS·DLQ, 완료 중복 제거와 Vault handler; 추가 업무 handler 예정 |
-| Vault | 부분 구현 | 서명 PUT, 해시·ClamAV·6개 형식 제한 파서, 불변 source와 JPEG·PNG·WebP·TIFF 파생본 완료; PSD·PDF renderer 예정 |
-| Monitoring | 부분 구현 | 정규화·중복 제거·판정 완료, 실제 공급자 연동 예정 |
+| Vault | 부분 구현 | 서명 PUT, 해시·ClamAV·6개 형식 제한 파서, 불변 source와 JPEG·PNG·WebP·TIFF·PDF·지원 PSD 파생본 완료 |
+| Monitoring | 부분 구현 | Google Vision Web Detection, 공개 파생본 입력·실행 ledger·주기 scheduler·정규화·중복 제거 완료; 허용 목록 예정 |
 | Case | 부분 구현 | 전환·상태·타임라인 완료, 증거·승인·발송 예정 |
 | Licensing | 예정 | 구조화된 조건·문서 |
 | 인증 | 완료 | OIDC JWT 검증, Workspace Membership, RBAC와 운영 fail-closed |
@@ -169,6 +170,7 @@ flowchart LR
     Worker["apps/worker"]
     Scheduler["apps/scheduler"]
     PdfSandbox["apps/pdf-sandbox"]
+    ImageSandbox["apps/image-sandbox"]
     Contracts["packages/contracts"]
     Domain["packages/domain"]
     Infra["packages/infrastructure"]
@@ -181,8 +183,11 @@ flowchart LR
     Worker --> Domain
     Worker --> Infra
     Worker --> PdfSandbox
+    Worker --> ImageSandbox
     PdfSandbox --> Domain
     PdfSandbox --> Infra
+    ImageSandbox --> Domain
+    ImageSandbox --> Infra
     Scheduler --> Contracts
     Scheduler --> Domain
     Scheduler --> Infra
@@ -206,13 +211,14 @@ flowchart LR
 | 웹 대시보드 | `apps/web/app/` |
 | 워커·스케줄러 | `apps/worker/`, `apps/scheduler/` |
 | PDF 격리 서비스 | `apps/pdf-sandbox/`, `deploy/pdf-sandbox/` |
+| 이미지 격리 서비스 | `apps/image-sandbox/`, `deploy/image-sandbox/` |
 
 ## 7. 검증
 
 | 검증 | 결과 | 포함 범위 |
 | --- | --- | --- |
-| `pnpm typecheck` | 통과 | 전체 8개 workspace 프로젝트 |
-| `pnpm test` | 136개 통과 | Domain, Identity, Vault 검사·불변 source·raster WebP·PDF container·backfill, API, Worker, S3·SQS 어댑터 |
+| `pnpm typecheck` | 통과 | 전체 9개 workspace 프로젝트 |
+| `pnpm test` | 183개 통과 | Domain, Identity, Vault 검사·불변 source·raster/PDF/PSD WebP, Google Vision·실행 ledger·scheduler 계약, PDF·Image container·backfill, API, Worker, S3·이벤트/작업 SQS 어댑터 |
 | `pnpm build` | 통과 | Next.js 프로덕션 빌드와 전체 TypeScript 빌드 |
 | `pnpm test:postgres` | 7개 통과 | 핵심 흐름·Identity·Vault·메시징·backfill 동시 claim·RLS |
 | API 스모크 테스트 | 통과 | 생성·활성화·탐지·판정·사건·상태 |
@@ -254,6 +260,9 @@ flowchart LR
 - 파서 장애의 `verified` 유지와 이벤트 재시도
 - 불변 source checksum copy와 publication 재전달 멱등성
 - raster WebP 메타데이터 제거·크기 제한과 `available` 전환
+- PDF 첫 페이지 2×·2,048px·render 픽셀·입출력·timeout 상한과 `available` 전환
+- 이미지 sandbox 인증·streaming 응답 계약·동시 실행 제한·운영 fail-closed
+- 이미지 decoder container의 비루트·read-only·capability 제거·internal network 격리
 - PostgreSQL source·파생본 round trip과 불변성 trigger
 - PostgreSQL 마이그레이션과 타임라인 재구성
 - Outbox claim, 성공 완료와 실패 지수 백오프
@@ -274,7 +283,7 @@ API는 저장소 인터페이스만 사용한다. `DATABASE_URL`이 있으면 Po
 
 ### 작업 큐
 
-Worker는 PostgreSQL Outbox를 polling하고 로컬에서는 JSON Lines, `OUTBOX_QUEUE_URL`이 있으면 SQS로 발행한다. `INBOX_QUEUE_URL`이 있으면 long polling으로 메시지를 받아 consumer receipt를 claim하고, 성공 또는 완료 중복만 삭제한다. 별도 backfill poller는 과거 `vault.file.verified` Outbox 이벤트를 같은 consumer receipt로 처리하므로 SQS와 경쟁해도 handler는 한 번만 실행된다. 표준 SQS queue와 DLQ CloudFormation도 제공한다. 실제 추가 업무 handler는 남아 있으며 스케줄러의 인메모리 큐도 프로세스 사이를 연결하지 않는다.
+Worker는 PostgreSQL Outbox를 polling하고 로컬에서는 JSON Lines, `OUTBOX_QUEUE_URL`이 있으면 SQS로 발행한다. `INBOX_QUEUE_URL`이 있으면 integration event를, `JOB_QUEUE_URL`이 있으면 scheduler 작업을 각각 long polling한다. 이벤트는 consumer receipt를, 탐지 작업은 PostgreSQL `monitoring_runs`의 작품·공급자·멱등 키를 claim하며 성공한 메시지만 삭제한다. 별도 backfill poller는 과거 `vault.file.verified` Outbox 이벤트를 같은 consumer receipt로 처리한다. 이벤트 queue와 작업 queue 각각의 SQS·DLQ CloudFormation을 제공한다.
 
 ### 인증
 
@@ -286,7 +295,9 @@ PostgreSQL 업무 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 
 
 클라이언트 원본은 무작위 격리 key로 직접 업로드하고 완료 시 저장소에서 다시 읽어 SHA-256을 계산한다. 스트림 앞 16바이트로 지원 형식을 판별하며 client checksum, 선언 크기·Content-Type·판별 MIME이 다르면 거부한다. 공개 파생본은 서버만 생성한다. S3 bucket은 source·파생본을 분리하고 KMS·버전 관리·공개 차단·수명주기 CloudFormation을 제공한다.
 
-무결성과 magic bytes를 통과하면 `quarantined`, ClamAV까지 통과하면 `verified`다. 허용된 PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF는 제한 구조 preflight까지 통과하면 `validated`다. 새 이벤트와 기존 verified 이벤트 backfill은 같은 Inbox 임대를 공유한다. PDF는 설정에 따라 전용 container 또는 로컬 자식 프로세스에서 검사한다. 검증된 source는 checksum을 확인해 불변 key로 승격하며 JPEG·PNG·WebP·TIFF 첫 이미지는 메타데이터 없는 최대 2,048px WebP로 재인코딩한 뒤 `available`로 전환한다. PSD·PDF는 전용 renderer가 없어 source 승격 뒤 `validated`에 머문다. 스캐너·객체 스트림·PDF 서비스·파생본 처리 장애는 처리 전 상태를 보존하고 receipt를 실패 처리한다.
+무결성과 magic bytes를 통과하면 `quarantined`, ClamAV까지 통과하면 `verified`다. 허용된 PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF는 제한 구조 preflight까지 통과하면 `validated`다. 새 이벤트와 기존 verified 이벤트 backfill은 같은 Inbox 임대를 공유한다. PDF는 설정에 따라 전용 container 또는 로컬 자식 프로세스에서 검사한다. 검증된 source는 checksum을 확인해 불변 key로 승격하며 JPEG·PNG·WebP·TIFF 첫 이미지, PDF 첫 페이지와 8-bit RGB·Gray·Indexed PSD composite는 인증된 이미지 sandbox에서 메타데이터 없는 최대 2,048px WebP로 재인코딩한 뒤 `available`로 전환한다. 운영 환경은 이미지 서비스가 없으면 publication handler를 구성하지 않는 fail-closed 정책이고, 비운영 환경의 로컬 Sharp fallback은 raster만 처리한다. renderer 정책 밖의 정상 PSD는 source 승격 뒤 `validated`에 머문다. 스캐너·객체 스트림·sandbox·파생본 처리 장애는 처리 전 상태를 보존하고 receipt를 실패 처리한다.
+
+Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, `work.activated` 또는 주기 SQS 작업이 활성 작품의 최신 WebP 파생본을 Public Derivative bucket에서 읽어 Web Detection에 전달한다. 원본 key·해시·파일명과 테넌트 메타데이터는 공급자 요청에 포함하지 않는다. 결과는 page·image URL을 `exact`, `partial`, `similar`로 정규화하고 기존 PostgreSQL Detection·Outbox 경계로 저장한다. 모든 경로는 실행 ledger에 `running`, `completed`, `skipped`, `failed`와 시도 횟수를 남기며 완료 멱등 키와 유효 lease의 중복 실행을 차단한다.
 
 ### UI
 
@@ -294,13 +305,12 @@ PostgreSQL 업무 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 
 
 ## 9. 다음 마일스톤
 
-`Derivative Sandbox & Monitoring Adapter`를 다음 마일스톤으로 권장한다.
+`Monitoring Schedule & Allowlist`를 다음 마일스톤으로 권장한다.
 
-1. Sharp native decoder의 non-root·read-only container 격리
-2. PSD·PDF 전용 제한 renderer
-3. 실제 이미지 탐지 공급자 어댑터
-4. 허용 목록과 탐지 결과 자동 분류
-5. 추가 업무 handler와 운영 메트릭
+1. 허용 목록과 탐지 결과 자동 분류
+2. 실행 이력 조회 API와 공급자 비용·health 지표
+3. 추가 업무 handler와 sandbox 운영 메트릭
+4. 파생본 보존·재생성 정책
 
 데이터베이스 런타임 역할 자동 구성, 백업·복구와 권한 회귀 테스트는 배포 기반 작업과 함께 진행한다.
 
@@ -317,3 +327,4 @@ PostgreSQL 업무 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 
 - [Vault 업로드·무결성](./vault-upload.md)
 - [Vault 악성 파일 검사](./vault-malware-scanning.md)
 - [Vault 불변 원본·공개 파생본](./vault-publication.md)
+- [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)

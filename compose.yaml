@@ -95,6 +95,107 @@ services:
         soft: 1024
         hard: 1024
 
+  image-sandbox:
+    build:
+      context: .
+      dockerfile: deploy/image-sandbox/Dockerfile
+    image: artist-guild/image-sandbox:local
+    profiles: ["image-sandbox"]
+    environment:
+      DERIVATIVE_MAX_DIMENSION: ${DERIVATIVE_MAX_DIMENSION:-2048}
+      DERIVATIVE_MAX_INPUT_BYTES: ${DERIVATIVE_MAX_INPUT_BYTES:-104857600}
+      DERIVATIVE_MAX_INPUT_CHANNELS: ${DERIVATIVE_MAX_INPUT_CHANNELS:-5}
+      DERIVATIVE_MAX_INPUT_PIXELS: ${DERIVATIVE_MAX_INPUT_PIXELS:-100000000}
+      DERIVATIVE_MAX_OUTPUT_BYTES: ${DERIVATIVE_MAX_OUTPUT_BYTES:-16777216}
+      DERIVATIVE_TIMEOUT_MS: ${DERIVATIVE_TIMEOUT_MS:-30000}
+      IMAGE_SANDBOX_AUTH_TOKEN: ${IMAGE_SANDBOX_AUTH_TOKEN:-}
+      IMAGE_SANDBOX_HOST: 0.0.0.0
+      IMAGE_SANDBOX_MAX_CONCURRENCY: ${IMAGE_SANDBOX_MAX_CONCURRENCY:-1}
+      IMAGE_SANDBOX_PORT: 4200
+      PDF_DERIVATIVE_MAX_RENDER_PIXELS: ${PDF_DERIVATIVE_MAX_RENDER_PIXELS:-16777216}
+      PDF_DERIVATIVE_RENDER_SCALE: ${PDF_DERIVATIVE_RENDER_SCALE:-2}
+      PDF_MAX_IMAGE_PIXELS: ${PDF_MAX_IMAGE_PIXELS:-100000000}
+      PDF_MAX_PAGE_DIMENSION: ${PDF_MAX_PAGE_DIMENSION:-20000}
+      PDF_MAX_PAGES: ${PDF_MAX_PAGES:-500}
+      PSD_DERIVATIVE_MAX_DECODED_BYTES: ${PSD_DERIVATIVE_MAX_DECODED_BYTES:-134217728}
+      PSD_DERIVATIVE_MAX_SOURCE_PIXELS: ${PSD_DERIVATIVE_MAX_SOURCE_PIXELS:-25000000}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4200/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    init: true
+    read_only: true
+    user: node
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.0
+    networks:
+      - image-sandbox
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m,mode=1777
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+
+  image-sandbox-gateway:
+    image: artist-guild/image-sandbox:local
+    profiles: ["image-sandbox"]
+    command:
+      - node
+      - dist/gateway-main.js
+    depends_on:
+      image-sandbox:
+        condition: service_healthy
+    environment:
+      IMAGE_SANDBOX_GATEWAY_HOST: 0.0.0.0
+      IMAGE_SANDBOX_GATEWAY_PORT: 4200
+      IMAGE_SANDBOX_UPSTREAM_HOST: image-sandbox
+      IMAGE_SANDBOX_UPSTREAM_PORT: 4200
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4200/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    init: true
+    read_only: true
+    user: node
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 128m
+    cpus: 0.25
+    ports:
+      - "127.0.0.1:4200:4200"
+    networks:
+      - image-sandbox
+      - image-sandbox-ingress
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=4m,mode=1777
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+
   postgres:
     image: postgres:17-alpine
     environment:
@@ -112,6 +213,9 @@ services:
       - artist-guild-postgres:/var/lib/postgresql/data
 
 networks:
+  image-sandbox:
+    internal: true
+  image-sandbox-ingress:
   pdf-sandbox:
     internal: true
   pdf-sandbox-ingress:

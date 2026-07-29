@@ -4,6 +4,7 @@ import {
   CaseService,
   createOutboxEvent,
   IdempotentEventConsumer,
+  MonitoringExecutionService,
   MonitoringService,
   type OutboxEvent,
   OutboxDispatcher,
@@ -16,6 +17,7 @@ import {
   VaultMalwareScanService,
   VaultPublicationService,
   VaultService,
+  WorkMonitoringService,
 } from "@artist-guild/domain";
 import type { Pool } from "pg";
 import {
@@ -32,6 +34,7 @@ import {
   InMemoryVaultObjectStore,
   PngStructureValidator,
   PostgresInboxRepository,
+  PostgresMonitoringRunRepository,
   PostgresOutboxRepository,
   PostgresVaultFormatValidationBackfillRepository,
   runPostgresMigrations,
@@ -343,6 +346,22 @@ describePostgres("PostgreSQL core rights workflow", () => {
         next: () => `${workspaceId}-${++sequence}`,
       },
     };
+    await repositories.workspaces.create(
+      {
+        createdAt: "2026-07-26T00:00:00.000Z",
+        createdBySubject: "integration-owner",
+        id: workspaceId,
+        name: "Vault 통합 작업공간",
+        updatedAt: "2026-07-26T00:00:00.000Z",
+      },
+      {
+        createdAt: "2026-07-26T00:00:00.000Z",
+        role: "owner",
+        subject: "integration-owner",
+        updatedAt: "2026-07-26T00:00:00.000Z",
+        workspaceId,
+      },
+    );
     const workService = new WorkService(
       repositories.works,
       dependencies,
@@ -394,13 +413,21 @@ describePostgres("PostgreSQL core rights workflow", () => {
       [new PngStructureValidator()],
       dependencies,
     ).validate(workspaceId, upload.file.id);
+    const candidateCount = await pool.query<{ count: string }>(
+      `
+        SELECT COUNT(*)::text AS count
+        FROM outbox_events
+        WHERE event_type = 'vault.file.validated'
+          AND aggregate_type = 'vault_file'
+      `,
+    );
     const publicationCandidates =
       await new PostgresVaultFormatValidationBackfillRepository(
         pool,
       ).findReady({
         consumerName: `publication-${workspaceId}`,
         eventType: "vault.file.validated",
-        limit: 10,
+        limit: Number(candidateCount.rows[0]?.count ?? "0"),
         maxAttempts: 5,
         now: "2026-07-26T00:01:00.000Z",
         retryDelayMs: 30_000,
@@ -433,6 +460,133 @@ describePostgres("PostgreSQL core rights workflow", () => {
       ],
       dependencies,
     ).publish(workspaceId, upload.file.id);
+    await workService.changeStatus(
+      workspaceId,
+      work.id,
+      "active",
+    );
+    const providerInput: Buffer[] = [];
+    const runRepository = new PostgresMonitoringRunRepository(pool);
+    const dueBeforeRun = await runRepository.findDue({
+      dueBefore: "2026-07-25T00:00:00.000Z",
+      limit: 10_000,
+      provider: "integration-web-detection",
+      reclaimBefore: "2026-07-25T23:55:00.000Z",
+      retryBefore: "2026-07-25T23:45:00.000Z",
+    });
+    const execution = new MonitoringExecutionService(
+      new WorkMonitoringService(
+        repositories.works,
+        repositories.vaultFiles,
+        publicObjectStore,
+        {
+          id: "integration-web-detection",
+          search: async (asset) => {
+            for await (const chunk of asset.body) {
+              providerInput.push(Buffer.from(chunk));
+            }
+
+            return [
+              {
+                imageUrl: "https://cdn.example.test/copy.webp",
+                matchType: "exact",
+                providerResultId: "provider-result-1",
+                providerScore: 0.99,
+                sourceUrl: "https://example.test/copy",
+              },
+            ];
+          },
+          supports: (asset) =>
+            asset.contentType === "image/webp" &&
+            asset.sizeBytes <= 16,
+        },
+        new MonitoringService(
+          repositories.works,
+          repositories.detections,
+          dependencies,
+        ),
+      ),
+      runRepository,
+      dependencies,
+    );
+    const monitoringResult = await execution.execute({
+      idempotencyKey: "integration-run-1",
+      trigger: "scheduled",
+      workId: work.id,
+      workspaceId,
+    });
+    const duplicateMonitoringResult = await execution.execute({
+      idempotencyKey: "integration-run-1",
+      trigger: "scheduled",
+      workId: work.id,
+      workspaceId,
+    });
+    const firstConcurrentClaim = await runRepository.claim({
+      id: `${workspaceId}-concurrent-1`,
+      idempotencyKey: "concurrent-event-1",
+      provider: "integration-concurrency",
+      reclaimBefore: "2026-07-26T00:00:00.000Z",
+      startedAt: "2026-07-26T00:01:00.000Z",
+      trigger: "manual",
+      workId: work.id,
+      workspaceId,
+    });
+    const blockedConcurrentClaim = await runRepository.claim({
+      id: `${workspaceId}-concurrent-2`,
+      idempotencyKey: "concurrent-event-2",
+      provider: "integration-concurrency",
+      reclaimBefore: "2026-07-26T00:00:00.000Z",
+      startedAt: "2026-07-26T00:02:00.000Z",
+      trigger: "manual",
+      workId: work.id,
+      workspaceId,
+    });
+
+    if (!firstConcurrentClaim.acquired) {
+      throw new Error("첫 동시성 claim이 획득되지 않았습니다.");
+    }
+
+    await runRepository.fail(
+      workspaceId,
+      firstConcurrentClaim.run.id,
+      {
+        errorCode: "provider_execution_failed",
+        finishedAt: "2026-07-26T00:03:00.000Z",
+        updatedAt: "2026-07-26T00:03:00.000Z",
+      },
+    );
+    const retriedConcurrentClaim = await runRepository.claim({
+      id: `${workspaceId}-concurrent-3`,
+      idempotencyKey: "concurrent-event-2",
+      provider: "integration-concurrency",
+      reclaimBefore: "2026-07-26T00:00:00.000Z",
+      startedAt: "2026-07-26T00:04:00.000Z",
+      trigger: "manual",
+      workId: work.id,
+      workspaceId,
+    });
+
+    if (!retriedConcurrentClaim.acquired) {
+      throw new Error("실패 뒤 동시성 claim이 획득되지 않았습니다.");
+    }
+
+    await runRepository.complete(
+      workspaceId,
+      retriedConcurrentClaim.run.id,
+      {
+        finishedAt: "2026-07-26T00:05:00.000Z",
+        reason: "derivative_unavailable",
+        status: "skipped",
+        updatedAt: "2026-07-26T00:05:00.000Z",
+      },
+    );
+    const dueAfterRun = await runRepository.findDue({
+      dueBefore: "2026-07-25T00:00:00.000Z",
+      limit: 10_000,
+      provider: "integration-web-detection",
+      reclaimBefore: "2026-07-25T23:55:00.000Z",
+      retryBefore: "2026-07-25T23:45:00.000Z",
+    });
     const restored = await vault.listFiles(workspaceId, work.id);
     const stored = await repositories.vaultFiles.findById(
       workspaceId,
@@ -477,6 +631,76 @@ describePostgres("PostgreSQL core rights workflow", () => {
       sourceStoredAt: "2026-07-26T00:00:00.000Z",
       status: "available",
     });
+    expect(dueBeforeRun).toEqual(
+      expect.arrayContaining([
+        {
+          workId: work.id,
+          workspaceId,
+        },
+      ]),
+    );
+    expect(monitoringResult).toMatchObject({
+      executionStatus: "executed",
+      monitoring: {
+        derivativeFileId: upload.file.id,
+        matchesReceived: 1,
+        provider: "integration-web-detection",
+        recorded: 1,
+        status: "completed",
+      },
+      run: {
+        attemptCount: 1,
+        idempotencyKey: "integration-run-1",
+        status: "completed",
+        trigger: "scheduled",
+      },
+    });
+    expect(duplicateMonitoringResult).toMatchObject({
+      executionStatus: "duplicate",
+      run: {
+        id: monitoringResult.run.id,
+        status: "completed",
+      },
+    });
+    expect(blockedConcurrentClaim).toMatchObject({
+      acquired: false,
+      reason: "in_progress",
+      run: {
+        id: firstConcurrentClaim.run.id,
+        status: "running",
+      },
+    });
+    expect(retriedConcurrentClaim).toMatchObject({
+      acquired: true,
+      run: {
+        id: `${workspaceId}-concurrent-3`,
+        status: "running",
+      },
+    });
+    expect(dueAfterRun).not.toEqual(
+      expect.arrayContaining([
+        {
+          workId: work.id,
+          workspaceId,
+        },
+      ]),
+    );
+    expect(Buffer.concat(providerInput)).toEqual(
+      Buffer.from([0x52, 0x49, 0x46, 0x46]),
+    );
+    await expect(
+      repositories.detections.findAllByWorkspace(
+        workspaceId,
+        work.id,
+      ),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        imageUrl: "https://cdn.example.test/copy.webp",
+        matchType: "exact",
+        provider: "integration-web-detection",
+        sourceUrl: "https://example.test/copy",
+      }),
+    ]);
     expect(restored).toEqual([
       expect.objectContaining({
         derivativeContentType: "image/webp",
@@ -846,6 +1070,32 @@ describePostgres("PostgreSQL core rights workflow", () => {
       workId: workB.id,
       workspaceId: workspaceB,
     });
+    const monitoringRuns = new PostgresMonitoringRunRepository(pool);
+    const runA = await monitoringRuns.claim({
+      id: `rls-run-a-${randomUUID()}`,
+      idempotencyKey: "rls-a",
+      provider: "rls-provider",
+      reclaimBefore: "2026-07-25T23:55:00.000Z",
+      startedAt: "2026-07-26T00:00:00.000Z",
+      trigger: "manual",
+      workId: workA.id,
+      workspaceId: workspaceA,
+    });
+    const runB = await monitoringRuns.claim({
+      id: `rls-run-b-${randomUUID()}`,
+      idempotencyKey: "rls-b",
+      provider: "rls-provider",
+      reclaimBefore: "2026-07-25T23:55:00.000Z",
+      startedAt: "2026-07-26T00:00:00.000Z",
+      trigger: "manual",
+      workId: workB.id,
+      workspaceId: workspaceB,
+    });
+
+    if (!runA.acquired || !runB.acquired) {
+      throw new Error("RLS 모니터링 실행 fixture를 만들지 못했습니다.");
+    }
+
     const role = await pool.query<{ rolsuper: boolean }>(
       `
         SELECT rolsuper
@@ -875,6 +1125,9 @@ describePostgres("PostgreSQL core rights workflow", () => {
       );
       await pool.query(
         "GRANT SELECT, UPDATE ON vault_files TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT, UPDATE ON monitoring_runs TO artist_guild_rls_test",
       );
     }
 
@@ -923,6 +1176,22 @@ describePostgres("PostgreSQL core rights workflow", () => {
         "UPDATE vault_files SET file_name = $1 WHERE id = $2",
         ["변경되면 안 됨.png", vaultFileB.file.id],
       );
+      const visibleRunsFromA = await client.query<{
+        id: string;
+        workspace_id: string;
+      }>(
+        `
+          SELECT id, workspace_id
+          FROM monitoring_runs
+          WHERE id = ANY($1::text[])
+          ORDER BY id
+        `,
+        [[runA.run.id, runB.run.id]],
+      );
+      const crossTenantRunUpdate = await client.query(
+        "UPDATE monitoring_runs SET updated_at = $1 WHERE id = $2",
+        ["2026-07-26T00:01:00.000Z", runB.run.id],
+      );
 
       await client.query(
         "SELECT set_config('app.workspace_id', $1, true)",
@@ -950,6 +1219,10 @@ describePostgres("PostgreSQL core rights workflow", () => {
         { id: vaultFileA.file.id, workspace_id: workspaceA },
       ]);
       expect(crossTenantVaultUpdate.rowCount).toBe(0);
+      expect(visibleRunsFromA.rows).toEqual([
+        { id: runA.run.id, workspace_id: workspaceA },
+      ]);
+      expect(crossTenantRunUpdate.rowCount).toBe(0);
       expect(visibleFromB.rows).toEqual([
         {
           id: workB.id,

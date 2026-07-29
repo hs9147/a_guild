@@ -18,7 +18,10 @@ describe("SharpDerivativeTransformer", () => {
       .toBuffer();
     const transformer = new SharpDerivativeTransformer();
 
-    const result = await transformer.transform(chunks(source, 137));
+    const result = await transformer.transform(
+      "image/png",
+      chunks(source, 137),
+    );
     const metadata = await sharp(result.body).metadata();
 
     expect(result).toMatchObject({
@@ -53,7 +56,10 @@ describe("SharpDerivativeTransformer", () => {
     });
 
     await expect(
-      transformer.transform(chunks(Buffer.from("1234"), 2)),
+      transformer.transform(
+        "image/png",
+        chunks(Buffer.from("1234"), 2),
+      ),
     ).rejects.toThrow("입력 크기가 상한을 초과했습니다.");
   });
 
@@ -61,7 +67,10 @@ describe("SharpDerivativeTransformer", () => {
     const transformer = new SharpDerivativeTransformer();
 
     await expect(
-      transformer.transform(chunks(Buffer.from("not-an-image"), 3)),
+      transformer.transform(
+        "image/png",
+        chunks(Buffer.from("not-an-image"), 3),
+      ),
     ).rejects.toThrow();
   });
 });

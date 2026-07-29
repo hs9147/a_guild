@@ -69,7 +69,7 @@ describe("VaultPublicationService", () => {
     ]);
   });
 
-  it("promotes an unsupported format but keeps it validated", async () => {
+  it("publishes a PDF when a restricted renderer is configured", async () => {
     const repository = new RecordingRepository(
       validatedFile({
         contentType: "application/pdf",
@@ -79,11 +79,69 @@ describe("VaultPublicationService", () => {
     );
     const sourceObjects = objectStore();
     const publicObjects = objectStore();
+    const transform = vi.fn(async () => ({
+      body: Uint8Array.from([4, 5, 6]),
+      contentType: "image/webp",
+      height: 1_584,
+      processor: "pdfjs-container-v1",
+      width: 1_224,
+    }));
     const service = new VaultPublicationService(
       repository,
       sourceObjects,
       publicObjects,
-      [],
+      [
+        {
+          supports: (contentType) =>
+            contentType === "application/pdf",
+          transform,
+        },
+      ],
+      dependencies,
+    );
+
+    const result = await service.publish("workspace-1", "file-1");
+
+    expect(result).toMatchObject({
+      derivativeProcessor: "pdfjs-container-v1",
+      sourceStoredAt: "2026-07-29T01:00:00.000Z",
+      status: "available",
+    });
+    expect(transform).toHaveBeenCalledWith(
+      "application/pdf",
+      expect.anything(),
+    );
+    expect(sourceObjects.copyObject).toHaveBeenCalledOnce();
+    expect(publicObjects.storeObject).toHaveBeenCalledOnce();
+    expect(repository.events).toEqual([
+      expect.objectContaining({
+        type: "vault.file.available",
+      }),
+    ]);
+  });
+
+  it("keeps a supported format validated when its renderer policy declines it", async () => {
+    const repository = new RecordingRepository(
+      validatedFile({
+        contentType: "image/vnd.adobe.photoshop",
+        detectedContentType: "image/vnd.adobe.photoshop",
+        fileName: "original.psd",
+      }),
+    );
+    const sourceObjects = objectStore();
+    const publicObjects = objectStore();
+    const transform = vi.fn(async () => null);
+    const service = new VaultPublicationService(
+      repository,
+      sourceObjects,
+      publicObjects,
+      [
+        {
+          supports: (contentType) =>
+            contentType === "image/vnd.adobe.photoshop",
+          transform,
+        },
+      ],
       dependencies,
     );
 
@@ -94,6 +152,7 @@ describe("VaultPublicationService", () => {
       status: "validated",
     });
     expect(sourceObjects.copyObject).toHaveBeenCalledOnce();
+    expect(transform).toHaveBeenCalledOnce();
     expect(publicObjects.storeObject).not.toHaveBeenCalled();
     expect(repository.events).toEqual([]);
   });
