@@ -38,6 +38,9 @@ export const LICENSE_DOCUMENTS_MIGRATION_ID = "027_license_documents";
 export const WORKSPACE_DELETION_MIGRATION_ID = "028_workspace_deletion";
 export const CASE_RESPONSE_DELIVERIES_MIGRATION_ID =
   "029_case_response_deliveries";
+export const WORK_PROVENANCE_MIGRATION_ID = "030_work_provenance";
+export const WORK_PROVENANCE_REVISION_GUARD_MIGRATION_ID =
+  "031_work_provenance_revision_guard";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -2389,4 +2392,197 @@ ALTER TABLE outbox_events
       'workspace_deletion'
     )
   );
+`;
+
+export const WORK_PROVENANCE_SQL = `
+ALTER TABLE works
+  ADD COLUMN IF NOT EXISTS created_by_subject text,
+  ADD COLUMN IF NOT EXISTS current_revision_number integer,
+  ADD COLUMN IF NOT EXISTS authored_at timestamptz,
+  ADD COLUMN IF NOT EXISTS first_published_at timestamptz,
+  ADD COLUMN IF NOT EXISTS publication_urls jsonb;
+
+UPDATE works
+SET
+  created_by_subject = COALESCE(created_by_subject, 'legacy-migration'),
+  current_revision_number = COALESCE(current_revision_number, 1),
+  publication_urls = COALESCE(publication_urls, '[]'::jsonb)
+WHERE created_by_subject IS NULL
+   OR current_revision_number IS NULL
+   OR publication_urls IS NULL;
+
+ALTER TABLE works
+  ALTER COLUMN created_by_subject SET NOT NULL,
+  ALTER COLUMN current_revision_number SET NOT NULL,
+  ALTER COLUMN publication_urls SET NOT NULL;
+
+ALTER TABLE works
+  DROP CONSTRAINT IF EXISTS works_created_by_subject_check,
+  DROP CONSTRAINT IF EXISTS works_current_revision_check,
+  DROP CONSTRAINT IF EXISTS works_publication_urls_check,
+  DROP CONSTRAINT IF EXISTS works_provenance_chronology_check;
+ALTER TABLE works
+  ADD CONSTRAINT works_created_by_subject_check CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  ADD CONSTRAINT works_current_revision_check CHECK (
+    current_revision_number > 0
+  ),
+  ADD CONSTRAINT works_publication_urls_check CHECK (
+    jsonb_typeof(publication_urls) = 'array' AND
+    jsonb_array_length(publication_urls) <= 20
+  ),
+  ADD CONSTRAINT works_provenance_chronology_check CHECK (
+    authored_at IS NULL OR first_published_at IS NULL OR
+    first_published_at >= authored_at
+  );
+
+CREATE TABLE IF NOT EXISTS work_metadata_revisions (
+  workspace_id text NOT NULL,
+  work_id text NOT NULL,
+  revision_number integer NOT NULL CHECK (revision_number > 0),
+  title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 200),
+  description text CHECK (
+    description IS NULL OR char_length(description) BETWEEN 1 AND 2000
+  ),
+  authored_at timestamptz,
+  first_published_at timestamptz,
+  publication_urls jsonb NOT NULL CHECK (
+    jsonb_typeof(publication_urls) = 'array' AND
+    jsonb_array_length(publication_urls) <= 20
+  ),
+  changed_by_subject text NOT NULL CHECK (
+    char_length(changed_by_subject) BETWEEN 1 AND 500
+  ),
+  changed_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, work_id, revision_number),
+  FOREIGN KEY (workspace_id, work_id)
+    REFERENCES works (workspace_id, id)
+    ON DELETE CASCADE,
+  CHECK (
+    authored_at IS NULL OR first_published_at IS NULL OR
+    first_published_at >= authored_at
+  )
+);
+
+INSERT INTO work_metadata_revisions (
+  workspace_id, work_id, revision_number, title, description,
+  authored_at, first_published_at, publication_urls,
+  changed_by_subject, changed_at
+)
+SELECT
+  workspace_id, id, current_revision_number, title, description,
+  authored_at, first_published_at, publication_urls,
+  created_by_subject, created_at
+FROM works
+ON CONFLICT (workspace_id, work_id, revision_number) DO NOTHING;
+
+ALTER TABLE work_metadata_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE work_metadata_revisions FORCE ROW LEVEL SECURITY;
+CREATE POLICY work_metadata_revisions_workspace_isolation
+  ON work_metadata_revisions
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION enforce_work_provenance_transition()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  metadata_changed boolean;
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'work creation provenance is immutable';
+  END IF;
+
+  metadata_changed :=
+    OLD.title IS DISTINCT FROM NEW.title OR
+    OLD.description IS DISTINCT FROM NEW.description OR
+    OLD.authored_at IS DISTINCT FROM NEW.authored_at OR
+    OLD.first_published_at IS DISTINCT FROM NEW.first_published_at OR
+    OLD.publication_urls IS DISTINCT FROM NEW.publication_urls;
+
+  IF metadata_changed AND
+     NEW.current_revision_number <> OLD.current_revision_number + 1 THEN
+    RAISE EXCEPTION 'work metadata change requires the next revision';
+  END IF;
+  IF NOT metadata_changed AND
+     NEW.current_revision_number <> OLD.current_revision_number THEN
+    RAISE EXCEPTION 'work revision cannot advance without metadata changes';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS work_provenance_transition ON works;
+CREATE TRIGGER work_provenance_transition
+BEFORE UPDATE ON works
+FOR EACH ROW
+EXECUTE FUNCTION enforce_work_provenance_transition();
+
+CREATE OR REPLACE FUNCTION prevent_work_metadata_revision_update()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'work metadata revision is immutable';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS work_metadata_revision_immutable
+  ON work_metadata_revisions;
+CREATE TRIGGER work_metadata_revision_immutable
+BEFORE UPDATE ON work_metadata_revisions
+FOR EACH ROW
+EXECUTE FUNCTION prevent_work_metadata_revision_update();
+`;
+
+export const WORK_PROVENANCE_REVISION_GUARD_SQL = `
+CREATE OR REPLACE FUNCTION enforce_work_provenance_transition()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  metadata_changed boolean;
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'work creation provenance is immutable';
+  END IF;
+
+  metadata_changed :=
+    OLD.title IS DISTINCT FROM NEW.title OR
+    OLD.description IS DISTINCT FROM NEW.description OR
+    OLD.authored_at IS DISTINCT FROM NEW.authored_at OR
+    OLD.first_published_at IS DISTINCT FROM NEW.first_published_at OR
+    OLD.publication_urls IS DISTINCT FROM NEW.publication_urls;
+
+  IF metadata_changed AND
+     NEW.current_revision_number <> OLD.current_revision_number + 1 THEN
+    RAISE EXCEPTION 'work metadata change requires the next revision';
+  END IF;
+  IF NOT metadata_changed AND
+     NEW.current_revision_number <> OLD.current_revision_number THEN
+    RAISE EXCEPTION 'work revision cannot advance without metadata changes';
+  END IF;
+  IF metadata_changed AND NOT EXISTS (
+    SELECT 1
+    FROM work_metadata_revisions revision
+    WHERE revision.workspace_id = NEW.workspace_id
+      AND revision.work_id = NEW.id
+      AND revision.revision_number = NEW.current_revision_number
+      AND revision.title IS NOT DISTINCT FROM NEW.title
+      AND revision.description IS NOT DISTINCT FROM NEW.description
+      AND revision.authored_at IS NOT DISTINCT FROM NEW.authored_at
+      AND revision.first_published_at IS NOT DISTINCT FROM NEW.first_published_at
+      AND revision.publication_urls IS NOT DISTINCT FROM NEW.publication_urls
+  ) THEN
+    RAISE EXCEPTION 'work metadata revision snapshot is missing';
+  END IF;
+  RETURN NEW;
+END;
+$$;
 `;

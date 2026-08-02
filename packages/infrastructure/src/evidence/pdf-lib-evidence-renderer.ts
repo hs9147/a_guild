@@ -86,11 +86,35 @@ class EvidencePdfLayout {
     this.keyValue("작품 식별번호", this.evidencePackage.manifest.work.id);
     this.keyValue("작품명", this.evidencePackage.manifest.work.title);
     this.keyValue(
+      "작가 계정",
+      this.evidencePackage.manifest.work.createdBySubject ?? "legacy-unknown",
+    );
+    this.keyValue(
       "설명",
       this.evidencePackage.manifest.work.description ?? "입력되지 않음",
     );
     this.keyValue("작품 상태", this.evidencePackage.manifest.work.status);
-    this.keyValue("기록 생성", this.evidencePackage.manifest.work.createdAt);
+    this.keyValue("시스템 등록", this.evidencePackage.manifest.work.createdAt);
+    this.keyValue(
+      "사용자 입력 창작일",
+      this.evidencePackage.manifest.work.authoredAt ?? "입력되지 않음",
+    );
+    this.keyValue(
+      "최초 공개일",
+      this.evidencePackage.manifest.work.firstPublishedAt ?? "입력되지 않음",
+    );
+    this.keyValue(
+      "공개 URL",
+      summarizeList(this.evidencePackage.manifest.work.publicationUrls ?? []),
+    );
+    for (const revision of this.evidencePackage.manifest.work.revisions ?? []) {
+      this.card([
+        [`메타데이터 리비전 ${revision.revisionNumber}`, revision.title],
+        ["변경 주체 / 시각", `${revision.changedBySubject} / ${revision.changedAt}`],
+        ["창작 / 최초 공개", `${revision.authoredAt ?? "-"} / ${revision.firstPublishedAt ?? "-"}`],
+        ["공개 URL", summarizeList(revision.publicationUrls)],
+      ]);
+    }
 
     this.section("2", "원본 및 버전 무결성");
     if (this.evidencePackage.manifest.files.length === 0) {

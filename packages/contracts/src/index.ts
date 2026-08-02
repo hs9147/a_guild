@@ -137,15 +137,44 @@ export interface ListWorkspaceDeletionRequestsResponse {
 export type WorkStatus = "draft" | "active" | "archived";
 
 export interface CreateWorkRequest {
+  authoredAt?: string;
+  /** @deprecated authoredAt을 사용한다. */
   createdAt?: string;
   description?: string;
+  firstPublishedAt?: string;
+  publicationUrls?: string[];
+  title: string;
+}
+
+export interface UpdateWorkMetadataRequest {
+  authoredAt?: null | string;
+  description?: null | string;
+  firstPublishedAt?: null | string;
+  publicationUrls?: string[];
+  title?: string;
+}
+
+export interface WorkMetadataRevisionResponse {
+  authoredAt?: string;
+  changedAt: string;
+  changedBySubject: string;
+  description?: string;
+  firstPublishedAt?: string;
+  publicationUrls: string[];
+  revisionNumber: number;
   title: string;
 }
 
 export interface WorkResponse {
+  authoredAt?: string;
   createdAt: string;
+  createdBySubject: string;
+  currentRevisionNumber: number;
   description?: string;
+  firstPublishedAt?: string;
   id: string;
+  publicationUrls: string[];
+  revisions: WorkMetadataRevisionResponse[];
   status: WorkStatus;
   title: string;
   updatedAt: string;

@@ -51,6 +51,7 @@ export type OutboxEventType =
   | "work.activated"
   | "work.archived"
   | "work.created"
+  | "work.metadata.revised"
   | "workspace.deletion.cancelled"
   | "workspace.deletion.completed"
   | "workspace.deletion.failed"
@@ -192,6 +193,7 @@ const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
   "work.activated",
   "work.archived",
   "work.created",
+  "work.metadata.revised",
   "workspace.deletion.cancelled",
   "workspace.deletion.completed",
   "workspace.deletion.failed",
