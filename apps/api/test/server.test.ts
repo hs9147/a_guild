@@ -51,13 +51,43 @@ describe("API server", () => {
   it("creates and lists works inside a workspace", async () => {
     const app = createServer();
     apps.push(app);
-    const headers = { "x-workspace-id": "workspace-a" };
+    const headers = {
+      "x-development-subject": "artist-provenance",
+      "x-workspace-id": "workspace-a",
+    };
 
     const created = await app.inject({
-      body: { description: "첫 작품", title: "봄의 초상" },
+      body: {
+        authoredAt: "2026-07-01T00:00:00.000Z",
+        description: "첫 작품",
+        firstPublishedAt: "2026-07-10T00:00:00.000Z",
+        publicationUrls: ["https://portfolio.example/spring#hero"],
+        title: "봄의 초상",
+      },
       headers,
       method: "POST",
       url: "/v1/works",
+    });
+    const work = created.json<WorkResponse>();
+    const revised = await app.inject({
+      body: {
+        publicationUrls: [
+          "https://portfolio.example/spring",
+          "https://social.example/posts/1",
+        ],
+        title: "봄의 초상 공개본",
+      },
+      headers: {
+        ...headers,
+        "x-development-subject": "artist-editor",
+      },
+      method: "PATCH",
+      url: `/v1/works/${work.id}`,
+    });
+    const fetched = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/works/${work.id}`,
     });
     const listed = await app.inject({
       headers,
@@ -66,13 +96,31 @@ describe("API server", () => {
     });
 
     expect(created.statusCode).toBe(201);
-    expect(created.json<WorkResponse>()).toMatchObject({
+    expect(work).toMatchObject({
+      authoredAt: "2026-07-01T00:00:00.000Z",
+      createdBySubject: "artist-provenance",
+      currentRevisionNumber: 1,
+      firstPublishedAt: "2026-07-10T00:00:00.000Z",
+      publicationUrls: ["https://portfolio.example/spring"],
       status: "draft",
       title: "봄의 초상",
       workspaceId: "workspace-a",
     });
+    expect(revised.json()).toMatchObject({
+      createdBySubject: "artist-provenance",
+      currentRevisionNumber: 2,
+      revisions: [
+        expect.objectContaining({ revisionNumber: 1, title: "봄의 초상" }),
+        expect.objectContaining({
+          changedBySubject: "artist-editor",
+          revisionNumber: 2,
+          title: "봄의 초상 공개본",
+        }),
+      ],
+    });
+    expect(fetched.json()).toEqual(revised.json());
     expect(listed.json()).toMatchObject({
-      items: [expect.objectContaining({ title: "봄의 초상" })],
+      items: [expect.objectContaining({ title: "봄의 초상 공개본" })],
       nextCursor: null,
     });
   });

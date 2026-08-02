@@ -337,10 +337,25 @@ function toEvidenceCsv(snapshot: EvidencePackageResponse): string {
     ["category", "record_id", "field", "value", "origin"],
     ["package", snapshot.id, "manifest_sha256", snapshot.integrity.manifestSha256, "system_generated"],
     ["work", snapshot.manifest.work.id, "title", snapshot.manifest.work.title, "user_submitted"],
+    ["work", snapshot.manifest.work.id, "created_by_subject", snapshot.manifest.work.createdBySubject ?? "legacy-unknown", "user_submitted"],
+    ["work", snapshot.manifest.work.id, "registered_at", snapshot.manifest.work.createdAt, "system_generated"],
+    ["work", snapshot.manifest.work.id, "authored_at", snapshot.manifest.work.authoredAt ?? "", "user_submitted"],
+    ["work", snapshot.manifest.work.id, "first_published_at", snapshot.manifest.work.firstPublishedAt ?? "", "user_submitted"],
     ["detection", snapshot.manifest.detection.id, "source_url", snapshot.manifest.detection.sourceUrl, "provider_recorded"],
     ["detection", snapshot.manifest.detection.id, "detected_at", snapshot.manifest.detection.detectedAt, "provider_recorded"],
     ["case", snapshot.manifest.case.id, "status", snapshot.manifest.case.status, "user_submitted"],
   ];
+
+  for (const url of snapshot.manifest.work.publicationUrls ?? []) {
+    rows.push(["work", snapshot.manifest.work.id, "publication_url", url, "user_submitted"]);
+  }
+  for (const revision of snapshot.manifest.work.revisions ?? []) {
+    rows.push(
+      ["work_revision", `${snapshot.manifest.work.id}:${revision.revisionNumber}`, "title", revision.title, "user_submitted"],
+      ["work_revision", `${snapshot.manifest.work.id}:${revision.revisionNumber}`, "changed_by_subject", revision.changedBySubject, "user_submitted"],
+      ["work_revision", `${snapshot.manifest.work.id}:${revision.revisionNumber}`, "changed_at", revision.changedAt, "system_generated"],
+    );
+  }
 
   for (const file of snapshot.manifest.files) {
     rows.push(

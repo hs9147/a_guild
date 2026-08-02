@@ -1,4 +1,8 @@
-import type { WorkResponse, WorkStatus } from "@artist-guild/contracts";
+import type {
+  UpdateWorkMetadataRequest,
+  WorkResponse,
+  WorkStatus,
+} from "@artist-guild/contracts";
 
 import {
   DomainConflictError,
@@ -18,15 +22,25 @@ export class WorkService {
     private readonly dependencies: WorkDependencies,
   ) {}
 
-  async create(command: CreateWorkCommand): Promise<WorkResponse> {
-    const work = Work.create(command, this.dependencies);
+  async create(
+    command: CreateWorkCommand,
+    createdBySubject = "system",
+  ): Promise<WorkResponse> {
+    const work = Work.create(
+      { ...command, createdBySubject },
+      this.dependencies,
+    );
     const snapshot = work.snapshot();
     const event = createOutboxEvent(
       {
         aggregateId: snapshot.id,
         aggregateType: "work",
         occurredAt: snapshot.createdAt,
-        payload: { status: snapshot.status },
+        payload: {
+          createdBySubject: snapshot.createdBySubject,
+          revisionNumber: snapshot.currentRevisionNumber,
+          status: snapshot.status,
+        },
         type: "work.created",
         workspaceId: snapshot.workspaceId,
       },
@@ -39,6 +53,47 @@ export class WorkService {
 
   list(workspaceId: string): Promise<WorkResponse[]> {
     return this.repository.findAllByWorkspace(workspaceId);
+  }
+
+  async get(workspaceId: string, workId: string): Promise<WorkResponse> {
+    const snapshot = await this.repository.findById(workspaceId, workId);
+    if (!snapshot) throw new DomainNotFoundError("작품을 찾을 수 없습니다.");
+    return snapshot;
+  }
+
+  async reviseMetadata(
+    workspaceId: string,
+    workId: string,
+    changedBySubject: string,
+    input: UpdateWorkMetadataRequest,
+  ): Promise<WorkResponse> {
+    const work = Work.restore(await this.get(workspaceId, workId));
+    if (
+      !work.reviseMetadata(
+        input,
+        changedBySubject,
+        this.dependencies.clock,
+      )
+    ) {
+      return work.snapshot();
+    }
+    const snapshot = work.snapshot();
+    await this.repository.save(work, [
+      createOutboxEvent(
+        {
+          aggregateId: snapshot.id,
+          aggregateType: "work",
+          occurredAt: snapshot.updatedAt,
+          payload: {
+            revisionNumber: snapshot.currentRevisionNumber,
+          },
+          type: "work.metadata.revised",
+          workspaceId,
+        },
+        this.dependencies,
+      ),
+    ]);
+    return snapshot;
   }
 
   async changeStatus(

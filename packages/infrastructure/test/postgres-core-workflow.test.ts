@@ -243,6 +243,168 @@ describePostgres("PostgreSQL core rights workflow", () => {
     expect(publishedRows.rows[0]?.count).toBe("7");
   });
 
+  it("persists immutable work provenance revisions and creator identity", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-work-provenance-${randomUUID()}`;
+    let now = new Date("2026-08-02T00:00:00.000Z");
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => randomUUID() },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const created = await works.create(
+      {
+        authoredAt: "2026-07-01T00:00:00.000Z",
+        description: "초기 provenance",
+        firstPublishedAt: "2026-07-10T00:00:00.000Z",
+        publicationUrls: ["https://portfolio.example/work#hero"],
+        title: "PostgreSQL provenance 작품",
+        workspaceId,
+      },
+      "provenance-artist",
+    );
+    now = new Date("2026-08-02T00:01:00.000Z");
+    const revised = await works.reviseMetadata(
+      workspaceId,
+      created.id,
+      "provenance-editor",
+      {
+        publicationUrls: [
+          "https://portfolio.example/work",
+          "https://social.example/posts/1",
+        ],
+        title: "PostgreSQL provenance 공개 작품",
+      },
+    );
+    const restored = await works.get(workspaceId, created.id);
+    const revisions = await pool.query<{
+      changed_by_subject: string;
+      revision_number: number;
+      title: string;
+    }>(
+      `
+        SELECT revision_number, title, changed_by_subject
+        FROM work_metadata_revisions
+        WHERE workspace_id = $1 AND work_id = $2
+        ORDER BY revision_number ASC
+      `,
+      [workspaceId, created.id],
+    );
+    const events = await pool.query<{ event_type: string }>(
+      `
+        SELECT event_type
+        FROM outbox_events
+        WHERE workspace_id = $1 AND aggregate_id = $2
+        ORDER BY occurred_at ASC, id ASC
+      `,
+      [workspaceId, created.id],
+    );
+
+    expect(restored).toEqual(revised);
+    expect(revised).toMatchObject({
+      authoredAt: "2026-07-01T00:00:00.000Z",
+      createdBySubject: "provenance-artist",
+      currentRevisionNumber: 2,
+      firstPublishedAt: "2026-07-10T00:00:00.000Z",
+      publicationUrls: [
+        "https://portfolio.example/work",
+        "https://social.example/posts/1",
+      ],
+    });
+    expect(revisions.rows).toEqual([
+      {
+        changed_by_subject: "provenance-artist",
+        revision_number: 1,
+        title: "PostgreSQL provenance 작품",
+      },
+      {
+        changed_by_subject: "provenance-editor",
+        revision_number: 2,
+        title: "PostgreSQL provenance 공개 작품",
+      },
+    ]);
+    expect(events.rows.map((row) => row.event_type)).toEqual([
+      "work.created",
+      "work.metadata.revised",
+    ]);
+    await expect(
+      pool.query(
+        "UPDATE works SET title = 'tampered' WHERE id = $1",
+        [created.id],
+      ),
+    ).rejects.toThrow("requires the next revision");
+    await expect(
+      pool.query(
+        `
+          UPDATE works
+          SET title = 'tampered',
+              current_revision_number = current_revision_number + 1
+          WHERE id = $1
+        `,
+        [created.id],
+      ),
+    ).rejects.toThrow("revision snapshot is missing");
+    await expect(
+      pool.query(
+        "UPDATE work_metadata_revisions SET title = title WHERE work_id = $1",
+        [created.id],
+      ),
+    ).rejects.toThrow("revision is immutable");
+    expect(await repositories.works.findById("another-workspace", created.id)).toBeNull();
+
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (role.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END
+        $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON work_metadata_revisions TO artist_guild_rls_test",
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hidden = await client.query(
+          "SELECT work_id FROM work_metadata_revisions WHERE work_id = $1",
+          [created.id],
+        );
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspaceId],
+        );
+        const visible = await client.query<{ work_id: string }>(
+          "SELECT work_id FROM work_metadata_revisions WHERE work_id = $1 ORDER BY revision_number",
+          [created.id],
+        );
+        expect(hidden.rows).toEqual([]);
+        expect(visible.rows).toHaveLength(2);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+  });
+
   it("persists license lifecycle and uses accepted domains for monitoring authorization", async () => {
     const repositories = createPostgresRepositories(pool);
     const workspaceId = `test-license-${randomUUID()}`;

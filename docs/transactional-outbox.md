@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-01 |
+| 기준일 | 2026-08-02 |
 | 상태 | PostgreSQL Outbox, SQS 발행·소비와 Inbox 멱등 처리 완료 |
 | 마이그레이션 | `003_transactional_outbox`, `004_event_inbox` |
 | 발행 어댑터 | 로컬 JSON Lines, 운영용 Amazon SQS |
@@ -35,7 +35,8 @@ sequenceDiagram
 
 | 이벤트 | 발생 조건 | 주요 payload |
 | --- | --- | --- |
-| `work.created` | Draft 작품 생성 | `status` |
+| `work.created` | Draft 작품과 출처 리비전 1 생성 | `createdBySubject`, `revisionNumber`, `status` |
+| `work.metadata.revised` | 작품 메타데이터의 다음 리비전 추가 | `revisionNumber`, `revisedBySubject` |
 | `work.activated` | 작품 활성화 | `fromStatus`, `toStatus` |
 | `work.archived` | 작품 보관 | `fromStatus`, `toStatus` |
 | `vault.file.quarantined` | 업로드 객체의 크기·MIME·SHA-256·시그니처 검증 완료 | `workId`, `fileKind`, `detectedContentType` |
@@ -77,13 +78,13 @@ sequenceDiagram
 | `evidence.package.created` | 사건 기록의 불변 manifest 생성 | `caseId`, `workId`, `manifestSha256` |
 | `evidence.package.downloaded` | JSON·CSV·PDF 다운로드 요청 | `format`, `downloadedBySubject`, `manifestSha256` |
 
-이벤트에는 사용자 메모, 작품 제목, 구매자 개인정보와 발견 URL을 넣지 않는다. 후속 소비자가 필요하면 `workspaceId`, aggregate 유형과 ID로 권한을 확인한 뒤 원본 데이터를 조회한다.
+이벤트에는 사용자 메모, 작품 제목·설명·공개 URL, 구매자 개인정보와 발견 URL을 넣지 않는다. 후속 소비자가 필요하면 `workspaceId`, aggregate 유형과 ID로 권한을 확인한 뒤 원본 데이터를 조회한다.
 
 ## 원자성 경계
 
 도메인 서비스가 aggregate와 이벤트를 저장소의 단일 `save` 호출에 전달한다. PostgreSQL 작품·Vault·탐지·사건·캡처·사용자 첨부·대응 문서·발송/수신·라이선스·라이선스 문서·증거 저장소는 다음 작업을 하나의 트랜잭션으로 실행한다.
 
-1. 업무 레코드 insert 또는 update
+1. 업무 레코드 insert 또는 update. 작품 메타데이터 변경이면 다음 전체 리비전 스냅샷도 insert
 2. 사건이면 신규 타임라인, 캡처·사용자 첨부 요청이면 advisory lock 기반 다음 버전, 라이선스면 허용 도메인 insert, 라이선스 문서면 리비전별 유일성 확인
 3. Outbox 이벤트 insert
 4. commit

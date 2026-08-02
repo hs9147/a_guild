@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.13 |
-| 기준일 | 2026-08-01 |
+| 문서 버전 | v1.14 |
+| 기준일 | 2026-08-02 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
 | 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스·발급 문서, 증거 패키지, Outbox, Inbox, RLS |
@@ -23,7 +23,8 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `workspace_memberships` | 역할 권한 | 작업공간별 OIDC subject와 역할 |
 | `workspace_deletion_requests` | 작업공간 삭제 실행 원장 | 정책 버전·집계·유예·시도·실패·완료 상태 |
 | `workspace_deletion_objects` | 삭제/보존 객체 원장 | 저장소·내부 key·정책 결정·시도 결과 |
-| `works` | 작품 원장 | 제목, 설명, 작품 상태 |
+| `works` | 작품 원장 | 제목, 설명, 상태, 생성 주체·서버 등록 시각, 현재 창작/공개 메타데이터 |
+| `work_metadata_revisions` | 작품 메타데이터 추가 전용 이력 | 리비전별 제목·설명·창작/공개 시각·URL과 변경 주체·시각 |
 | `vault_files` | 파일 버전·무결성 | source·파생본 key와 hash, 선언·판별 MIME, 처리 상태 |
 | `monitoring_runs` | 탐지 실행 ledger | 공급자·트리거·멱등 키, 실행 결과와 재시도 횟수 |
 | `monitoring_provider_calls` | 공급자 요청 단위 원장 | 실행별 요청 상태·논리 단위·단가 스냅샷·시작과 종료 시각 |
@@ -54,6 +55,7 @@ erDiagram
     WORKSPACES ||--o{ WORKSPACE_DELETION_REQUESTS : "logical workspace scope"
     WORKSPACE_DELETION_REQUESTS ||--o{ WORKSPACE_DELETION_OBJECTS : "workspace_id + request_id"
     WORKSPACES ||--o{ WORKS : "logical tenant scope"
+    WORKS ||--|{ WORK_METADATA_REVISIONS : "workspace_id + work_id"
     WORKSPACES ||--o{ MONITORING_ALLOWLIST_ENTRIES : "workspace_id"
     WORKS ||--o{ VAULT_FILES : "workspace_id + work_id"
     WORKS ||--o{ LICENSES : "workspace_id + work_id"
@@ -120,8 +122,26 @@ erDiagram
         text workspace_id
         text title
         text status
+        text created_by_subject
+        integer current_revision_number
+        timestamptz authored_at
+        timestamptz first_published_at
+        jsonb publication_urls
         timestamptz created_at
         timestamptz updated_at
+    }
+
+    WORK_METADATA_REVISIONS {
+        text workspace_id PK, FK
+        text work_id PK, FK
+        integer revision_number PK
+        text title
+        text description
+        timestamptz authored_at
+        timestamptz first_published_at
+        jsonb publication_urls
+        text changed_by_subject
+        timestamptz changed_at
     }
 
     LICENSES {
@@ -401,7 +421,12 @@ erDiagram
 | `title` | `text` | 불가 | 작품 제목, 1~200자 |
 | `description` | `text` | 가능 | 작품 설명 |
 | `status` | `text` | 불가 | `draft`, `active`, `archived` |
-| `created_at` | `timestamptz` | 불가 | 작품 생성 시각 |
+| `created_by_subject` | `text` | 불가 | 작품을 등록한 인증 주체, 변경 불가 |
+| `current_revision_number` | `integer` | 불가 | 현재 메타데이터 리비전, 1 이상 |
+| `authored_at` | `timestamptz` | 가능 | 사용자가 입력한 창작 시각 |
+| `first_published_at` | `timestamptz` | 가능 | 사용자가 입력한 최초 공개 시각 |
+| `publication_urls` | `jsonb` | 불가 | 정규화된 공개 HTTP·HTTPS URL 배열, 최대 20개 |
+| `created_at` | `timestamptz` | 불가 | 서버가 기록한 작품 등록 시각, 변경 불가 |
 | `updated_at` | `timestamptz` | 불가 | 마지막 변경 시각 |
 
 제약과 인덱스:
@@ -410,9 +435,29 @@ erDiagram
 - 복합 유일성: `(workspace_id, id)`
 - 제목 길이 검사: `char_length(title) BETWEEN 1 AND 200`
 - 상태값 검사: `draft`, `active`, `archived`
+- 최초 공개일이 창작일보다 빠르지 않은지 검사
+- 생성 작업공간·주체·서버 등록 시각 변경 차단
+- 메타데이터 변경 시 현재 리비전을 정확히 1 증가하고 일치하는 리비전 스냅샷 요구
 - 조회 인덱스: `(workspace_id, updated_at DESC)`
 
 `(workspace_id, id)` 유일성은 하위 테이블의 복합 외래 키가 같은 작업공간 안에서만 작품을 참조하도록 하기 위해 유지한다.
+
+### 3.4.1 `work_metadata_revisions`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `workspace_id` | `text` | 불가 | 작업공간, 복합 기본 키·외래 키 |
+| `work_id` | `text` | 불가 | 작품, 복합 기본 키·외래 키 |
+| `revision_number` | `integer` | 불가 | 1부터 연속 증가하는 복합 기본 키 |
+| `title` | `text` | 불가 | 해당 시점 작품 제목 |
+| `description` | `text` | 가능 | 해당 시점 설명 |
+| `authored_at` | `timestamptz` | 가능 | 해당 시점 사용자 입력 창작일 |
+| `first_published_at` | `timestamptz` | 가능 | 해당 시점 최초 공개일 |
+| `publication_urls` | `jsonb` | 불가 | 해당 시점 공개 URL 배열 |
+| `changed_by_subject` | `text` | 불가 | 생성 또는 변경한 인증 주체 |
+| `changed_at` | `timestamptz` | 불가 | 서버 시계 변경 시각 |
+
+기본 키는 `(workspace_id, work_id, revision_number)`이며 작품 복합 외래 키는 작품 삭제에만 cascade된다. 일반 UPDATE는 trigger가 모두 거부한다. `works`의 메타데이터 변경 trigger는 다음 번호의 이력 행과 현재 값 전체가 정확히 일치하는지 확인하므로 리비전 번호만 올리는 직접 SQL도 거부한다. 테이블에는 `ENABLE/FORCE RLS`와 작업공간 격리 정책을 적용한다.
 
 ### 3.5 `detections`
 
@@ -863,7 +908,7 @@ manifest는 JSON 객체여야 하며 내부 `packageId`, `workspaceId`, 사건·
 
 ### 3.18 작업공간 RLS 정책
 
-`works`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `licenses`, `license_domains`, `license_documents`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `licenses`, `license_domains`, `license_documents`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -1001,6 +1046,8 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 27 | `027_license_documents` | 리비전별 불변 라이선스·작품 스냅샷, PDF SHA-256·렌더러 버전·UPDATE 차단·RLS와 Outbox aggregate |
 | 28 | `028_workspace_deletion` | 작업공간 삭제 상태, 정책·객체 원장, 활성 요청 유일성·RLS, 재시도 결과와 Outbox aggregate |
 | 29 | `029_case_response_deliveries` | 승인 리비전 발송 스냅샷, 공급자 이벤트·수신 응답 불변 원장, 전이 trigger·RLS와 Outbox aggregate |
+| 30 | `030_work_provenance` | 작품 생성 주체·창작/공개 메타데이터, 추가 전용 리비전·RLS·Outbox 이벤트 |
+| 31 | `031_work_provenance_revision_guard` | 현재 작품 메타데이터와 다음 리비전 스냅샷 일치 강제 |
 
 실행 방식:
 
@@ -1016,6 +1063,8 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 ### 데이터베이스가 보장하는 항목
 
 - 다른 작업공간의 작품·탐지·사건이 외래 키로 잘못 연결되지 않음
+- 작품 생성 주체·서버 등록 시각 변경과 메타데이터 리비전 누락·건너뛰기 차단
+- 이전 작품 메타데이터 리비전 UPDATE와 교차 작업공간 조회 차단
 - 다른 작업공간의 작품·라이선스·허용 도메인이 외래 키로 잘못 연결되지 않음
 - Workspace별 OIDC subject와 역할의 유일한 Membership
 - 트랜잭션 작업공간과 다른 업무 행의 조회·변경을 RLS로 차단

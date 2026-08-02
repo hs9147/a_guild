@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-01 |
-| 대상 | Workspace·삭제 원장, Membership, 작품, Vault, 탐지, 사건, 캡처, 사용자 증거 첨부, 대응 문서·발송·수신, 라이선스·발급 문서, 증거 패키지, Outbox, Inbox, RLS |
+| 기준일 | 2026-08-02 |
+| 대상 | Workspace·삭제 원장, Membership, 작품 출처·리비전, Vault, 탐지, 사건, 캡처, 사용자 증거 첨부, 대응 문서·발송·수신, 라이선스·발급 문서, 증거 패키지, Outbox, Inbox, RLS |
 | 드라이버 | node-postgres |
 | 로컬 버전 | PostgreSQL 17 |
 
@@ -39,6 +39,8 @@ flowchart LR
 ## 데이터 무결성
 
 - 작품, 탐지, 사건 조회는 항상 `workspace_id`를 조건으로 사용한다.
+- 작품 생성 주체·서버 등록 시각은 변경할 수 없고 메타데이터 변경은 전체 스냅샷 리비전과 `work.metadata.revised` 이벤트를 같은 트랜잭션에 저장한다.
+- PostgreSQL trigger는 다음 번호의 리비전 스냅샷과 현재 작품 값의 일치를 검사해 직접 SQL 우회를 차단한다.
 - Workspace와 최초 Owner Membership은 하나의 트랜잭션으로 저장한다.
 - Membership은 `(workspace_id, subject)`로 역할을 하나만 유지한다.
 - 탐지는 `workspace_id + dedupe_key` 유일성 제약으로 중복 저장을 방지한다.
@@ -97,6 +99,8 @@ flowchart LR
 27. `027_license_documents`: 라이선스·작품 불변 발급 스냅샷, PDF SHA-256·렌더러 버전, UPDATE 차단, RLS·Outbox aggregate
 28. `028_workspace_deletion`: 작업공간 삭제 상태, 정책·객체 실행 원장, 활성 요청 유일성, RLS와 삭제 Outbox aggregate
 29. `029_case_response_deliveries`: 승인 리비전 발송, 공급자 결과 멱등 원장, 불변 수신 응답, 전이 trigger·RLS와 Outbox aggregate
+30. `030_work_provenance`: 작품 생성 주체·창작/공개 메타데이터, 추가 전용 리비전·RLS와 Outbox 이벤트
+31. `031_work_provenance_revision_guard`: 현재 작품 메타데이터 변경에 대응하는 정확한 다음 리비전 스냅샷 강제
 
 ## 로컬 실행
 
@@ -125,11 +129,11 @@ TEST_DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_g
 pnpm test:postgres
 ```
 
-통합 테스트는 핵심 권리 흐름, Outbox·Inbox, Workspace·Membership에 더해 Vault·사건 첨부 검사, 대응 문서 리비전·승인·발송/수신 원장, 라이선스 PDF, 정책 삭제의 계약 보존·비보존 행 정리·tombstone·이벤트 round trip, 불변성 trigger와 RLS 교차 테넌트 차단을 검증한다.
+통합 테스트는 핵심 권리 흐름, 작품 출처 리비전·직접 SQL 우회 차단, Outbox·Inbox, Workspace·Membership에 더해 Vault·사건 첨부 검사, 대응 문서 리비전·승인·발송/수신 원장, 라이선스 PDF, 정책 삭제의 계약 보존·비보존 행 정리·tombstone·이벤트 round trip, 불변성 trigger와 RLS 교차 테넌트 차단을 검증한다.
 
 ## RLS 런타임 요구사항
 
-모든 작업공간 업무 테이블(`works`, `vault_files`, `licenses`, `license_documents`, `detections`, 사건·증거 테이블 등)에 RLS가 활성화되어 있다. 각 저장소는 `BEGIN` 직후 다음 값을 트랜잭션 로컬로 설정한다.
+모든 작업공간 업무 테이블(`works`, `work_metadata_revisions`, `vault_files`, `licenses`, `license_documents`, `detections`, 사건·증거 테이블 등)에 RLS가 활성화되어 있다. 각 저장소는 `BEGIN` 직후 다음 값을 트랜잭션 로컬로 설정한다.
 
 ```sql
 SELECT set_config('app.workspace_id', $1, true);
@@ -151,6 +155,7 @@ SELECT set_config('app.workspace_id', $1, true);
 - [구현 현황](./implementation-skeleton.md)
 - [데이터베이스 스키마](./database-schema.md)
 - [핵심 권리 관리 흐름](./core-rights-workflow.md)
+- [작품 창작 출처와 메타데이터 리비전](./work-provenance.md)
 - [Transactional Outbox](./transactional-outbox.md)
 - [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
 - [Vault 업로드·무결성](./vault-upload.md)

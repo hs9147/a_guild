@@ -6,7 +6,8 @@
 
 - Next.js 기반 웹 대시보드
 - Fastify 기반 REST API
-- 작업공간별 작품 생성·조회·상태 관리
+- 작업공간별 작품 생성·상세 조회·상태 관리
+- 인증 주체·서버 등록 시각, 사용자 창작/공개 시각·URL과 추가 전용 메타데이터 리비전
 - OIDC 액세스 토큰 검증과 Workspace Membership 역할 권한
 - 탐지 URL 정규화, 반복 결과 중복 제거와 사용자 판정
 - 무단 사용 의심 결과의 사건 전환과 상태 타임라인
@@ -366,6 +367,7 @@ docs/
 ├── artist-guild-product-plan.md
 ├── solution-proposal.md
 ├── system-architecture.md
+├── work-provenance.md
 ├── core-rights-workflow.md
 ├── database-schema.md
 ├── postgres-persistence.md
@@ -394,15 +396,16 @@ deploy/
 
 1. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력
 2. 격리 브라우저 screenshot과 승인된 첨부 원본 단기 다운로드
-3. 승인 리비전 기반 멱등 발송과 응답·반송 이력
-4. 라이선스 새 조건 리비전·갱신·만료 알림과 전자서명 연동
-5. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
+3. 라이선스 새 조건 리비전·갱신·만료 알림과 전자서명 연동
+4. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
+5. 작품 출처·Vault·사건·라이선스 전체 내보내기와 감사·알림 UI
 
 ## 문서
 
 - [제품 기획안](./docs/artist-guild-product-plan.md)
 - [솔루션 제안서](./docs/solution-proposal.md)
 - [시스템 아키텍처](./docs/system-architecture.md)
+- [작품 창작 출처와 메타데이터 리비전](./docs/work-provenance.md)
 - [핵심 권리 관리 흐름](./docs/core-rights-workflow.md)
 - [데이터베이스 스키마](./docs/database-schema.md)
 - [PostgreSQL 영속화](./docs/postgres-persistence.md)
