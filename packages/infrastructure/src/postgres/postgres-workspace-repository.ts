@@ -3,6 +3,7 @@ import type {
   WorkspaceMembershipView,
   WorkspaceResponse,
   WorkspaceRole,
+  WorkspaceStatus,
 } from "@artist-guild/contracts";
 import type { WorkspaceRepository } from "@artist-guild/domain";
 import type { Pool } from "pg";
@@ -10,8 +11,11 @@ import type { Pool } from "pg";
 interface WorkspaceRow {
   created_at: Date;
   created_by_subject: string;
+  deleted_at: Date | null;
+  deletion_request_id: string | null;
   id: string;
   name: string;
+  status: WorkspaceStatus;
   updated_at: Date;
 }
 
@@ -91,7 +95,8 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
   async findById(workspaceId: string): Promise<WorkspaceResponse | null> {
     const result = await this.pool.query<WorkspaceRow>(
       `
-        SELECT id, name, created_by_subject, created_at, updated_at
+        SELECT id, name, created_by_subject, status, deletion_request_id,
+          deleted_at, created_at, updated_at
         FROM workspaces
         WHERE id = $1
       `,
@@ -126,6 +131,9 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
           w.id,
           w.name,
           w.created_by_subject,
+          w.status,
+          w.deletion_request_id,
+          w.deleted_at,
           w.created_at,
           w.updated_at,
           m.subject AS membership_subject,
@@ -195,6 +203,25 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
       ],
     );
   }
+
+  async setDeletionLifecycle(
+    workspaceId: string,
+    status: WorkspaceStatus,
+    requestId: string | undefined,
+    at: string,
+  ): Promise<void> {
+    await this.pool.query(
+      `
+        UPDATE workspaces
+        SET status = $2,
+          deletion_request_id = $3,
+          deleted_at = CASE WHEN $2 = 'deleted' THEN $4::timestamptz ELSE NULL END,
+          updated_at = $4
+        WHERE id = $1
+      `,
+      [workspaceId, status, requestId ?? null, at],
+    );
+  }
 }
 
 function mapWorkspace(row: WorkspaceRow): WorkspaceResponse {
@@ -203,7 +230,12 @@ function mapWorkspace(row: WorkspaceRow): WorkspaceResponse {
     createdBySubject: row.created_by_subject,
     id: row.id,
     name: row.name,
+    status: row.status,
     updatedAt: row.updated_at.toISOString(),
+    ...(row.deletion_request_id
+      ? { deletionRequestId: row.deletion_request_id }
+      : {}),
+    ...(row.deleted_at ? { deletedAt: row.deleted_at.toISOString() } : {}),
   };
 }
 

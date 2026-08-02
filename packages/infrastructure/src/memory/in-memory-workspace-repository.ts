@@ -2,6 +2,7 @@ import type {
   WorkspaceMembershipResponse,
   WorkspaceMembershipView,
   WorkspaceResponse,
+  WorkspaceStatus,
 } from "@artist-guild/contracts";
 import type { WorkspaceRepository } from "@artist-guild/domain";
 
@@ -73,6 +74,30 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
       membershipKey(membership.workspaceId, membership.subject),
       structuredClone(membership),
     );
+  }
+
+  async setDeletionLifecycle(
+    workspaceId: string,
+    status: WorkspaceStatus,
+    requestId: string | undefined,
+    at: string,
+  ): Promise<void> {
+    const workspace = this.workspaces.get(workspaceId);
+    if (!workspace) return;
+    workspace.status = status;
+    workspace.updatedAt = at;
+    if (requestId) workspace.deletionRequestId = requestId;
+    else delete workspace.deletionRequestId;
+    if (status === "deleted") {
+      workspace.deletedAt = at;
+      workspace.name = "Deleted workspace";
+      workspace.createdBySubject = "deleted";
+      for (const [key, membership] of this.memberships) {
+        if (membership.workspaceId === workspaceId) this.memberships.delete(key);
+      }
+    } else {
+      delete workspace.deletedAt;
+    }
   }
 }
 

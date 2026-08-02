@@ -1,0 +1,197 @@
+import type {
+  CaseCaptureResponse,
+  CaseCaptureStatus,
+} from "@artist-guild/contracts";
+
+import { DomainConflictError, DomainValidationError } from "../errors.js";
+
+export interface CaseCaptureSnapshot extends CaseCaptureResponse {
+  objectKey?: string;
+}
+
+export interface RequestCaseCaptureInput {
+  caseId: string;
+  id: string;
+  requestedAt: string;
+  requestedBySubject: string;
+  sourceUrl: string;
+  versionNumber: number;
+  workspaceId: string;
+}
+
+export interface CompleteCaseCaptureInput {
+  capturedAt: string;
+  contentType: string;
+  finalUrl: string;
+  httpStatus: number;
+  objectKey: string;
+  sha256: string;
+  sizeBytes: number;
+}
+
+export class CaseCapture {
+  private constructor(private readonly state: CaseCaptureSnapshot) {}
+
+  static request(input: RequestCaseCaptureInput): CaseCapture {
+    const requestedAt = requiredTimestamp(input.requestedAt);
+    const requestedBySubject = input.requestedBySubject.trim();
+
+    if (!requestedBySubject || requestedBySubject.length > 500) {
+      throw new DomainValidationError("캡처 요청 사용자 식별자가 올바르지 않습니다.");
+    }
+
+    if (!Number.isSafeInteger(input.versionNumber) || input.versionNumber < 1) {
+      throw new DomainValidationError("캡처 버전은 1 이상의 정수여야 합니다.");
+    }
+
+    return new CaseCapture({
+      caseId: input.caseId,
+      id: input.id,
+      requestedAt,
+      requestedBySubject,
+      sourceUrl: normalizeCaseCaptureUrl(input.sourceUrl),
+      status: "requested",
+      updatedAt: requestedAt,
+      versionNumber: input.versionNumber,
+      workspaceId: input.workspaceId,
+    });
+  }
+
+  static restore(snapshot: CaseCaptureSnapshot): CaseCapture {
+    return new CaseCapture(structuredClone(snapshot));
+  }
+
+  complete(input: CompleteCaseCaptureInput): boolean {
+    this.requireRequested("완료");
+    const capturedAt = requiredTimestamp(input.capturedAt);
+    const contentType = input.contentType.trim().toLowerCase();
+    const objectKey = input.objectKey.trim();
+
+    if (!/^[-\w+.]+\/[-\w+.]+$/u.test(contentType)) {
+      throw new DomainValidationError("캡처 Content-Type이 올바르지 않습니다.");
+    }
+
+    if (
+      !Number.isSafeInteger(input.httpStatus) ||
+      input.httpStatus < 200 ||
+      input.httpStatus > 299
+    ) {
+      throw new DomainValidationError("캡처 HTTP 상태가 성공 범위가 아닙니다.");
+    }
+
+    if (!Number.isSafeInteger(input.sizeBytes) || input.sizeBytes < 1) {
+      throw new DomainValidationError("캡처 크기는 1바이트 이상이어야 합니다.");
+    }
+
+    if (!/^[a-f0-9]{64}$/u.test(input.sha256)) {
+      throw new DomainValidationError("캡처 SHA-256이 올바르지 않습니다.");
+    }
+
+    if (!objectKey || objectKey.length > 2_000) {
+      throw new DomainValidationError("캡처 저장 위치가 올바르지 않습니다.");
+    }
+
+    this.state.status = "captured";
+    this.state.finalUrl = normalizeCaseCaptureUrl(input.finalUrl);
+    this.state.httpStatus = input.httpStatus;
+    this.state.contentType = contentType;
+    this.state.sizeBytes = input.sizeBytes;
+    this.state.sha256 = input.sha256;
+    this.state.objectKey = objectKey;
+    this.state.capturedAt = capturedAt;
+    this.state.completedAt = capturedAt;
+    this.state.updatedAt = capturedAt;
+    return true;
+  }
+
+  fail(code: string, message: string, failedAt: string): boolean {
+    this.requireRequested("실패 처리");
+    const normalizedCode = code.trim().toLowerCase();
+    const normalizedMessage = message.trim();
+    const completedAt = requiredTimestamp(failedAt);
+
+    if (!/^[a-z0-9_]{1,100}$/u.test(normalizedCode)) {
+      throw new DomainValidationError("캡처 실패 코드가 올바르지 않습니다.");
+    }
+
+    if (!normalizedMessage || normalizedMessage.length > 1_000) {
+      throw new DomainValidationError("캡처 실패 메시지가 올바르지 않습니다.");
+    }
+
+    this.state.status = "failed";
+    this.state.errorCode = normalizedCode;
+    this.state.errorMessage = normalizedMessage;
+    this.state.completedAt = completedAt;
+    this.state.updatedAt = completedAt;
+    return true;
+  }
+
+  snapshot(): CaseCaptureSnapshot {
+    return structuredClone(this.state);
+  }
+
+  private requireRequested(operation: string): void {
+    if (this.state.status !== "requested") {
+      throw new DomainConflictError(
+        `${this.state.status} 캡처는 ${operation}할 수 없습니다. 새 버전을 요청해야 합니다.`,
+      );
+    }
+  }
+}
+
+export function presentCaseCapture(
+  snapshot: CaseCaptureSnapshot,
+): CaseCaptureResponse {
+  const { objectKey: _objectKey, ...response } = snapshot;
+  return structuredClone(response);
+}
+
+export function normalizeCaseCaptureUrl(value: string): string {
+  let parsed: URL;
+
+  try {
+    parsed = new URL(value.trim());
+  } catch {
+    throw new DomainValidationError("캡처 URL이 올바르지 않습니다.");
+  }
+
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new DomainValidationError("캡처 URL은 HTTP 또는 HTTPS여야 합니다.");
+  }
+
+  if (parsed.username || parsed.password) {
+    throw new DomainValidationError("인증 정보가 포함된 캡처 URL은 허용하지 않습니다.");
+  }
+
+  if (
+    (parsed.protocol === "http:" && parsed.port && parsed.port !== "80") ||
+    (parsed.protocol === "https:" && parsed.port && parsed.port !== "443")
+  ) {
+    throw new DomainValidationError("캡처 URL은 기본 HTTP·HTTPS 포트만 사용할 수 있습니다.");
+  }
+
+  parsed.hash = "";
+  const normalized = parsed.toString();
+
+  if (normalized.length > 4_096) {
+    throw new DomainValidationError("캡처 URL은 4,096자를 넘을 수 없습니다.");
+  }
+
+  return normalized;
+}
+
+function requiredTimestamp(value: string): string {
+  const timestamp = new Date(value);
+
+  if (Number.isNaN(timestamp.getTime())) {
+    throw new DomainValidationError("캡처 시각이 올바르지 않습니다.");
+  }
+
+  return timestamp.toISOString();
+}
+
+export function isTerminalCaseCaptureStatus(
+  status: CaseCaptureStatus,
+): boolean {
+  return status === "captured" || status === "failed";
+}

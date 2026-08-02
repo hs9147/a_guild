@@ -2,16 +2,47 @@ import type { Clock, IdGenerator } from "../model/work.js";
 
 export type OutboxAggregateType =
   | "case"
+  | "case_capture"
+  | "case_evidence_attachment"
+  | "case_response"
+  | "case_response_delivery"
   | "detection"
+  | "evidence_package"
+  | "license"
+  | "license_document"
   | "vault_file"
-  | "work";
+  | "work"
+  | "workspace_deletion";
 
 export type OutboxEventType =
+  | "case.evidence.attachment.available"
+  | "case.evidence.attachment.created"
+  | "case.evidence.attachment.quarantined"
+  | "case.evidence.attachment.rejected"
+  | "case.evidence.attachment.verified"
+  | "case.capture.completed"
+  | "case.capture.failed"
+  | "case.capture.requested"
   | "case.created"
   | "case.status.changed"
+  | "case.response.approved"
+  | "case.response.created"
+  | "case.response.revised"
+  | "case.response.delivery.bounced"
+  | "case.response.delivery.delivered"
+  | "case.response.delivery.failed"
+  | "case.response.delivery.requested"
+  | "case.response.delivery.submitted"
+  | "case.response.inbound.recorded"
   | "detection.created"
   | "detection.reviewed"
   | "detection.seen"
+  | "evidence.package.created"
+  | "evidence.package.downloaded"
+  | "license.created"
+  | "license.status.changed"
+  | "license.document.created"
+  | "license.document.downloaded"
   | "vault.file.quarantined"
   | "vault.file.available"
   | "vault.file.rejected"
@@ -19,7 +50,12 @@ export type OutboxEventType =
   | "vault.file.verified"
   | "work.activated"
   | "work.archived"
-  | "work.created";
+  | "work.created"
+  | "workspace.deletion.cancelled"
+  | "workspace.deletion.completed"
+  | "workspace.deletion.failed"
+  | "workspace.deletion.requested"
+  | "workspace.deletion.started";
 
 export interface OutboxEvent {
   aggregateId: string;
@@ -106,17 +142,48 @@ export function parseOutboxEvent(value: unknown): OutboxEvent {
 
 const OUTBOX_AGGREGATE_TYPES: ReadonlySet<string> = new Set([
   "case",
+  "case_capture",
+  "case_evidence_attachment",
+  "case_response",
+  "case_response_delivery",
   "detection",
+  "evidence_package",
+  "license",
+  "license_document",
   "vault_file",
   "work",
+  "workspace_deletion",
 ]);
 
 const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "case.evidence.attachment.available",
+  "case.evidence.attachment.created",
+  "case.evidence.attachment.quarantined",
+  "case.evidence.attachment.rejected",
+  "case.evidence.attachment.verified",
+  "case.capture.completed",
+  "case.capture.failed",
+  "case.capture.requested",
   "case.created",
   "case.status.changed",
+  "case.response.approved",
+  "case.response.created",
+  "case.response.revised",
+  "case.response.delivery.bounced",
+  "case.response.delivery.delivered",
+  "case.response.delivery.failed",
+  "case.response.delivery.requested",
+  "case.response.delivery.submitted",
+  "case.response.inbound.recorded",
   "detection.created",
   "detection.reviewed",
   "detection.seen",
+  "evidence.package.created",
+  "evidence.package.downloaded",
+  "license.created",
+  "license.status.changed",
+  "license.document.created",
+  "license.document.downloaded",
   "vault.file.quarantined",
   "vault.file.available",
   "vault.file.rejected",
@@ -125,6 +192,11 @@ const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
   "work.activated",
   "work.archived",
   "work.created",
+  "workspace.deletion.cancelled",
+  "workspace.deletion.completed",
+  "workspace.deletion.failed",
+  "workspace.deletion.requested",
+  "workspace.deletion.started",
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {

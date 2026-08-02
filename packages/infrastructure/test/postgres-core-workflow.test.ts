@@ -1,10 +1,21 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import {
+  CaseCaptureService,
+  CaseEvidenceAttachmentService,
+  CaseEvidenceFormatValidationService,
+  CaseEvidenceMalwareScanService,
+  CaseResponseService,
+  CaseResponseDeliveryService,
   CaseService,
   createOutboxEvent,
+  EvidencePackageService,
   IdempotentEventConsumer,
+  LicenseService,
+  LicenseDocumentService,
+  type LicenseDocumentRenderInput,
   MeteredDetectionProvider,
+  MonitoringAuthorizationService,
   MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
   MonitoringProviderBillingService,
@@ -16,6 +27,7 @@ import {
   Work,
   WorkService,
   WorkspaceService,
+  WorkspaceDeletionService,
   VaultFormatValidationBackfill,
   VaultFormatValidationService,
   VaultMalwareScanService,
@@ -35,6 +47,7 @@ import {
 import {
   createPostgresPool,
   createPostgresRepositories,
+  HmacEvidenceManifestIntegrity,
   InMemoryVaultObjectStore,
   PngStructureValidator,
   PostgresInboxRepository,
@@ -228,6 +241,1436 @@ describePostgres("PostgreSQL core rights workflow", () => {
       ),
     ).toBe(true);
     expect(publishedRows.rows[0]?.count).toBe("7");
+  });
+
+  it("persists license lifecycle and uses accepted domains for monitoring authorization", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-license-${randomUUID()}`;
+    let sequence = 0;
+    let now = new Date("2026-08-01T00:00:00.000Z");
+    const dependencies = {
+      clock: { now: () => now },
+      ids: {
+        next: () => `${workspaceId}-${++sequence}`,
+      },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const licenses = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      dependencies,
+    );
+    const allowlist = new MonitoringAllowlistService(
+      repositories.monitoringAllowlist,
+      repositories.works,
+      dependencies,
+    );
+    const monitoring = new MonitoringService(
+      repositories.works,
+      repositories.detections,
+      dependencies,
+      new MonitoringAuthorizationService(allowlist, licenses),
+    );
+    const work = await works.create({
+      title: "PostgreSQL 라이선스 작품",
+      workspaceId,
+    });
+
+    await works.changeStatus(workspaceId, work.id, "active");
+    const created = await licenses.create({
+      buyerEmail: "buyer@example.com",
+      buyerName: "PostgreSQL 구매자",
+      createdBySubject: "artist-1",
+      domains: [
+        {
+          domain: "licensed.example",
+          includeSubdomains: true,
+        },
+      ],
+      terms: {
+        allowAiTraining: false,
+        allowMerchandise: false,
+        allowModification: false,
+        allowRedistribution: false,
+        allowSublicensing: false,
+        amountMicros: "99000000",
+        creditRequired: true,
+        currency: "KRW",
+        exclusive: false,
+        media: ["웹"],
+        paymentStatus: "paid",
+        territories: ["KR"],
+        usageType: "commercial",
+      },
+      validFrom: "2026-07-01T00:00:00.000Z",
+      validUntil: "2026-09-01T00:00:00.000Z",
+      workId: work.id,
+      workspaceId,
+    });
+    await licenses.changeStatus(
+      workspaceId,
+      created.id,
+      { status: "issued" },
+      "artist-1",
+    );
+    const accepted = await licenses.changeStatus(
+      workspaceId,
+      created.id,
+      { status: "accepted" },
+      "buyer-1",
+    );
+    const authorized = await monitoring.record({
+      matchType: "exact",
+      provider: "postgres-license-provider",
+      sourceUrl: "https://cdn.licensed.example/accepted",
+      workId: work.id,
+      workspaceId,
+    });
+
+    expect(accepted).toMatchObject({
+      acceptedBySubject: "buyer-1",
+      effectivityStatus: "active",
+      status: "accepted",
+      terms: {
+        amountMicros: "99000000",
+        currency: "KRW",
+      },
+    });
+    expect(authorized).toMatchObject({
+      reviewNote: `유효한 라이선스 자동 판정: ${created.id} (licensed.example)`,
+      reviewStatus: "authorized",
+    });
+    await expect(
+      licenses.get("another-workspace", created.id),
+    ).rejects.toBeInstanceOf(Error);
+
+    now = new Date("2026-08-02T00:00:00.000Z");
+    await licenses.changeStatus(
+      workspaceId,
+      created.id,
+      { note: "계약 종료", status: "revoked" },
+      "artist-1",
+    );
+    const pending = await monitoring.record({
+      matchType: "similar",
+      provider: "postgres-license-provider",
+      sourceUrl: "https://cdn.licensed.example/revoked",
+      workId: work.id,
+      workspaceId,
+    });
+
+    expect(pending.reviewStatus).toBe("pending");
+  });
+
+  it("persists signed evidence manifests, download audits, immutability, and RLS", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-evidence-${randomUUID()}`;
+    let sequence = 0;
+    const dependencies = {
+      clock: {
+        now: () => new Date("2026-08-01T00:00:00.000Z"),
+      },
+      ids: {
+        next: () => `${workspaceId}-${++sequence}`,
+      },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const monitoring = new MonitoringService(
+      repositories.works,
+      repositories.detections,
+      dependencies,
+    );
+    const cases = new CaseService(
+      repositories.works,
+      repositories.detections,
+      repositories.cases,
+      dependencies,
+    );
+    const service = new EvidencePackageService(
+      repositories.cases,
+      repositories.caseCaptures,
+      repositories.caseEvidenceAttachments,
+      repositories.caseResponses,
+      repositories.caseResponseDeliveries,
+      repositories.detections,
+      repositories.works,
+      repositories.vaultFiles,
+      repositories.licenses,
+      repositories.evidencePackages,
+      new HmacEvidenceManifestIntegrity(
+        "0123456789abcdef0123456789abcdef",
+        { keyId: "postgres-test-key-v1" },
+      ),
+      {
+        render: async () =>
+          new TextEncoder().encode("%PDF-1.4\n%%EOF\n"),
+      },
+      dependencies,
+    );
+    const work = await works.create({
+      title: "PostgreSQL 증거 작품",
+      workspaceId,
+    });
+
+    await works.changeStatus(workspaceId, work.id, "active");
+    const detection = await monitoring.record({
+      matchType: "exact",
+      provider: "postgres-evidence-provider",
+      sourceUrl: "https://evidence.example/copied",
+      workId: work.id,
+      workspaceId,
+    });
+    await monitoring.review(
+      workspaceId,
+      detection.id,
+      "suspected_infringement",
+      "라이선스 없음",
+    );
+    const rightsCase = await cases.createFromDetection(
+      workspaceId,
+      detection.id,
+      "증거 생성",
+    );
+    const created = await service.createForCase(
+      workspaceId,
+      rightsCase.id,
+      "artist-evidence",
+    );
+    const restored = await service.get(workspaceId, created.id);
+    const listed = await service.list(workspaceId, rightsCase.id);
+    const json = await service.exportJson(
+      workspaceId,
+      created.id,
+      "artist-evidence",
+    );
+    const events = await pool.query<{
+      event_type: string;
+      payload: Record<string, unknown>;
+    }>(
+      `
+        SELECT event_type, payload
+        FROM outbox_events
+        WHERE workspace_id = $1 AND aggregate_id = $2
+        ORDER BY occurred_at ASC, id ASC
+      `,
+      [workspaceId, created.id],
+    );
+
+    expect(restored).toEqual(created);
+    expect(listed).toEqual([
+      expect.objectContaining({
+        id: created.id,
+        integrity: created.integrity,
+      }),
+    ]);
+    expect(JSON.parse(json)).toMatchObject({ id: created.id });
+    expect(events.rows).toEqual([
+      expect.objectContaining({
+        event_type: "evidence.package.created",
+      }),
+      expect.objectContaining({
+        event_type: "evidence.package.downloaded",
+        payload: expect.objectContaining({
+          downloadedBySubject: "artist-evidence",
+          format: "json",
+        }),
+      }),
+    ]);
+    await expect(
+      pool.query(
+        "UPDATE evidence_packages SET manifest = manifest WHERE id = $1",
+        [created.id],
+      ),
+    ).rejects.toThrow("evidence package record is immutable");
+
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    const isSuperuser = role.rows[0]?.rolsuper === true;
+
+    if (isSuperuser) {
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END
+        $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON evidence_packages TO artist_guild_rls_test",
+      );
+    }
+
+    const client = await pool.connect();
+
+    try {
+      await client.query("BEGIN");
+
+      if (isSuperuser) {
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+      }
+
+      await client.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        ["another-workspace"],
+      );
+      const hidden = await client.query(
+        "SELECT id FROM evidence_packages WHERE id = $1",
+        [created.id],
+      );
+      await client.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        [workspaceId],
+      );
+      const visible = await client.query<{ id: string }>(
+        "SELECT id FROM evidence_packages WHERE id = $1",
+        [created.id],
+      );
+
+      expect(hidden.rows).toEqual([]);
+      expect(visible.rows).toEqual([{ id: created.id }]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  it("persists versioned case captures, terminal immutability, events, and RLS", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-capture-${randomUUID()}`;
+    let now = new Date("2026-08-01T00:00:00.000Z");
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => randomUUID() },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const monitoring = new MonitoringService(
+      repositories.works,
+      repositories.detections,
+      dependencies,
+    );
+    const cases = new CaseService(
+      repositories.works,
+      repositories.detections,
+      repositories.cases,
+      dependencies,
+    );
+    const captureService = new CaseCaptureService(
+      repositories.cases,
+      repositories.caseCaptures,
+      dependencies,
+      {
+        objectStore: {
+          store: async (input) =>
+            `case-captures/${input.captureId}/${input.sha256}.snapshot`,
+        },
+        provider: {
+          capture: async (sourceUrl) => ({
+            bytes: new TextEncoder().encode("captured response"),
+            contentType: "text/html",
+            finalUrl: sourceUrl,
+            httpStatus: 200,
+          }),
+        },
+      },
+    );
+    const work = await works.create({
+      title: "PostgreSQL 캡처 작품",
+      workspaceId,
+    });
+    await works.changeStatus(workspaceId, work.id, "active");
+    const detection = await monitoring.record({
+      matchType: "exact",
+      provider: "postgres-capture-provider",
+      sourceUrl: "https://public.example.org/copied",
+      workId: work.id,
+      workspaceId,
+    });
+    await monitoring.review(
+      workspaceId,
+      detection.id,
+      "suspected_infringement",
+    );
+    const rightsCase = await cases.createFromDetection(
+      workspaceId,
+      detection.id,
+    );
+    const first = await captureService.request(
+      workspaceId,
+      rightsCase.id,
+      "capture-artist",
+    );
+    const second = await captureService.request(
+      workspaceId,
+      rightsCase.id,
+      "capture-artist",
+    );
+    now = new Date("2026-08-01T00:01:00.000Z");
+    const captured = await captureService.execute(workspaceId, first.id);
+    const listed = await captureService.list(workspaceId, rightsCase.id);
+    const events = await pool.query<{ event_type: string }>(
+      `
+        SELECT event_type
+        FROM outbox_events
+        WHERE workspace_id = $1 AND aggregate_id = $2
+        ORDER BY occurred_at ASC, id ASC
+      `,
+      [workspaceId, first.id],
+    );
+
+    expect(second.versionNumber).toBe(2);
+    expect(captured).toMatchObject({
+      status: "captured",
+      versionNumber: 1,
+    });
+    expect(captured).not.toHaveProperty("objectKey");
+    expect(listed).toHaveLength(2);
+    expect(events.rows.map((row) => row.event_type)).toEqual([
+      "case.capture.requested",
+      "case.capture.completed",
+    ]);
+    await expect(
+      pool.query(
+        "UPDATE case_captures SET updated_at = updated_at WHERE id = $1",
+        [captured.id],
+      ),
+    ).rejects.toThrow("case capture terminal record is immutable");
+
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    const isSuperuser = role.rows[0]?.rolsuper === true;
+
+    if (isSuperuser) {
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END
+        $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON case_captures TO artist_guild_rls_test",
+      );
+    }
+
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (isSuperuser) {
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+      }
+      await client.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        ["another-workspace"],
+      );
+      const hidden = await client.query(
+        "SELECT id FROM case_captures WHERE id = $1",
+        [captured.id],
+      );
+      await client.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        [workspaceId],
+      );
+      const visible = await client.query<{ id: string }>(
+        "SELECT id FROM case_captures WHERE id = $1",
+        [captured.id],
+      );
+      expect(hidden.rows).toEqual([]);
+      expect(visible.rows).toEqual([{ id: captured.id }]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  it("persists verified user evidence, immutable transitions, manifest inclusion, events, and RLS", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-attachment-${randomUUID()}`;
+    let now = new Date("2026-08-01T00:00:00.000Z");
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => randomUUID() },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const monitoring = new MonitoringService(
+      repositories.works,
+      repositories.detections,
+      dependencies,
+    );
+    const cases = new CaseService(
+      repositories.works,
+      repositories.detections,
+      repositories.cases,
+      dependencies,
+    );
+    const objects = new InMemoryVaultObjectStore({
+      uploadUrlPrefix: "/v1/case-evidence/uploads",
+    });
+    const uploads = new CaseEvidenceAttachmentService(
+      repositories.cases,
+      repositories.caseEvidenceAttachments,
+      objects,
+      dependencies,
+    );
+    const work = await works.create({
+      title: "PostgreSQL 사용자 증거 작품",
+      workspaceId,
+    });
+    await works.changeStatus(workspaceId, work.id, "active");
+    const detection = await monitoring.record({
+      matchType: "exact",
+      provider: "postgres-attachment-provider",
+      sourceUrl: "https://public.example.org/submitted",
+      workId: work.id,
+      workspaceId,
+    });
+    await monitoring.review(
+      workspaceId,
+      detection.id,
+      "suspected_infringement",
+    );
+    const rightsCase = await cases.createFromDetection(
+      workspaceId,
+      detection.id,
+    );
+    const body = createValidPng();
+    const sha256 = createHash("sha256").update(body).digest("hex");
+    const created = await uploads.createUpload(
+      workspaceId,
+      rightsCase.id,
+      "attachment-artist",
+      {
+        clientSha256: sha256,
+        contentType: "image/png",
+        fileName: "postgres-submitted.png",
+        note: "PostgreSQL 증거 첨부",
+        sizeBytes: body.byteLength,
+      },
+    );
+    await uploads.putDevelopmentObject(
+      workspaceId,
+      created.attachment.id,
+      body,
+    );
+    now = new Date("2026-08-01T00:01:00.000Z");
+    await uploads.completeUpload(workspaceId, created.attachment.id);
+    now = new Date("2026-08-01T00:02:00.000Z");
+    await new CaseEvidenceMalwareScanService(
+      repositories.caseEvidenceAttachments,
+      objects,
+      {
+        scan: async () => ({
+          scanner: "clamav-test-v1",
+          verdict: "clean",
+        }),
+      },
+      dependencies,
+    ).scan(workspaceId, created.attachment.id);
+    now = new Date("2026-08-01T00:03:00.000Z");
+    const available = await new CaseEvidenceFormatValidationService(
+      repositories.caseEvidenceAttachments,
+      objects,
+      [new PngStructureValidator()],
+      dependencies,
+    ).validate(workspaceId, created.attachment.id);
+    const second = await uploads.createUpload(
+      workspaceId,
+      rightsCase.id,
+      "attachment-artist",
+      {
+        clientSha256: sha256,
+        contentType: "image/png",
+        fileName: "postgres-submitted-v2.png",
+        sizeBytes: body.byteLength,
+      },
+    );
+    const evidence = await new EvidencePackageService(
+      repositories.cases,
+      repositories.caseCaptures,
+      repositories.caseEvidenceAttachments,
+      repositories.caseResponses,
+      repositories.caseResponseDeliveries,
+      repositories.detections,
+      repositories.works,
+      repositories.vaultFiles,
+      repositories.licenses,
+      repositories.evidencePackages,
+      new HmacEvidenceManifestIntegrity("p".repeat(32)),
+      { render: async () => new Uint8Array() },
+      dependencies,
+    ).createForCase(workspaceId, rightsCase.id, "attachment-artist");
+    const events = await pool.query<{ event_type: string }>(
+      `
+        SELECT event_type
+        FROM outbox_events
+        WHERE workspace_id = $1 AND aggregate_id = $2
+        ORDER BY occurred_at ASC, id ASC
+      `,
+      [workspaceId, created.attachment.id],
+    );
+
+    expect(available).toMatchObject({
+      formatValidator: "png-structure-v1",
+      sha256,
+      status: "available",
+      versionNumber: 1,
+    });
+    expect(available).not.toHaveProperty("evidenceObjectKey");
+    expect(second.attachment.versionNumber).toBe(2);
+    expect(evidence.manifest.attachments).toEqual([
+      expect.objectContaining({
+        id: created.attachment.id,
+        origin: "user_submitted",
+        status: "available",
+      }),
+    ]);
+    expect(JSON.stringify(evidence.manifest.attachments)).not.toContain(
+      "ObjectKey",
+    );
+    expect(events.rows.map((row) => row.event_type)).toEqual([
+      "case.evidence.attachment.created",
+      "case.evidence.attachment.quarantined",
+      "case.evidence.attachment.verified",
+      "case.evidence.attachment.available",
+    ]);
+    await expect(
+      pool.query(
+        "UPDATE case_evidence_attachments SET updated_at = updated_at WHERE id = $1",
+        [created.attachment.id],
+      ),
+    ).rejects.toThrow("transition is invalid or terminal");
+
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    const isSuperuser = role.rows[0]?.rolsuper === true;
+    if (isSuperuser) {
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END
+        $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON case_evidence_attachments TO artist_guild_rls_test",
+      );
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (isSuperuser) {
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+      }
+      await client.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        ["another-workspace"],
+      );
+      const hidden = await client.query(
+        "SELECT id FROM case_evidence_attachments WHERE id = $1",
+        [created.attachment.id],
+      );
+      await client.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        [workspaceId],
+      );
+      const visible = await client.query<{ id: string }>(
+        "SELECT id FROM case_evidence_attachments WHERE id = $1",
+        [created.attachment.id],
+      );
+      expect(hidden.rows).toEqual([]);
+      expect(visible.rows).toEqual([{ id: created.attachment.id }]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  it("persists response revisions, exact approval, immutable history, events, and RLS", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-response-${randomUUID()}`;
+    let now = new Date("2026-08-01T01:00:00.000Z");
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => randomUUID() },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const monitoring = new MonitoringService(
+      repositories.works,
+      repositories.detections,
+      dependencies,
+    );
+    const cases = new CaseService(
+      repositories.works,
+      repositories.detections,
+      repositories.cases,
+      dependencies,
+    );
+    const service = new CaseResponseService(
+      repositories.cases,
+      repositories.caseResponses,
+      dependencies,
+    );
+    const work = await works.create({
+      title: "PostgreSQL 대응 문서 작품",
+      workspaceId,
+    });
+    await works.changeStatus(workspaceId, work.id, "active");
+    const detection = await monitoring.record({
+      matchType: "exact",
+      provider: "postgres-response-provider",
+      sourceUrl: "https://public.example.org/response",
+      workId: work.id,
+      workspaceId,
+    });
+    await monitoring.review(
+      workspaceId,
+      detection.id,
+      "suspected_infringement",
+    );
+    const rightsCase = await cases.createFromDetection(
+      workspaceId,
+      detection.id,
+    );
+    const created = await service.create(
+      workspaceId,
+      rightsCase.id,
+      "response-artist",
+      {
+        body: "작품 사용 중단을 요청합니다.",
+        channel: "email",
+        recipientAddress: "rights@example.org",
+        responseType: "takedown_request",
+        subject: "작품 사용 중단 요청",
+      },
+    );
+    now = new Date("2026-08-01T01:01:00.000Z");
+    await service.revise(workspaceId, created.id, "response-editor", {
+      body: "작품 사용 중단과 삭제 확인을 요청합니다.",
+      channel: "email",
+      recipientAddress: "rights@example.org",
+      recipientName: "Rights Team",
+      subject: "작품 사용 중단 및 삭제 요청",
+    });
+    now = new Date("2026-08-01T01:02:00.000Z");
+    const approved = await service.approve(
+      workspaceId,
+      created.id,
+      "response-owner",
+    );
+    const restored = await service.get(workspaceId, created.id);
+    const events = await pool.query<{ event_type: string }>(
+      `
+        SELECT event_type
+        FROM outbox_events
+        WHERE workspace_id = $1 AND aggregate_id = $2
+        ORDER BY occurred_at ASC, id ASC
+      `,
+      [workspaceId, created.id],
+    );
+
+    expect(restored).toEqual(approved);
+    expect(approved).toMatchObject({
+      approvedBySubject: "response-owner",
+      approvedRevisionNumber: 2,
+      currentRevisionNumber: 2,
+      status: "approved",
+    });
+    expect(approved.revisions).toHaveLength(2);
+    expect(events.rows.map((row) => row.event_type)).toEqual([
+      "case.response.created",
+      "case.response.revised",
+      "case.response.approved",
+    ]);
+    await expect(
+      pool.query(
+        `
+          UPDATE case_response_revisions
+          SET subject = subject
+          WHERE workspace_id = $1 AND response_id = $2 AND revision_number = 1
+        `,
+        [workspaceId, created.id],
+      ),
+    ).rejects.toThrow("revision is immutable");
+    await expect(
+      pool.query(
+        "UPDATE case_responses SET updated_at = updated_at WHERE id = $1",
+        [created.id],
+      ),
+    ).rejects.toThrow("transition is invalid");
+
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    const isSuperuser = role.rows[0]?.rolsuper === true;
+    if (isSuperuser) {
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END
+        $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON case_responses, case_response_revisions TO artist_guild_rls_test",
+      );
+    }
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      if (isSuperuser) {
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+      }
+      await client.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        ["another-workspace"],
+      );
+      const hidden = await client.query(
+        "SELECT id FROM case_responses WHERE id = $1",
+        [created.id],
+      );
+      const hiddenRevisions = await client.query(
+        "SELECT response_id FROM case_response_revisions WHERE response_id = $1",
+        [created.id],
+      );
+      await client.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        [workspaceId],
+      );
+      const visible = await client.query<{ id: string }>(
+        "SELECT id FROM case_responses WHERE id = $1",
+        [created.id],
+      );
+      expect(hidden.rows).toEqual([]);
+      expect(hiddenRevisions.rows).toEqual([]);
+      expect(visible.rows).toEqual([{ id: created.id }]);
+      await client.query("COMMIT");
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+
+  it("persists approved response delivery outcomes and immutable inbound ledgers", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-response-delivery-${randomUUID()}`;
+    let now = new Date("2026-08-01T02:00:00.000Z");
+    let providerCalls = 0;
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => randomUUID() },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const monitoring = new MonitoringService(
+      repositories.works,
+      repositories.detections,
+      dependencies,
+    );
+    const cases = new CaseService(
+      repositories.works,
+      repositories.detections,
+      repositories.cases,
+      dependencies,
+    );
+    const responses = new CaseResponseService(
+      repositories.cases,
+      repositories.caseResponses,
+      dependencies,
+    );
+    const deliveries = new CaseResponseDeliveryService(
+      repositories.cases,
+      repositories.caseResponses,
+      repositories.caseResponseDeliveries,
+      {
+        providerId: "postgres-mail",
+        send: async () => {
+          providerCalls += 1;
+          return {
+            providerMessageId: `message-${randomUUID()}`,
+            submittedAt: now.toISOString(),
+          };
+        },
+      },
+      dependencies,
+    );
+    const work = await works.create({
+      title: "PostgreSQL 대응 발송 작품",
+      workspaceId,
+    });
+    await works.changeStatus(workspaceId, work.id, "active");
+    const detection = await monitoring.record({
+      matchType: "exact",
+      provider: "postgres-delivery-provider",
+      sourceUrl: "https://public.example.org/delivery",
+      workId: work.id,
+      workspaceId,
+    });
+    await monitoring.review(
+      workspaceId,
+      detection.id,
+      "suspected_infringement",
+    );
+    const rightsCase = await cases.createFromDetection(
+      workspaceId,
+      detection.id,
+    );
+    await cases.changeStatus(workspaceId, rightsCase.id, "reviewing");
+    await cases.changeStatus(
+      workspaceId,
+      rightsCase.id,
+      "contact_prepared",
+    );
+    const response = await responses.create(
+      workspaceId,
+      rightsCase.id,
+      "response-artist",
+      {
+        body: "승인된 발송 원문입니다.",
+        channel: "email",
+        recipientAddress: "rights@example.org",
+        responseType: "takedown_request",
+        subject: "작품 사용 중단 요청",
+      },
+    );
+    now = new Date("2026-08-01T02:01:00.000Z");
+    const approved = await responses.approve(
+      workspaceId,
+      response.id,
+      "response-owner",
+    );
+    now = new Date("2026-08-01T02:02:00.000Z");
+    const concurrent = await Promise.all([
+      deliveries.send(
+        workspaceId,
+        response.id,
+        "postgres-send-once",
+      ),
+      deliveries.send(
+        workspaceId,
+        response.id,
+        "postgres-send-once",
+      ),
+    ]);
+    const submitted = await deliveries.get(workspaceId, concurrent[0]!.id);
+    const delivered = await deliveries.recordStatus(
+      workspaceId,
+      submitted.id,
+      {
+        occurredAt: "2026-08-01T02:03:00.000Z",
+        providerEventId: "provider-event-once",
+        status: "delivered",
+      },
+    );
+    await deliveries.recordStatus(workspaceId, submitted.id, {
+      occurredAt: "2026-08-01T02:04:00.000Z",
+      providerEventId: "provider-event-once",
+      status: "delivered",
+    });
+    const inbound = await deliveries.recordInbound(
+      workspaceId,
+      submitted.id,
+      "response-artist",
+      {
+        body: "게시물을 삭제했습니다.",
+        channel: "email",
+        idempotencyKey: "postgres-inbound-once",
+        receivedAt: "2026-08-01T02:05:00.000Z",
+        senderAddress: "rights@example.org",
+        subject: "Re: 작품 사용 중단 요청",
+      },
+    );
+    const duplicateInbound = await deliveries.recordInbound(
+      workspaceId,
+      submitted.id,
+      "response-artist",
+      {
+        body: "중복 본문",
+        channel: "email",
+        idempotencyKey: "postgres-inbound-once",
+        senderAddress: "duplicate@example.org",
+      },
+    );
+    const providerEvents = await pool.query<{ count: string }>(
+      `
+        SELECT count(*)::text AS count
+        FROM case_response_delivery_provider_events
+        WHERE workspace_id = $1 AND delivery_id = $2
+      `,
+      [workspaceId, submitted.id],
+    );
+    const eventTypes = await pool.query<{ event_type: string }>(
+      `
+        SELECT event_type
+        FROM outbox_events
+        WHERE workspace_id = $1 AND aggregate_id = $2
+        ORDER BY occurred_at ASC, id ASC
+      `,
+      [workspaceId, submitted.id],
+    );
+
+    expect(new Set(concurrent.map((item) => item.id)).size).toBe(1);
+    expect(providerCalls).toBe(1);
+    expect(delivered).toMatchObject({
+      approvedRevision: approved.revisions[0],
+      approvedRevisionNumber: 1,
+      deliveredAt: "2026-08-01T02:03:00.000Z",
+      status: "delivered",
+    });
+    expect(duplicateInbound).toEqual(inbound);
+    expect(await deliveries.listInbound(workspaceId, submitted.id)).toEqual([
+      inbound,
+    ]);
+    expect(providerEvents.rows[0]?.count).toBe("1");
+    expect(eventTypes.rows.map((row) => row.event_type)).toEqual(
+      expect.arrayContaining([
+        "case.response.delivery.requested",
+        "case.response.delivery.submitted",
+        "case.response.delivery.delivered",
+        "case.response.inbound.recorded",
+      ]),
+    );
+    expect(eventTypes.rows).toHaveLength(4);
+    await expect(
+      pool.query(
+        "UPDATE case_response_deliveries SET updated_at = updated_at WHERE id = $1",
+        [submitted.id],
+      ),
+    ).rejects.toThrow("transition is invalid or terminal");
+    await expect(
+      pool.query(
+        "UPDATE case_response_inbound_responses SET body = body WHERE id = $1",
+        [inbound.id],
+      ),
+    ).rejects.toThrow("ledger record is immutable");
+    expect(
+      await repositories.caseResponseDeliveries.findById(
+        "another-workspace",
+        submitted.id,
+      ),
+    ).toBeNull();
+
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (role.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END
+        $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON case_response_deliveries, case_response_delivery_provider_events, case_response_inbound_responses TO artist_guild_rls_test",
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hidden = await client.query(
+          "SELECT id FROM case_response_deliveries WHERE id = $1",
+          [submitted.id],
+        );
+        const hiddenInbound = await client.query(
+          "SELECT id FROM case_response_inbound_responses WHERE id = $1",
+          [inbound.id],
+        );
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspaceId],
+        );
+        const visible = await client.query<{ id: string }>(
+          "SELECT id FROM case_response_deliveries WHERE id = $1",
+          [submitted.id],
+        );
+        expect(hidden.rows).toEqual([]);
+        expect(hiddenInbound.rows).toEqual([]);
+        expect(visible.rows).toEqual([{ id: submitted.id }]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+  });
+
+  it("persists immutable license document snapshots, events, idempotency, and RLS", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-license-document-${randomUUID()}`;
+    let sequence = 0;
+    const dependencies = {
+      clock: { now: () => new Date("2026-08-01T02:00:00.000Z") },
+      ids: { next: () => `${workspaceId}-${++sequence}` },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const licenses = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      dependencies,
+    );
+    const renderer = {
+      rendererVersion: "postgres-license-pdf-test-v1",
+      render: async (input: LicenseDocumentRenderInput) =>
+        new TextEncoder().encode(
+          [
+            input.id,
+            input.licenseId,
+            input.licenseRevisionNumber,
+            input.licenseSnapshot.status,
+            input.workId,
+            input.workSnapshot.title,
+            input.createdAt,
+          ].join("|"),
+        ),
+    };
+    const documents = new LicenseDocumentService(
+      repositories.licenses,
+      repositories.works,
+      repositories.licenseDocuments,
+      renderer,
+      dependencies,
+    );
+    const work = await works.create({
+      title: "PostgreSQL 라이선스 문서 작품",
+      workspaceId,
+    });
+    const license = await licenses.create({
+      buyerName: "PostgreSQL 문서 구매자",
+      createdBySubject: "artist-1",
+      terms: {
+        allowAiTraining: false,
+        allowMerchandise: true,
+        allowModification: false,
+        allowRedistribution: false,
+        allowSublicensing: false,
+        amountMicros: "120000000",
+        creditRequired: true,
+        currency: "KRW",
+        exclusive: false,
+        media: ["웹"],
+        paymentStatus: "paid",
+        territories: ["KR"],
+        usageType: "commercial",
+      },
+      validFrom: "2026-07-01T00:00:00.000Z",
+      validUntil: "2026-09-01T00:00:00.000Z",
+      workId: work.id,
+      workspaceId,
+    });
+    await licenses.changeStatus(
+      workspaceId,
+      license.id,
+      { status: "issued" },
+      "artist-1",
+    );
+    const created = await documents.create(
+      workspaceId,
+      license.id,
+      "artist-1",
+    );
+    const duplicate = await documents.create(
+      workspaceId,
+      license.id,
+      "artist-2",
+    );
+    const restored = await documents.get(workspaceId, created.id);
+    await documents.renderPdf(workspaceId, created.id, "auditor-1");
+    const eventTypes = await pool.query<{ event_type: string }>(
+      `
+        SELECT event_type
+        FROM outbox_events
+        WHERE workspace_id = $1 AND aggregate_id = $2
+        ORDER BY occurred_at ASC, id ASC
+      `,
+      [workspaceId, created.id],
+    );
+
+    expect(duplicate).toEqual(created);
+    expect(restored).toEqual(created);
+    expect(eventTypes.rows.map((row) => row.event_type)).toEqual([
+      "license.document.created",
+      "license.document.downloaded",
+    ]);
+    await expect(
+      pool.query(
+        "UPDATE license_documents SET created_at = created_at WHERE id = $1",
+        [created.id],
+      ),
+    ).rejects.toThrow("license document is immutable");
+    expect(
+      await repositories.licenseDocuments.findById(
+        "another-workspace",
+        created.id,
+      ),
+    ).toBeNull();
+
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (role.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END
+        $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON license_documents TO artist_guild_rls_test",
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hidden = await client.query(
+          "SELECT id FROM license_documents WHERE id = $1",
+          [created.id],
+        );
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspaceId],
+        );
+        const visible = await client.query<{ id: string }>(
+          "SELECT id FROM license_documents WHERE id = $1",
+          [created.id],
+        );
+        expect(hidden.rows).toEqual([]);
+        expect(visible.rows).toEqual([{ id: created.id }]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+  });
+
+  it("executes policy-scoped workspace deletion while retaining licensed works", async () => {
+    const repositories = createPostgresRepositories(pool);
+    let now = new Date("2026-08-01T03:00:00.000Z");
+    let sequence = 0;
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => `workspace-deletion-${++sequence}-${randomUUID()}` },
+    };
+    const workspaceService = new WorkspaceService(
+      repositories.workspaces,
+      dependencies,
+    );
+    const workspace = await workspaceService.create({
+      name: "PostgreSQL 삭제 작업공간",
+      subject: "deletion-owner",
+    });
+    const works = new WorkService(repositories.works, dependencies);
+    const retainedWork = await works.create({
+      title: "계약 보존 작품",
+      workspaceId: workspace.id,
+    });
+    const deletableWork = await works.create({
+      title: "삭제 대상 작품",
+      workspaceId: workspace.id,
+    });
+    const vaultStore = new InMemoryVaultObjectStore();
+    const vault = new VaultService(
+      repositories.works,
+      repositories.vaultFiles,
+      vaultStore,
+      dependencies,
+    );
+    await vault.createUpload({
+      clientSha256: "a".repeat(64),
+      contentType: "image/png",
+      fileKind: "source",
+      fileName: "retained.png",
+      sizeBytes: 10,
+      workId: retainedWork.id,
+      workspaceId: workspace.id,
+    });
+    await vault.createUpload({
+      clientSha256: "b".repeat(64),
+      contentType: "image/png",
+      fileKind: "source",
+      fileName: "deleted.png",
+      sizeBytes: 10,
+      workId: deletableWork.id,
+      workspaceId: workspace.id,
+    });
+    const licenseService = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      dependencies,
+    );
+    const license = await licenseService.create({
+      buyerName: "계약 보존 구매자",
+      createdBySubject: "deletion-owner",
+      terms: {
+        allowAiTraining: false,
+        allowMerchandise: false,
+        allowModification: false,
+        allowRedistribution: false,
+        allowSublicensing: false,
+        amountMicros: "1000000",
+        creditRequired: true,
+        currency: "KRW",
+        exclusive: false,
+        media: ["웹"],
+        paymentStatus: "paid",
+        territories: ["KR"],
+        usageType: "commercial",
+      },
+      validFrom: "2026-07-01T00:00:00.000Z",
+      validUntil: "2026-09-01T00:00:00.000Z",
+      workId: retainedWork.id,
+      workspaceId: workspace.id,
+    });
+    await licenseService.changeStatus(
+      workspace.id,
+      license.id,
+      { status: "issued" },
+      "deletion-owner",
+    );
+    const deletedObjectKeys: string[] = [];
+    const deletionService = new WorkspaceDeletionService(
+      repositories.workspaces,
+      repositories.workspaceDeletions,
+      {
+        vault_source: {
+          deleteObject: async (objectKey) => {
+            deletedObjectKeys.push(objectKey);
+          },
+        },
+      },
+      dependencies,
+    );
+    const scheduled = await deletionService.request(
+      workspace.id,
+      "deletion-owner",
+      workspace.id,
+    );
+    const files = await repositories.vaultFiles.findAllByWork(
+      workspace.id,
+      deletableWork.id,
+    );
+    now = new Date("2026-08-09T03:00:00.000Z");
+    const completed = await deletionService.execute(
+      workspace.id,
+      scheduled.id,
+      "deletion-owner",
+    );
+    const remainingWorks = await repositories.works.findAllByWorkspace(
+      workspace.id,
+    );
+    const workspaceAfter = await repositories.workspaces.findById(workspace.id);
+    const events = await pool.query<{ event_type: string }>(
+      `
+        SELECT event_type FROM outbox_events
+        WHERE workspace_id = $1 AND aggregate_id = $2
+        ORDER BY occurred_at ASC, id ASC
+      `,
+      [workspace.id, scheduled.id],
+    );
+
+    expect(scheduled).toMatchObject({
+      inventory: {
+        deletableObjects: 1,
+        deletableWorks: 1,
+        retainedObjects: 1,
+        retainedWorks: 1,
+      },
+      retentionExceptions: [
+        expect.objectContaining({ reason: "accepted_or_issued_license" }),
+      ],
+      status: "scheduled",
+    });
+    expect(completed.status).toBe("completed");
+    expect(deletedObjectKeys).toEqual([files[0]!.objectKey]);
+    expect(remainingWorks.map((work) => work.id)).toEqual([retainedWork.id]);
+    expect(workspaceAfter).toMatchObject({ status: "deleted" });
+    expect(
+      await repositories.workspaces.findMembership(
+        workspace.id,
+        "deletion-owner",
+      ),
+    ).toBeNull();
+    expect(
+      await deletionService.get(workspace.id, scheduled.id, "deletion-owner"),
+    ).toEqual(completed);
+    expect(events.rows.map((row) => row.event_type)).toEqual([
+      "workspace.deletion.requested",
+      "workspace.deletion.started",
+      "workspace.deletion.completed",
+    ]);
+    expect(
+      await repositories.workspaceDeletions.findById(
+        "another-workspace",
+        scheduled.id,
+      ),
+    ).toBeNull();
   });
 
   it("updates allowlist entries and retroactively authorizes only pending detections", async () => {
@@ -1451,6 +2894,57 @@ describePostgres("PostgreSQL core rights workflow", () => {
         workId: workB.id,
         workspaceId: workspaceB,
       });
+    const licensing = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      {
+        clock: {
+          now: () => new Date("2026-07-26T00:00:00.000Z"),
+        },
+        ids: {
+          next: () => `rls-license-${++sequence}-${randomUUID()}`,
+        },
+      },
+    );
+    const licenseTerms = {
+      allowAiTraining: false,
+      allowMerchandise: false,
+      allowModification: false,
+      allowRedistribution: false,
+      allowSublicensing: false,
+      amountMicros: "0",
+      creditRequired: true,
+      currency: "KRW",
+      exclusive: false,
+      media: ["웹"],
+      paymentStatus: "waived" as const,
+      territories: ["KR"],
+      usageType: "commercial" as const,
+    };
+    const licenseA = await licensing.create({
+      buyerName: "작업공간 A 구매자",
+      createdBySubject: "owner-a",
+      domains: [
+        { domain: "license-a.example", includeSubdomains: false },
+      ],
+      terms: licenseTerms,
+      validFrom: "2026-07-01T00:00:00.000Z",
+      validUntil: "2027-07-01T00:00:00.000Z",
+      workId: workA.id,
+      workspaceId: workspaceA,
+    });
+    const licenseB = await licensing.create({
+      buyerName: "작업공간 B 구매자",
+      createdBySubject: "owner-b",
+      domains: [
+        { domain: "license-b.example", includeSubdomains: false },
+      ],
+      terms: licenseTerms,
+      validFrom: "2026-07-01T00:00:00.000Z",
+      validUntil: "2027-07-01T00:00:00.000Z",
+      workId: workB.id,
+      workspaceId: workspaceB,
+    });
 
     const role = await pool.query<{ rolsuper: boolean }>(
       `
@@ -1493,6 +2987,12 @@ describePostgres("PostgreSQL core rights workflow", () => {
       );
       await pool.query(
         "GRANT SELECT, UPDATE ON monitoring_allowlist_entries TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT, UPDATE ON licenses TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT, UPDATE ON license_domains TO artist_guild_rls_test",
       );
     }
 
@@ -1617,6 +3117,47 @@ describePostgres("PostgreSQL core rights workflow", () => {
         `,
         ["변경되면 안 됨", allowlistB.entry.id],
       );
+      const visibleLicensesFromA = await client.query<{
+        id: string;
+        workspace_id: string;
+      }>(
+        `
+          SELECT id, workspace_id
+          FROM licenses
+          WHERE id = ANY($1::text[])
+          ORDER BY id
+        `,
+        [[licenseA.id, licenseB.id]],
+      );
+      const crossTenantLicenseUpdate = await client.query(
+        `
+          UPDATE licenses
+          SET buyer_name = $1
+          WHERE id = $2
+        `,
+        ["변경되면 안 됨", licenseB.id],
+      );
+      const visibleLicenseDomainsFromA = await client.query<{
+        domain: string;
+        license_id: string;
+        workspace_id: string;
+      }>(
+        `
+          SELECT workspace_id, license_id, domain
+          FROM license_domains
+          WHERE license_id = ANY($1::text[])
+          ORDER BY license_id
+        `,
+        [[licenseA.id, licenseB.id]],
+      );
+      const crossTenantLicenseDomainUpdate = await client.query(
+        `
+          UPDATE license_domains
+          SET include_subdomains = true
+          WHERE license_id = $1
+        `,
+        [licenseB.id],
+      );
 
       await client.query(
         "SELECT set_config('app.workspace_id', $1, true)",
@@ -1669,6 +3210,18 @@ describePostgres("PostgreSQL core rights workflow", () => {
         },
       ]);
       expect(crossTenantAllowlistUpdate.rowCount).toBe(0);
+      expect(visibleLicensesFromA.rows).toEqual([
+        { id: licenseA.id, workspace_id: workspaceA },
+      ]);
+      expect(crossTenantLicenseUpdate.rowCount).toBe(0);
+      expect(visibleLicenseDomainsFromA.rows).toEqual([
+        {
+          domain: "license-a.example",
+          license_id: licenseA.id,
+          workspace_id: workspaceA,
+        },
+      ]);
+      expect(crossTenantLicenseDomainUpdate.rowCount).toBe(0);
       expect(visibleFromB.rows).toEqual([
         {
           id: workB.id,

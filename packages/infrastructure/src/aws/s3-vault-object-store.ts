@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import {
   CopyObjectCommand,
+  DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -124,6 +125,18 @@ export class S3VaultObjectStore implements VaultObjectStore {
       method: "PUT",
       url,
     };
+  }
+
+  async deleteObject(objectKey: string): Promise<void> {
+    await this.client.send(
+      new DeleteObjectCommand({
+        Bucket: this.bucket,
+        Key: objectKey,
+        ...(this.expectedBucketOwner
+          ? { ExpectedBucketOwner: this.expectedBucketOwner }
+          : {}),
+      }),
+    );
   }
 
   async copyObject(input: CopyVaultObjectInput): Promise<void> {

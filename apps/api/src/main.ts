@@ -1,7 +1,11 @@
 import {
   createPostgresPool,
   createPostgresRepositories,
+  HmacEvidenceManifestIntegrity,
+  PdfLibEvidenceRenderer,
+  PdfLibLicenseRenderer,
   S3VaultObjectStore,
+  S3CaseCaptureObjectStore,
   runPostgresMigrations,
 } from "@artist-guild/infrastructure";
 
@@ -14,12 +18,27 @@ const port = Number.parseInt(process.env.API_PORT ?? "4000", 10);
 const databaseUrl = process.env.DATABASE_URL;
 const authenticator = createOidcAuthenticatorFromEnvironment(process.env);
 const vaultBucket = process.env.VAULT_SOURCE_BUCKET?.trim();
+const caseEvidenceBucket = process.env.CASE_EVIDENCE_BUCKET?.trim();
+const caseCaptureBucket = process.env.CASE_CAPTURE_BUCKET?.trim();
+const vaultPublicBucket = process.env.VAULT_PUBLIC_BUCKET?.trim();
 const hasS3VaultConfiguration = Boolean(
   vaultBucket ||
     process.env.VAULT_S3_ENDPOINT ||
     process.env.VAULT_KMS_KEY_ID ||
     process.env.VAULT_EXPECTED_BUCKET_OWNER,
 );
+const hasS3CaseEvidenceConfiguration = Boolean(
+  caseEvidenceBucket ||
+    process.env.CASE_EVIDENCE_S3_ENDPOINT ||
+    process.env.CASE_EVIDENCE_KMS_KEY_ID ||
+    process.env.CASE_EVIDENCE_EXPECTED_BUCKET_OWNER,
+);
+const evidenceSigningSecret =
+  process.env.EVIDENCE_SIGNING_SECRET?.trim();
+const evidencePdfFontPath =
+  process.env.EVIDENCE_PDF_FONT_PATH?.trim();
+const licensePdfFontPath =
+  process.env.LICENSE_PDF_FONT_PATH?.trim() || evidencePdfFontPath;
 
 if (hasS3VaultConfiguration && !vaultBucket) {
   throw new Error(
@@ -33,9 +52,33 @@ if (!vaultBucket && process.env.NODE_ENV === "production") {
   );
 }
 
+if (hasS3CaseEvidenceConfiguration && !caseEvidenceBucket) {
+  throw new Error(
+    "S3 사건 증거 설정에는 CASE_EVIDENCE_BUCKET이 필요합니다.",
+  );
+}
+
+if (!caseEvidenceBucket && process.env.NODE_ENV === "production") {
+  throw new Error(
+    "운영 환경에는 CASE_EVIDENCE_BUCKET 설정이 필요합니다.",
+  );
+}
+
 if (!authenticator && process.env.NODE_ENV === "production") {
   throw new Error(
     "운영 환경에는 OIDC_ISSUER, OIDC_AUDIENCE, OIDC_JWKS_URL 설정이 필요합니다.",
+  );
+}
+
+if (!evidenceSigningSecret && process.env.NODE_ENV === "production") {
+  throw new Error(
+    "운영 환경에는 EVIDENCE_SIGNING_SECRET 설정이 필요합니다.",
+  );
+}
+
+if (!evidencePdfFontPath && process.env.NODE_ENV === "production") {
+  throw new Error(
+    "운영 환경에는 EVIDENCE_PDF_FONT_PATH 설정이 필요합니다.",
   );
 }
 const pool = databaseUrl
@@ -51,6 +94,136 @@ if (pool && shouldRunMigrations) {
 
 const context = createAppContext({
   ...(authenticator ? { authenticator } : {}),
+  evidenceIntegrity: new HmacEvidenceManifestIntegrity(
+    evidenceSigningSecret ??
+      "development-only-evidence-signing-secret-change-me",
+    {
+      keyId:
+        process.env.EVIDENCE_SIGNING_KEY_ID?.trim() ||
+        "development-evidence-hmac-v1",
+      verificationKeys: evidenceVerificationKeys(
+        process.env.EVIDENCE_VERIFICATION_KEYS_JSON,
+      ),
+    },
+  ),
+  evidencePdfRenderer: new PdfLibEvidenceRenderer({
+    ...(evidencePdfFontPath ? { fontPath: evidencePdfFontPath } : {}),
+  }),
+  licensePdfRenderer: new PdfLibLicenseRenderer({
+    ...(licensePdfFontPath ? { fontPath: licensePdfFontPath } : {}),
+  }),
+  workspaceDeletionObjectStores: {
+    ...(vaultBucket
+      ? {
+          vault_source: new S3VaultObjectStore(vaultBucket, {
+            ...(process.env.AWS_REGION ? { region: process.env.AWS_REGION } : {}),
+            ...(process.env.VAULT_EXPECTED_BUCKET_OWNER
+              ? { expectedBucketOwner: process.env.VAULT_EXPECTED_BUCKET_OWNER }
+              : {}),
+            ...(process.env.VAULT_S3_ENDPOINT
+              ? { endpoint: process.env.VAULT_S3_ENDPOINT }
+              : {}),
+            ...(process.env.VAULT_S3_FORCE_PATH_STYLE === "true"
+              ? { forcePathStyle: true }
+              : {}),
+          }),
+        }
+      : {}),
+    ...(vaultPublicBucket
+      ? {
+          vault_public: new S3VaultObjectStore(vaultPublicBucket, {
+            ...(process.env.AWS_REGION ? { region: process.env.AWS_REGION } : {}),
+            ...(process.env.VAULT_EXPECTED_BUCKET_OWNER
+              ? { expectedBucketOwner: process.env.VAULT_EXPECTED_BUCKET_OWNER }
+              : {}),
+            ...(process.env.VAULT_S3_ENDPOINT
+              ? { endpoint: process.env.VAULT_S3_ENDPOINT }
+              : {}),
+            ...(process.env.VAULT_S3_FORCE_PATH_STYLE === "true"
+              ? { forcePathStyle: true }
+              : {}),
+          }),
+        }
+      : {}),
+    ...(caseEvidenceBucket
+      ? {
+          case_evidence: new S3VaultObjectStore(caseEvidenceBucket, {
+            ...(process.env.AWS_REGION ? { region: process.env.AWS_REGION } : {}),
+            ...(process.env.CASE_EVIDENCE_EXPECTED_BUCKET_OWNER
+              ? {
+                  expectedBucketOwner:
+                    process.env.CASE_EVIDENCE_EXPECTED_BUCKET_OWNER,
+                }
+              : {}),
+            ...(process.env.CASE_EVIDENCE_S3_ENDPOINT
+              ? { endpoint: process.env.CASE_EVIDENCE_S3_ENDPOINT }
+              : {}),
+            ...(process.env.CASE_EVIDENCE_S3_FORCE_PATH_STYLE === "true"
+              ? { forcePathStyle: true }
+              : {}),
+          }),
+        }
+      : {}),
+    ...(caseCaptureBucket
+      ? {
+          case_capture: new S3CaseCaptureObjectStore(caseCaptureBucket, {
+            ...(process.env.AWS_REGION ? { region: process.env.AWS_REGION } : {}),
+            ...(process.env.CASE_CAPTURE_EXPECTED_BUCKET_OWNER
+              ? {
+                  expectedBucketOwner:
+                    process.env.CASE_CAPTURE_EXPECTED_BUCKET_OWNER,
+                }
+              : {}),
+            ...(process.env.CASE_CAPTURE_S3_ENDPOINT
+              ? { endpoint: process.env.CASE_CAPTURE_S3_ENDPOINT }
+              : {}),
+            ...(process.env.CASE_CAPTURE_S3_FORCE_PATH_STYLE === "true"
+              ? { forcePathStyle: true }
+              : {}),
+          }),
+        }
+      : {}),
+  },
+  ...(caseEvidenceBucket
+    ? {
+        caseEvidenceObjectStore: new S3VaultObjectStore(
+          caseEvidenceBucket,
+          {
+            ...(process.env.AWS_REGION
+              ? { region: process.env.AWS_REGION }
+              : {}),
+            ...(process.env.CASE_EVIDENCE_EXPECTED_BUCKET_OWNER
+              ? {
+                  expectedBucketOwner:
+                    process.env.CASE_EVIDENCE_EXPECTED_BUCKET_OWNER,
+                }
+              : {}),
+            ...(process.env.CASE_EVIDENCE_KMS_KEY_ID
+              ? {
+                  kmsKeyId:
+                    process.env.CASE_EVIDENCE_KMS_KEY_ID,
+                }
+              : {}),
+            ...(process.env.CASE_EVIDENCE_S3_ENDPOINT
+              ? {
+                  endpoint:
+                    process.env.CASE_EVIDENCE_S3_ENDPOINT,
+                }
+              : {}),
+            ...(process.env.CASE_EVIDENCE_S3_FORCE_PATH_STYLE ===
+            "true"
+              ? { forcePathStyle: true }
+              : {}),
+          },
+        ),
+        caseEvidenceOptions: {
+          maxFileSizeBytes: positiveInteger(
+            process.env.CASE_EVIDENCE_MAX_FILE_SIZE_BYTES,
+            25 * 1024 * 1024,
+          ),
+        },
+      }
+    : {}),
   ...(pool
     ? { repositories: createPostgresRepositories(pool) }
     : {}),
@@ -97,3 +270,38 @@ const shutdown = async (signal: string): Promise<void> => {
 
 process.on("SIGINT", () => void shutdown("SIGINT"));
 process.on("SIGTERM", () => void shutdown("SIGTERM"));
+
+function evidenceVerificationKeys(
+  value: string | undefined,
+): Record<string, string> {
+  const normalized = value?.trim();
+
+  if (!normalized) {
+    return {};
+  }
+
+  const parsed: unknown = JSON.parse(normalized);
+
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    Array.isArray(parsed) ||
+    Object.values(parsed).some((secret) => typeof secret !== "string")
+  ) {
+    throw new Error(
+      "EVIDENCE_VERIFICATION_KEYS_JSON은 key ID와 비밀키 문자열의 JSON 객체여야 합니다.",
+    );
+  }
+
+  return parsed as Record<string, string>;
+}
+
+function positiveInteger(
+  value: string | undefined,
+  fallback: number,
+): number {
+  const parsed = Number.parseInt(value ?? "", 10);
+  return Number.isSafeInteger(parsed) && parsed > 0
+    ? parsed
+    : fallback;
+}

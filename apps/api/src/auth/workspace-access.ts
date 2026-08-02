@@ -65,6 +65,8 @@ export class WorkspaceAccess {
     const workspaceId = requireWorkspaceId(request);
     const principal = await this.authenticate(request);
 
+    await this.workspaceService.requireAccessible(workspaceId);
+
     if (this.authenticator) {
       await this.workspaceService.requirePermission(
         workspaceId,

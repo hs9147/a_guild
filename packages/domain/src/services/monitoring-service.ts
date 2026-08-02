@@ -16,17 +16,14 @@ import {
 } from "../model/detection.js";
 import type { DetectionRepository } from "../ports/detection-repository.js";
 import type { WorkRepository } from "../ports/work-repository.js";
-import type { MonitoringAllowlistService } from "./monitoring-allowlist-service.js";
+import type { MonitoringAuthorizationMatcher } from "./monitoring-authorization-service.js";
 
 export class MonitoringService {
   constructor(
     private readonly works: WorkRepository,
     private readonly detections: DetectionRepository,
     private readonly dependencies: DetectionDependencies,
-    private readonly allowlist?: Pick<
-      MonitoringAllowlistService,
-      "match"
-    >,
+    private readonly authorization?: MonitoringAuthorizationMatcher,
   ) {}
 
   async record(command: RecordDetectionCommand): Promise<DetectionResponse> {
@@ -61,8 +58,8 @@ export class MonitoringService {
 
     const candidate = detection.snapshot();
 
-    if (candidate.reviewStatus === "pending" && this.allowlist) {
-      const authorization = await this.allowlist.match(
+    if (candidate.reviewStatus === "pending" && this.authorization) {
+      const authorization = await this.authorization.match(
         candidate.workspaceId,
         candidate.workId,
         candidate.domain,
@@ -70,7 +67,8 @@ export class MonitoringService {
 
       if (authorization) {
         detection.authorizeIfPending(
-          `허용 도메인 자동 판정: ${authorization.domain}`,
+          authorization.reason ??
+            `허용 도메인 자동 판정: ${authorization.domain}`,
           this.dependencies.clock,
         );
       }

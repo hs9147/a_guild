@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.28 |
-| 기준일 | 2026-07-29 |
+| 문서 버전 | v0.36 |
+| 기준일 | 2026-08-01 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
 | 아키텍처 | 모듈형 모놀리스 + 비동기 워커 |
@@ -12,9 +12,9 @@
 
 현재 구현은 다음 흐름을 실행 가능한 코드와 API로 제공한다.
 
-> 작품 생성 → 원본 업로드·격리·해시·악성·형식 검사 → 불변 source·공개 파생본 → 작품 활성화 → 탐지 결과 정규화·중복 제거 → 사용자 판정 → 사건 생성 → 이벤트 발행
+> 작품 생성 → 원본 업로드·격리·해시·악성·형식 검사 → 불변 source·공개 파생본 → 작품 활성화 → 라이선스 발급·불변 PDF·수락 → 탐지 결과 정규화·중복 제거·허용 판정 → 사용자 판정 → 사건 생성 → 공개 URL 응답 캡처·사용자 증거 첨부 → 서명 manifest·PDF 증거 패키지 → 이벤트 발행
 
-`DATABASE_URL`을 설정하면 PostgreSQL에 업무·Vault 상태가 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. OIDC를 설정하면 Workspace Membership과 역할을 검증한다. S3 설정 시 원본을 직접 업로드하고 실제 저장 바이트의 SHA-256과 magic bytes 기반 MIME을 계산한다. Worker는 격리 이벤트를 받아 S3 객체를 ClamAV로 스트리밍하고 장애 시 SQS로 재시도한다. 허용된 6개 형식은 clean 판정 뒤 제한 구조 검사를 수행하며 WebP는 정적·애니메이션을 모두 지원한다. PDF는 heap·timeout 상한이 있는 PDF.js 자식 프로세스를 전용 non-root·read-only container에서 실행하고 page operator까지 파싱한다. 검증된 source는 SHA-256 기반 불변 key로 승격되고 JPEG·PNG·WebP·TIFF 첫 이미지, PDF 첫 페이지와 지원되는 8-bit PSD composite는 별도 non-root·read-only Image Sandbox에서 메타데이터 없는 제한 WebP 파생본으로 저장된다. Google Cloud Vision Web Detection adapter는 활성 작품의 최신 공개 WebP만 전송하고 full·partial·similar 결과를 기존 Detection 모델에 저장한다. 두 sandbox 모두 internal network의 parser와 제한 gateway를 분리하며 로컬 개발 fallback은 raster만 Worker 프로세스에서 처리한다. 외부 발송과 라이선스는 아직 구현되지 않았다.
+`DATABASE_URL`을 설정하면 PostgreSQL에 업무·Vault·라이선스·라이선스 발급 문서·캡처·사용자 증거 첨부·대응 문서 리비전·발송/수신·증거 패키지·작업공간 삭제 원장이 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. 라이선스 PDF는 발급 시점의 라이선스·작품 스냅샷, 렌더러 버전과 SHA-256을 고정하고 다운로드마다 동일 출력인지 검증한다. 작업공간 삭제는 Owner 확인과 7일 유예, 계약·증거 보존 예외를 적용하고 저장소별 객체 삭제를 재시작 가능한 원장으로 처리한다. 사건 대응은 초안과 승인 리비전을 보존하고, 승인 리비전만 멱등 발송 경계에 전달하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 기록한다. 기본 공급자는 비활성화되어 운영 어댑터 주입 없이는 외부 호출하지 않는다. 사건에서는 이 기록까지 HMAC 서명된 불변 manifest와 JSON·CSV·A4 PDF로 내려받는다. 자동 브라우저 screenshot, 실제 공급자 어댑터와 라이선스 새 조건 리비전은 아직 구현되지 않았다.
 
 ### 1.1 구현 규모
 
@@ -22,12 +22,12 @@
 | --- | ---: |
 | 실행 애플리케이션 | 6개: Web, API, Worker, Scheduler, PDF Sandbox, Image Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
-| HTTP API | 28개: 시스템 2개, Identity 4개, Vault 4개, 업무 18개 |
-| 핵심 도메인 모델 | 5개: Workspace, Work, VaultFile, Detection, RightsCase |
-| PostgreSQL 테이블 | Identity·업무·Vault·Outbox·Inbox 13개 + 마이그레이션 이력 1개 |
-| 마이그레이션 | 20개 |
-| 기본 자동 테스트 | 199개 통과 |
-| PostgreSQL 통합 테스트 | 8개 통과 |
+| HTTP API | 64개: 기존 58개 + 대응 발송/수신 6개 |
+| 핵심 도메인 모델 | 13개: 기존 12개 + CaseResponseDelivery |
+| PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Capture·Evidence·Delivery·Deletion·Outbox·Inbox 26개 + 마이그레이션 이력 1개 |
+| 마이그레이션 | 29개 |
+| 기본 자동 테스트 | 233개 통과 |
+| PostgreSQL 통합 테스트 | 16개 통과 |
 
 ## 2. 구현 범위
 
@@ -42,20 +42,22 @@
 | --- | --- | --- |
 | 모노레포 | 완료 | pnpm workspace, 공통 TypeScript 설정 |
 | 웹 | 부분 구현 | 대시보드, 작품 생성·목록, 탐지·사건 현황 |
-| API | 완료 | Identity, Vault 업로드, 작품·탐지·사건 흐름 |
-| 도메인 | 완료 | Workspace 역할, Work, VaultFile, Detection, RightsCase 규칙 |
+| API | 완료 | Identity, Vault 업로드, 작품·탐지·사건·라이선스·증거 패키지 핵심 흐름 |
+| 도메인 | 완료 | Workspace 역할, Work, VaultFile, Detection, RightsCase, CaseCapture, CaseEvidenceAttachment, CaseResponse, License, LicenseDocument, EvidencePackage 규칙 |
 | 저장소 | 완료 | PostgreSQL 어댑터, 마이그레이션, 인메모리 폴백 |
-| 워커 | 부분 구현 | Outbox·Inbox·Job SQS, Vault 검사·publication·Google Vision 최초·주기 탐지 handler와 verified/validated backfill |
+| 워커 | 부분 구현 | Outbox·Inbox·Job SQS, Vault·사건 첨부 악성/형식 검사, publication·Google Vision 최초·주기 탐지, SSRF 제한 URL 캡처 handler와 verified/validated backfill |
 | PDF Sandbox | 완료 | streaming HTTP 계약, PDF.js 자식 격리, 제한 gateway와 container 자원·권한·network 경계 |
 | Image Sandbox | 완료 | Sharp raster·PDF.js 첫 페이지·제한 PSD composite streaming 계약, 메타데이터 제거 WebP 변환, 제한 gateway와 container 자원·권한·network 경계 |
 | 스케줄러 | 부분 구현 | PostgreSQL 주기 후보 조회, SQS 작업 발행, 실패·lease backoff |
 | 공통 계약 | 완료 | API DTO, 상태값, 오류, 작업 메시지 |
-| PostgreSQL | 완료 | Identity·업무·Vault·Outbox·탐지 실행 ledger 영속화, RLS와 통합 테스트 |
+| PostgreSQL | 완료 | Identity·업무·Vault·Licensing·Capture·Evidence·Outbox·탐지 실행 ledger 영속화, RLS와 통합 테스트 |
+| Data lifecycle | 부분 구현 | Owner 확인, 7일 유예, 계약·증거 보존 예외, 저장소별 멱등 객체 삭제, 비보존 행·Membership 정리와 실패 재개 완료; 자동 due worker·백업 만료 증명 예정 |
 | 비동기 이벤트 | 부분 구현 | 원자 저장, SQS·DLQ, 완료 중복 제거와 Vault handler; 추가 업무 handler 예정 |
 | Vault | 부분 구현 | 서명 PUT, 해시·ClamAV·6개 형식 제한 파서, 불변 source와 JPEG·PNG·WebP·TIFF·PDF·지원 PSD 파생본 완료 |
-| Monitoring | 부분 구현 | Google Vision, 공개 파생본, 실행·공급자 요청 단위 ledger, 단가 스냅샷·추정 비용, 호출 조회·불변 청구 대조·확정 비용, 주기 scheduler, 허용 도메인 자동·소급 승인 완료; 자동 청구 가져오기 예정 |
-| Case | 부분 구현 | 전환·상태·타임라인 완료, 증거·승인·발송 예정 |
-| Licensing | 예정 | 구조화된 조건·문서 |
+| Monitoring | 부분 구현 | Google Vision, 공개 파생본, 실행·공급자 요청 단위 ledger, 단가 스냅샷·추정 비용, 호출 조회·불변 청구 대조·확정 비용, 주기 scheduler, 허용 목록·유효 라이선스 도메인 자동 승인과 허용 목록 소급 승인 완료; 자동 청구 가져오기 예정 |
+| Case | 부분 구현 | 전환·타임라인, URL 캡처, 사용자 증거, 대응 문서 리비전·승인, 승인 스냅샷 멱등 발송·전달 결과·수신 응답 원장 완료; 자동 screenshot·실제 공급자 어댑터 예정 |
+| Evidence | 부분 구현 | 캡처·검증 첨부·승인 대응 문서·발송/수신 origin, HMAC·키 회전, 불변 PostgreSQL·RLS, JSON·CSV·한글 A4 PDF 완료; 원본 포함 확장 패키지 예정 |
+| Licensing | 부분 구현 | 구매자·기간·매체·지역·이용·금액·결제·크레딧 조건, 도메인, 발급·수락·취소, 유효성·탐지 연동과 리비전별 불변 PDF·재현 SHA 검증 완료; 새 조건 리비전·갱신·알림 예정 |
 | 인증 | 완료 | OIDC JWT 검증, Workspace Membership, RBAC와 운영 fail-closed |
 | 감사·알림 | 예정 | 감사 이벤트, 앱·이메일 알림 |
 
@@ -149,15 +151,51 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `GET` | `/v1/cases` | 완료 | 사건과 타임라인 목록 |
 | `POST` | `/v1/cases` | 완료 | 의심 탐지를 사건으로 전환 |
 | `PATCH` | `/v1/cases/{caseId}/status` | 완료 | 사건 상태 변경 |
+| `GET` | `/v1/cases/{caseId}/captures` | 완료 | 사건별 URL 캡처 성공·실패·대기 버전 조회 |
+| `POST` | `/v1/cases/{caseId}/captures` | 완료 | 사건 대상 또는 지정 공개 URL의 비동기 캡처 요청 |
+| `GET` | `/v1/cases/{caseId}/evidence-attachments` | 완료 | 사건별 사용자 제출 증거 버전·검사 상태 조회 |
+| `POST` | `/v1/cases/{caseId}/evidence-attachments` | 완료 | PDF·JPEG·PNG·WebP 단기 격리 업로드 생성 |
+| `PUT` | `/v1/case-evidence/uploads/{attachmentId}/content` | 개발 전용 | 인메모리 첨부 바이너리 업로드 |
+| `POST` | `/v1/case-evidence/uploads/{attachmentId}/complete` | 완료 | 실제 객체 무결성·magic bytes 검증과 격리 전이 |
+| `GET` | `/v1/cases/{caseId}/responses` | 완료 | 사건 대응 문서·전체 리비전 목록 |
+| `POST` | `/v1/cases/{caseId}/responses` | 완료 | 삭제·출처 표시·라이선스 제안 초안 생성 |
+| `GET` | `/v1/case-responses/{responseId}` | 완료 | 대응 문서·리비전·승인 상세 |
+| `PATCH` | `/v1/case-responses/{responseId}` | 완료 | 변경 내용의 새 불변 리비전 추가·기존 승인 무효화 |
+| `POST` | `/v1/case-responses/{responseId}/approve` | 완료 | 현재 리비전과 승인 주체·시각 고정 |
+| `GET` | `/v1/case-responses/{responseId}/deliveries` | 완료 | 승인 스냅샷 발송 원장 목록 |
+| `POST` | `/v1/case-responses/{responseId}/deliveries` | 완료 | `Idempotency-Key` 기반 승인 리비전 발송·실패 재시도 |
+| `GET` | `/v1/case-response-deliveries/{deliveryId}` | 완료 | 공급자·message ID·시도·현재 결과와 승인 스냅샷 조회 |
+| `POST` | `/v1/case-response-deliveries/{deliveryId}/status` | 완료 | 공급자 이벤트 ID 기반 전달·반송·실패 멱등 기록 |
+| `GET` | `/v1/case-response-deliveries/{deliveryId}/inbound-responses` | 완료 | 발송별 외부 수신 응답 원장 |
+| `POST` | `/v1/case-response-deliveries/{deliveryId}/inbound-responses` | 완료 | 외부 응답의 사용자 기록·멱등 키 보존 |
+| `GET` | `/v1/licenses` | 완료 | 작업공간 전체 또는 작품별 라이선스 조회 |
+| `GET` | `/v1/licenses/{licenseId}` | 완료 | 라이선스 조건·상태·유효성 상세 조회 |
+| `POST` | `/v1/licenses` | 완료 | 구조화된 조건과 허용 도메인으로 Draft 생성 |
+| `PATCH` | `/v1/licenses/{licenseId}/status` | 완료 | 발급·수락·취소 상태 전이와 수행 주체 기록 |
+| `GET` | `/v1/licenses/{licenseId}/documents` | 완료 | 라이선스 리비전별 불변 PDF 스냅샷 목록 |
+| `POST` | `/v1/licenses/{licenseId}/documents` | 완료 | 발급 가능 상태의 현재 리비전 문서 멱등 생성 |
+| `GET` | `/v1/license-documents/{documentId}` | 완료 | 라이선스·작품 스냅샷, 렌더러 버전과 SHA-256 조회 |
+| `GET` | `/v1/license-documents/{documentId}/document.pdf` | 완료 | 동일 스냅샷 재렌더 SHA-256 검증과 감사 다운로드 |
+| `GET` | `/v1/cases/{caseId}/evidence-packages` | 완료 | 사건별 증거 패키지 목록과 무결성 정보 |
+| `POST` | `/v1/cases/{caseId}/evidence-packages` | 완료 | 현재 기록의 서명된 불변 manifest 생성 |
+| `GET` | `/v1/evidence-packages/{packageId}` | 완료 | manifest·서명 상세 조회와 무결성 재검증 |
+| `GET` | `/v1/evidence-packages/{packageId}/manifest.json` | 완료 | 데이터 이동용 JSON 다운로드와 감사 이벤트 |
+| `GET` | `/v1/evidence-packages/{packageId}/manifest.csv` | 완료 | 장기형 CSV 다운로드와 감사 이벤트 |
+| `GET` | `/v1/evidence-packages/{packageId}/document.pdf` | 완료 | 한글 폰트 임베딩 A4 PDF 다운로드와 감사 이벤트 |
+| `GET` | `/v1/workspaces/{workspaceId}/deletion-requests` | 완료 | Owner의 정책 집계·삭제 요청 이력 조회 |
+| `POST` | `/v1/workspaces/{workspaceId}/deletion-requests` | 완료 | 작업공간 ID 확인과 7일 유예 삭제 예약 |
+| `GET` | `/v1/workspaces/{workspaceId}/deletion-requests/{requestId}` | 완료 | 요청 상태·시도·보존 예외·실패 조회 |
+| `POST` | `/v1/workspaces/{workspaceId}/deletion-requests/{requestId}/cancel` | 완료 | 예약·실패 삭제 취소와 작업공간 재활성화 |
+| `POST` | `/v1/workspaces/{workspaceId}/deletion-requests/{requestId}/execute` | 완료 | 정책 재검증, 객체 삭제 재개와 DB tombstone 완료 |
 
 아직 없는 API:
 
 - 단일 작품·탐지·사건 상세 조회
 - 커서 기반 실제 페이지네이션
-- 다운로드, 삭제와 파일 보존 정책 API
+- 승인된 원본 단기 다운로드와 보존 예외 만료 파기 API
 - 악성 파일 검사와 공개 파생본 처리 API
-- 사건 증거·승인·대응 문서
-- 라이선스·문서·내보내기·삭제 요청
+- 격리 브라우저 screenshot·첨부 원본 승인 다운로드·실제 공급자 발송/webhook 어댑터
+- 라이선스 새 조건 리비전·갱신·전자서명·삭제 요청
 - 멤버 초대·삭제, Owner 이전과 강화 인증 세션
 
 ## 5. 영속화 모드
@@ -226,9 +264,9 @@ flowchart LR
 | 검증 | 결과 | 포함 범위 |
 | --- | --- | --- |
 | `pnpm typecheck` | 통과 | 전체 9개 workspace 프로젝트 |
-| `pnpm test` | 199개 통과 | Domain, Identity, Vault 검사·불변 source·raster/PDF/PSD WebP, Google Vision·실행·요청 단위 ledger·단가 스냅샷·추정 비용·불변 청구 대조·조회·scheduler·허용 도메인 수정·소급 승인 계약, PDF·Image container·backfill, API, Worker, S3·이벤트/작업 SQS 어댑터 |
+| `pnpm test` | 233개 통과 | 기존 전체 범위와 승인 스냅샷 발송·실패 재시도·결과/수신 멱등성·증거 패키지 연결 |
 | `pnpm build` | 통과 | Next.js 프로덕션 빌드와 전체 TypeScript 빌드 |
-| `pnpm test:postgres` | 8개 통과 | 핵심 흐름·Identity·Vault·허용 규칙 수정·원자적 소급 승인·모니터링 실행 집계·메시징·backfill 동시 claim·RLS |
+| `pnpm test:postgres` | 16개 통과 | 기존 전체 범위와 발송 전이·공급자 이벤트/수신 원장 불변성·Outbox·RLS |
 | API 스모크 테스트 | 통과 | 생성·활성화·탐지·실행 요약·판정·사건·상태 |
 | 재시작 영속성 | 통과 | API 재시작 후 작품·탐지·사건·타임라인 재조회 |
 
@@ -313,13 +351,13 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 
 ## 9. 다음 마일스톤
 
-`Licensing and Evidence`를 다음 마일스톤으로 권장한다.
+`Approved Delivery and Response Ledger`를 다음 마일스톤으로 권장한다.
 
 1. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력
-2. 라이선스 구매자·도메인과 허용 규칙 연동
-3. 사건 캡처·증거 manifest
-4. 추가 업무 handler와 sandbox 운영 메트릭
-5. 파생본 보존·재생성 정책
+2. 격리 브라우저 screenshot과 첨부 원본 승인 다운로드
+3. 승인 리비전 기반 멱등 발송과 응답·반송 이력
+4. 라이선스 새 조건 리비전·갱신·만료 알림과 전자서명 연동
+5. 삭제 due worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 
 데이터베이스 런타임 역할 자동 구성, 백업·복구와 권한 회귀 테스트는 배포 기반 작업과 함께 진행한다.
 
@@ -338,3 +376,11 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 - [Vault 불변 원본·공개 파생본](./vault-publication.md)
 - [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)
 - [모니터링 실행 이력과 운영 요약](./monitoring-operations.md)
+- [구조화 라이선스와 탐지 승인](./licensing.md)
+- [라이선스 불변 PDF 문서](./license-documents.md)
+- [작업공간 보존 정책 기반 삭제](./workspace-deletion.md)
+- [서명 증거 manifest와 PDF 패키지](./evidence-packages.md)
+- [사건 공개 URL 캡처](./case-url-capture.md)
+- [사건 사용자 제출 증거 첨부](./case-evidence-attachments.md)
+- [사건 대응 문서 초안과 승인](./case-response-drafts.md)
+- [승인 대응 문서 발송·수신 원장](./case-response-delivery.md)

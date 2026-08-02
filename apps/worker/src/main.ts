@@ -1,7 +1,12 @@
 import {
+  CaseCaptureService,
+  CaseEvidenceFormatValidationService,
+  CaseEvidenceMalwareScanService,
   IdempotentEventConsumer,
+  LicenseService,
   MeteredDetectionProvider,
   MonitoringAllowlistService,
+  MonitoringAuthorizationService,
   MonitoringExecutionService,
   MonitoringService,
   OutboxDispatcher,
@@ -21,7 +26,11 @@ import {
   JpegStructureValidator,
   PdfSandboxServiceValidator,
   PdfSandboxValidator,
+  PostgresCaseCaptureRepository,
+  PostgresCaseEvidenceAttachmentRepository,
+  PostgresCaseRepository,
   PostgresInboxRepository,
+  PostgresLicenseRepository,
   PostgresDetectionRepository,
   PostgresMonitoringAllowlistRepository,
   PostgresMonitoringProviderCallRepository,
@@ -32,8 +41,10 @@ import {
   PostgresWorkRepository,
   PngStructureValidator,
   PsdStructureValidator,
+  PublicHttpWebCaptureProvider,
   RandomIdGenerator,
   runPostgresMigrations,
+  S3CaseCaptureObjectStore,
   S3VaultObjectStore,
   SqsJobConsumer,
   SystemClock,
@@ -89,6 +100,15 @@ const vaultFormatValidationService = pool
 const vaultPublicationService = pool
   ? createVaultPublicationService(pool)
   : undefined;
+const caseCaptureService = pool
+  ? createCaseCaptureService(pool)
+  : undefined;
+const caseEvidenceMalwareScanService = pool
+  ? createCaseEvidenceMalwareScanService(pool)
+  : undefined;
+const caseEvidenceFormatValidationService = pool
+  ? createCaseEvidenceFormatValidationService(pool)
+  : undefined;
 const monitoringExecutionService =
   createMonitoringExecutionService(pool);
 runtime.register(
@@ -112,6 +132,13 @@ const integrationEventHandler = createIntegrationEventHandler({
   log: (entry) => {
     process.stdout.write(`${JSON.stringify(entry)}\n`);
   },
+  ...(caseCaptureService ? { caseCaptureService } : {}),
+  ...(caseEvidenceMalwareScanService
+    ? { caseEvidenceMalwareScanService }
+    : {}),
+  ...(caseEvidenceFormatValidationService
+    ? { caseEvidenceFormatValidationService }
+    : {}),
   ...(vaultFormatValidationService
     ? { vaultFormatValidationService }
     : {}),
@@ -160,6 +187,13 @@ const vaultPublicationBackfill =
 
 process.stdout.write(
   `${JSON.stringify({
+    caseCaptureEnabled: Boolean(caseCaptureService),
+    caseEvidenceFormatValidationEnabled: Boolean(
+      caseEvidenceFormatValidationService,
+    ),
+    caseEvidenceMalwareScanEnabled: Boolean(
+      caseEvidenceMalwareScanService,
+    ),
     event: "worker_ready",
     handlers: ["monitor.work.requested"],
     inboxEnabled: Boolean(inboxConsumer),
@@ -452,6 +486,114 @@ function createVaultMalwareScanService(
         120_000,
       ),
     }),
+    {
+      clock: new SystemClock(),
+      ids: new RandomIdGenerator(),
+    },
+  );
+}
+
+function createCaseCaptureService(
+  databasePool: ReturnType<typeof createPostgresPool>,
+): CaseCaptureService | undefined {
+  const bucket = process.env.CASE_CAPTURE_BUCKET?.trim();
+
+  if (!bucket) {
+    return undefined;
+  }
+
+  return new CaseCaptureService(
+    new PostgresCaseRepository(databasePool),
+    new PostgresCaseCaptureRepository(databasePool),
+    {
+      clock: new SystemClock(),
+      ids: new RandomIdGenerator(),
+    },
+    {
+      objectStore: new S3CaseCaptureObjectStore(bucket, {
+        ...(process.env.AWS_REGION
+          ? { region: process.env.AWS_REGION }
+          : {}),
+        ...(process.env.CASE_CAPTURE_EXPECTED_BUCKET_OWNER
+          ? {
+              expectedBucketOwner:
+                process.env.CASE_CAPTURE_EXPECTED_BUCKET_OWNER,
+            }
+          : {}),
+        ...(process.env.CASE_CAPTURE_S3_ENDPOINT
+          ? { endpoint: process.env.CASE_CAPTURE_S3_ENDPOINT }
+          : {}),
+        ...(process.env.CASE_CAPTURE_S3_FORCE_PATH_STYLE === "true"
+          ? { forcePathStyle: true }
+          : {}),
+        ...(process.env.CASE_CAPTURE_KMS_KEY_ID
+          ? { kmsKeyId: process.env.CASE_CAPTURE_KMS_KEY_ID }
+          : {}),
+      }),
+      provider: new PublicHttpWebCaptureProvider({
+        maxBytes: positiveInteger(
+          process.env.CASE_CAPTURE_MAX_BYTES,
+          10 * 1024 * 1024,
+        ),
+        maxRedirects: positiveInteger(
+          process.env.CASE_CAPTURE_MAX_REDIRECTS,
+          5,
+        ),
+        timeoutMs: positiveInteger(
+          process.env.CASE_CAPTURE_TIMEOUT_MS,
+          10_000,
+        ),
+      }),
+    },
+  );
+}
+
+function createCaseEvidenceMalwareScanService(
+  databasePool: ReturnType<typeof createPostgresPool>,
+): CaseEvidenceMalwareScanService | undefined {
+  const bucket = process.env.CASE_EVIDENCE_BUCKET?.trim();
+  const clamAvHost = process.env.CLAMAV_HOST?.trim();
+  if (!bucket || !clamAvHost) {
+    return undefined;
+  }
+  return new CaseEvidenceMalwareScanService(
+    new PostgresCaseEvidenceAttachmentRepository(databasePool),
+    createCaseEvidenceObjectStore(bucket),
+    new ClamAvMalwareScanner({
+      host: clamAvHost,
+      maxStreamBytes: positiveInteger(
+        process.env.CASE_EVIDENCE_MAX_FILE_SIZE_BYTES,
+        25 * 1024 * 1024,
+      ),
+      port: positiveInteger(process.env.CLAMAV_PORT, 3_310),
+      timeoutMs: positiveInteger(
+        process.env.CLAMAV_TIMEOUT_MS,
+        120_000,
+      ),
+    }),
+    {
+      clock: new SystemClock(),
+      ids: new RandomIdGenerator(),
+    },
+  );
+}
+
+function createCaseEvidenceFormatValidationService(
+  databasePool: ReturnType<typeof createPostgresPool>,
+): CaseEvidenceFormatValidationService | undefined {
+  const bucket = process.env.CASE_EVIDENCE_BUCKET?.trim();
+  if (!bucket) {
+    return undefined;
+  }
+  return new CaseEvidenceFormatValidationService(
+    new PostgresCaseEvidenceAttachmentRepository(databasePool),
+    createCaseEvidenceObjectStore(bucket),
+    [
+      new JpegStructureValidator(),
+      createPdfFormatValidator(),
+      new PngStructureValidator(),
+      new WebpStructureValidator(),
+    ],
     {
       clock: new SystemClock(),
       ids: new RandomIdGenerator(),
@@ -757,10 +899,17 @@ function createMonitoringExecutionService(
     works,
     detections,
     dependencies,
-    new MonitoringAllowlistService(
-      new PostgresMonitoringAllowlistRepository(databasePool),
-      works,
-      dependencies,
+    new MonitoringAuthorizationService(
+      new MonitoringAllowlistService(
+        new PostgresMonitoringAllowlistRepository(databasePool),
+        works,
+        dependencies,
+      ),
+      new LicenseService(
+        new PostgresLicenseRepository(databasePool),
+        works,
+        dependencies,
+      ),
     ),
   );
 
@@ -864,6 +1013,31 @@ function createVaultObjectStore(
       : {}),
     ...(normalizedKmsKeyId
       ? { kmsKeyId: normalizedKmsKeyId }
+      : {}),
+  });
+}
+
+function createCaseEvidenceObjectStore(
+  bucket: string,
+): S3VaultObjectStore {
+  return new S3VaultObjectStore(bucket, {
+    ...(process.env.AWS_REGION
+      ? { region: process.env.AWS_REGION }
+      : {}),
+    ...(process.env.CASE_EVIDENCE_EXPECTED_BUCKET_OWNER
+      ? {
+          expectedBucketOwner:
+            process.env.CASE_EVIDENCE_EXPECTED_BUCKET_OWNER,
+        }
+      : {}),
+    ...(process.env.CASE_EVIDENCE_S3_ENDPOINT
+      ? { endpoint: process.env.CASE_EVIDENCE_S3_ENDPOINT }
+      : {}),
+    ...(process.env.CASE_EVIDENCE_S3_FORCE_PATH_STYLE === "true"
+      ? { forcePathStyle: true }
+      : {}),
+    ...(process.env.CASE_EVIDENCE_KMS_KEY_ID
+      ? { kmsKeyId: process.env.CASE_EVIDENCE_KMS_KEY_ID }
       : {}),
   });
 }

@@ -35,17 +35,30 @@
 - 공급자 요청 시도·결과·요청 단위를 보존하는 사용량 원장
 - 호출 시점 단가 버전·통화 스냅샷과 상태별 추정 비용
 - 호출별 불변 청구 대조와 통화별 운영자 확정 비용
+- 구조화 라이선스의 발급·수락·취소와 유효 도메인 기반 탐지 승인
+- 라이선스 리비전별 불변 발급 스냅샷과 SHA-256 검증 한글 A4 PDF
+- 사건별 HMAC 서명 manifest와 JSON·CSV·한글 A4 PDF 증거 패키지
+- 증거 패키지 불변 PostgreSQL 저장·RLS·다운로드 감사 이벤트
+- 공개 URL HTTP 응답의 버전 캡처·실패 원장과 증거 manifest 연결
+- DNS 공개 IP 고정·리디렉션 재검증·크기·시간·형식 제한 SSRF 방어
+- 사건 사용자 제출 PDF·JPEG·PNG·WebP의 격리 업로드와 실바이트 검증
+- 첨부 ClamAV·제한 형식 검사, SHA-256 불변 저장과 증거 manifest 연결
+- 삭제 요청·출처 표시 요청·라이선스 제안 대응 초안과 불변 리비전
+- 승인 주체·시각·정확한 리비전 고정, 승인 뒤 편집 시 자동 승인 무효화
+- 승인 리비전만 받는 멱등 발송, 공급자 message ID·전달/반송/실패와 수신 응답 원장
+- 발송·수신 이력을 포함하는 서명 증거 manifest·CSV·PDF
+- Owner 확인·7일 유예·계약/증거 보존 예외를 적용하는 재시도 가능 작업공간 삭제
 - 데이터베이스 미설정 시 사용하는 인메모리 저장소
 - Outbox claim·지수 백오프·JSON Lines/SQS 발행 워커
 - 스케줄러 프로세스 골격
 - 공통 API 계약
 - 타입 검사, 단위·통합 테스트와 프로덕션 빌드
 
-`DATABASE_URL`을 설정하면 작품·탐지·사건 데이터와 Outbox·Inbox 상태가 PostgreSQL에 보존됩니다. 설정하지 않으면 API는 인메모리 저장소로 실행되며 재시작 시 초기화됩니다. Worker에 `OUTBOX_QUEUE_URL`을 추가하면 SQS publisher가, `INBOX_QUEUE_URL`을 추가하면 멱등 consumer가 활성화됩니다.
+`DATABASE_URL`을 설정하면 작품·탐지·사건·URL 캡처·사용자 증거 첨부·대응 발송/수신·라이선스·라이선스 문서·증거 패키지와 Outbox·Inbox 상태가 PostgreSQL에 보존됩니다. 설정하지 않으면 API는 인메모리 저장소로 실행되며 재시작 시 초기화됩니다. Worker에 `OUTBOX_QUEUE_URL`을 추가하면 SQS publisher가, `INBOX_QUEUE_URL`을 추가하면 멱등 consumer가 활성화됩니다. URL 캡처 Worker는 비공개 `CASE_CAPTURE_BUCKET`을, 사용자 증거 처리는 비공개 `CASE_EVIDENCE_BUCKET`과 ClamAV를 추가로 요구합니다. 외부 대응 발송 공급자는 기본 비활성화 상태이며 운영 어댑터를 App Context에 명시적으로 주입해야 합니다.
 
 OIDC 변수가 없으면 비운영 환경에서만 로컬 개발 모드로 실행됩니다. `NODE_ENV=production`에서는 OIDC 설정이 없으면 API가 시작되지 않습니다.
 
-운영 환경은 `VAULT_SOURCE_BUCKET`도 필수입니다. 설정하지 않은 개발 환경에서는 재시작 시 초기화되는 인메모리 Vault를 사용합니다.
+운영 환경은 `VAULT_SOURCE_BUCKET`과 `CASE_EVIDENCE_BUCKET`도 필수입니다. 설정하지 않은 개발 환경에서는 재시작 시 초기화되는 인메모리 저장소를 사용합니다.
 
 ## 실행
 
@@ -380,10 +393,10 @@ deploy/
 ## 다음 구현 순서
 
 1. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력
-2. 라이선스 구매자·도메인 연동
-3. 증거 패키지와 사건 캡처
-4. 추가 업무 handler와 sandbox 운영 지표
-5. 데이터베이스 런타임 역할·백업·복구 자동화
+2. 격리 브라우저 screenshot과 승인된 첨부 원본 단기 다운로드
+3. 승인 리비전 기반 멱등 발송과 응답·반송 이력
+4. 라이선스 새 조건 리비전·갱신·만료 알림과 전자서명 연동
+5. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 
 ## 문서
 
@@ -399,6 +412,14 @@ deploy/
 - [Vault 악성 파일 검사](./docs/vault-malware-scanning.md)
 - [공개 파생본 기반 이미지 탐지 공급자](./docs/monitoring-provider.md)
 - [모니터링 실행 이력과 운영 요약](./docs/monitoring-operations.md)
+- [구조화 라이선스와 탐지 승인](./docs/licensing.md)
+- [라이선스 불변 PDF 문서](./docs/license-documents.md)
+- [작업공간 보존 정책 기반 삭제](./docs/workspace-deletion.md)
+- [서명 증거 manifest와 PDF 패키지](./docs/evidence-packages.md)
+- [사건 공개 URL 캡처](./docs/case-url-capture.md)
+- [사건 사용자 제출 증거 첨부](./docs/case-evidence-attachments.md)
+- [사건 대응 문서 초안과 승인](./docs/case-response-drafts.md)
+- [승인 대응 문서 발송·수신 원장](./docs/case-response-delivery.md)
 - [Vault 이미지 제한 구조 검증](./docs/vault-format-validation.md)
 - [Vault 불변 원본·공개 파생본](./docs/vault-publication.md)
 - [구현 현황](./docs/implementation-skeleton.md)

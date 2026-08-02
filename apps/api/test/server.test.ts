@@ -1,13 +1,23 @@
 import { createHash } from "node:crypto";
 
 import type {
+  CaseCaptureResponse,
+  CaseResponseResponse,
+  CaseResponseDeliveryResponse,
+  CaseResponseInboundResponse,
+  CreateCaseEvidenceAttachmentResponse,
   CreateVaultUploadResponse,
   DetectionResponse,
+  EvidencePackageResponse,
+  LicenseDocumentResponse,
+  LicenseResponse,
   MonitoringAllowlistEntryResponse,
   MonitoringRunResponse,
   ReclassifyMonitoringAllowlistEntryResponse,
   RightsCaseResponse,
   WorkResponse,
+  WorkspaceDeletionRequestResponse,
+  WorkspaceResponse,
 } from "@artist-guild/contracts";
 import { InMemoryMonitoringRunQueryRepository } from "@artist-guild/infrastructure";
 import { afterEach, describe, expect, it } from "vitest";
@@ -65,6 +75,80 @@ describe("API server", () => {
       items: [expect.objectContaining({ title: "봄의 초상" })],
       nextCursor: null,
     });
+  });
+
+  it("schedules, cancels, and completes owner-confirmed workspace deletion", async () => {
+    const context = createAppContext({
+      workspaceDeletionOptions: { gracePeriodMs: 0 },
+    });
+    const app = createServer({ context });
+    apps.push(app);
+    const authHeaders = { "x-development-subject": "deletion-owner" };
+    const createdWorkspace = await app.inject({
+      body: { name: "삭제 검증 작업공간" },
+      headers: authHeaders,
+      method: "POST",
+      url: "/v1/workspaces",
+    });
+    const workspace = createdWorkspace.json<WorkspaceResponse>();
+    const workspaceHeaders = {
+      ...authHeaders,
+      "x-workspace-id": workspace.id,
+    };
+    const scheduled = await app.inject({
+      body: { confirmation: workspace.id },
+      headers: authHeaders,
+      method: "POST",
+      url: `/v1/workspaces/${workspace.id}/deletion-requests`,
+    });
+    const firstRequest = scheduled.json<WorkspaceDeletionRequestResponse>();
+    const blockedWork = await app.inject({
+      body: { title: "예약 뒤 생성 차단" },
+      headers: workspaceHeaders,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const cancelled = await app.inject({
+      headers: authHeaders,
+      method: "POST",
+      url: `/v1/workspaces/${workspace.id}/deletion-requests/${firstRequest.id}/cancel`,
+    });
+    const workAfterCancel = await app.inject({
+      body: { title: "취소 뒤 생성 허용" },
+      headers: workspaceHeaders,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const rescheduled = await app.inject({
+      body: { confirmation: workspace.id },
+      headers: authHeaders,
+      method: "POST",
+      url: `/v1/workspaces/${workspace.id}/deletion-requests`,
+    });
+    const secondRequest = rescheduled.json<WorkspaceDeletionRequestResponse>();
+    const completed = await app.inject({
+      headers: authHeaders,
+      method: "POST",
+      url: `/v1/workspaces/${workspace.id}/deletion-requests/${secondRequest.id}/execute`,
+    });
+    const fetched = await app.inject({
+      headers: authHeaders,
+      method: "GET",
+      url: `/v1/workspaces/${workspace.id}/deletion-requests/${secondRequest.id}`,
+    });
+
+    expect(scheduled.statusCode).toBe(201);
+    expect(firstRequest).toMatchObject({
+      attempts: 0,
+      policyVersion: "workspace-deletion-v1",
+      status: "scheduled",
+      workspaceId: workspace.id,
+    });
+    expect(blockedWork.statusCode).toBe(409);
+    expect(cancelled.json()).toMatchObject({ status: "cancelled" });
+    expect(workAfterCancel.statusCode).toBe(201);
+    expect(completed.json()).toMatchObject({ attempts: 1, status: "completed" });
+    expect(fetched.json()).toEqual(completed.json());
   });
 
   it("requires an explicit workspace", async () => {
@@ -154,6 +238,27 @@ describe("API server", () => {
       method: "PATCH",
       url: `/v1/cases/${rightsCase.id}/status`,
     });
+    const captureRequested = await app.inject({
+      body: {},
+      headers: {
+        ...headers,
+        "x-development-subject": "capture-artist",
+      },
+      method: "POST",
+      url: `/v1/cases/${rightsCase.id}/captures`,
+    });
+    const firstCapture = captureRequested.json<CaseCaptureResponse>();
+    const recaptureRequested = await app.inject({
+      body: {},
+      headers,
+      method: "POST",
+      url: `/v1/cases/${rightsCase.id}/captures`,
+    });
+    const listedCaptures = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/cases/${rightsCase.id}/captures`,
+    });
 
     expect(activated.json()).toMatchObject({ status: "active" });
     expect(recorded.statusCode).toBe(201);
@@ -173,6 +278,25 @@ describe("API server", () => {
       timeline: expect.arrayContaining([
         expect.objectContaining({ toStatus: "reviewing" }),
       ]),
+    });
+    expect(captureRequested.statusCode).toBe(202);
+    expect(firstCapture).toMatchObject({
+      caseId: rightsCase.id,
+      requestedBySubject: "capture-artist",
+      sourceUrl: "https://example.com/copied",
+      status: "requested",
+      versionNumber: 1,
+    });
+    expect(recaptureRequested.json()).toMatchObject({
+      status: "requested",
+      versionNumber: 2,
+    });
+    expect(listedCaptures.json()).toMatchObject({
+      items: [
+        expect.objectContaining({ versionNumber: 2 }),
+        expect.objectContaining({ versionNumber: 1 }),
+      ],
+      nextCursor: null,
     });
   });
 
@@ -332,6 +456,549 @@ describe("API server", () => {
         }),
       ]),
     });
+  });
+
+  it("issues licenses and authorizes detections only while accepted and effective", async () => {
+    const app = createServer();
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "artist-licensor",
+      "x-workspace-id": "workspace-license",
+    };
+    const createdWork = await app.inject({
+      body: { title: "라이선스 작품" },
+      headers,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const work = createdWork.json<WorkResponse>();
+
+    await app.inject({
+      body: { status: "active" },
+      headers,
+      method: "PATCH",
+      url: `/v1/works/${work.id}/status`,
+    });
+    const created = await app.inject({
+      body: {
+        buyerEmail: "buyer@example.com",
+        buyerName: "예시 구매자",
+        domains: [
+          {
+            domain: "Licensed.Example.",
+            includeSubdomains: true,
+          },
+        ],
+        externalReference: "contract-2026-001",
+        terms: {
+          allowAiTraining: false,
+          allowMerchandise: true,
+          allowModification: false,
+          allowRedistribution: false,
+          allowSublicensing: false,
+          amountMicros: "250000000",
+          creditRequired: true,
+          creditText: "작가명 표기",
+          currency: "KRW",
+          exclusive: false,
+          media: ["웹"],
+          paymentStatus: "paid",
+          quantityLimit: 500,
+          territories: ["KR"],
+          usageType: "commercial",
+        },
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2030-01-01T00:00:00.000Z",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/licenses",
+    });
+    const license = created.json<LicenseResponse>();
+    const beforeAcceptance = await app.inject({
+      body: {
+        matchType: "exact",
+        provider: "provider-license",
+        sourceUrl: "https://licensed.example/before",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/detections",
+    });
+
+    const issued = await app.inject({
+      body: { status: "issued" },
+      headers,
+      method: "PATCH",
+      url: `/v1/licenses/${license.id}/status`,
+    });
+    const accepted = await app.inject({
+      body: { status: "accepted" },
+      headers: {
+        ...headers,
+        "x-development-subject": "buyer-licensee",
+      },
+      method: "PATCH",
+      url: `/v1/licenses/${license.id}/status`,
+    });
+    const authorized = await app.inject({
+      body: {
+        matchType: "partial",
+        provider: "provider-license",
+        sourceUrl: "https://cdn.licensed.example/accepted",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/detections",
+    });
+    const revoked = await app.inject({
+      body: { note: "계약 해지", status: "revoked" },
+      headers,
+      method: "PATCH",
+      url: `/v1/licenses/${license.id}/status`,
+    });
+    const afterRevocation = await app.inject({
+      body: {
+        matchType: "similar",
+        provider: "provider-license",
+        sourceUrl: "https://cdn.licensed.example/revoked",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/detections",
+    });
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/licenses?workId=${work.id}`,
+    });
+    const fetched = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/licenses/${license.id}`,
+    });
+
+    expect(created.statusCode).toBe(201);
+    expect(license).toMatchObject({
+      buyerName: "예시 구매자",
+      createdBySubject: "artist-licensor",
+      domains: [
+        {
+          domain: "licensed.example",
+          includeSubdomains: true,
+        },
+      ],
+      effectivityStatus: "inactive",
+      status: "draft",
+    });
+    expect(beforeAcceptance.json()).toMatchObject({
+      reviewStatus: "pending",
+    });
+    expect(issued.json()).toMatchObject({ status: "issued" });
+    expect(accepted.json()).toMatchObject({
+      acceptedBySubject: "buyer-licensee",
+      effectivityStatus: "active",
+      status: "accepted",
+    });
+    expect(authorized.json()).toMatchObject({
+      reviewNote: `유효한 라이선스 자동 판정: ${license.id} (licensed.example)`,
+      reviewStatus: "authorized",
+    });
+    expect(revoked.json()).toMatchObject({
+      effectivityStatus: "revoked",
+      revocationReason: "계약 해지",
+      status: "revoked",
+    });
+    expect(afterRevocation.json()).toMatchObject({
+      reviewStatus: "pending",
+    });
+    expect(listed.json()).toMatchObject({
+      items: [expect.objectContaining({ id: license.id })],
+      nextCursor: null,
+    });
+    expect(fetched.json()).toMatchObject({
+      id: license.id,
+      status: "revoked",
+    });
+  });
+
+  it("issues immutable license documents and downloads the verified PDF", async () => {
+    const pdfBytes = new TextEncoder().encode("%PDF-1.4\nlicense\n%%EOF\n");
+    const context = createAppContext({
+      licensePdfRenderer: {
+        rendererVersion: "api-license-pdf-test-v1",
+        render: async () => pdfBytes,
+      },
+    });
+    const app = createServer({ context });
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "license-artist",
+      "x-workspace-id": "workspace-license-document-api",
+    };
+    const workResponse = await app.inject({
+      body: { title: "라이선스 문서 작품" },
+      headers,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const work = workResponse.json<WorkResponse>();
+    const licenseResponse = await app.inject({
+      body: {
+        buyerName: "문서 구매자",
+        domains: [],
+        terms: {
+          allowAiTraining: false,
+          allowMerchandise: true,
+          allowModification: false,
+          allowRedistribution: false,
+          allowSublicensing: false,
+          amountMicros: "1000000",
+          creditRequired: true,
+          currency: "KRW",
+          exclusive: false,
+          media: ["웹"],
+          paymentStatus: "paid",
+          territories: ["KR"],
+          usageType: "commercial",
+        },
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2030-01-01T00:00:00.000Z",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/licenses",
+    });
+    const license = licenseResponse.json<LicenseResponse>();
+    await app.inject({
+      body: { status: "issued" },
+      headers,
+      method: "PATCH",
+      url: `/v1/licenses/${license.id}/status`,
+    });
+    const created = await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/licenses/${license.id}/documents`,
+    });
+    const document = created.json<LicenseDocumentResponse>();
+    const duplicate = await app.inject({
+      headers: {
+        ...headers,
+        "x-development-subject": "another-artist",
+      },
+      method: "POST",
+      url: `/v1/licenses/${license.id}/documents`,
+    });
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/licenses/${license.id}/documents`,
+    });
+    const fetched = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/license-documents/${document.id}`,
+    });
+    const downloaded = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/license-documents/${document.id}/document.pdf`,
+    });
+
+    expect(created.statusCode).toBe(201);
+    expect(document).toMatchObject({
+      createdBySubject: "license-artist",
+      licenseId: license.id,
+      licenseRevisionNumber: 1,
+      licenseSnapshot: { status: "issued" },
+      rendererVersion: "api-license-pdf-test-v1",
+      workId: work.id,
+    });
+    expect(duplicate.json()).toEqual(document);
+    expect(listed.json()).toMatchObject({ items: [document], nextCursor: null });
+    expect(fetched.json()).toEqual(document);
+    expect(downloaded.statusCode).toBe(200);
+    expect(downloaded.rawPayload).toEqual(Buffer.from(pdfBytes));
+    expect(downloaded.headers).toMatchObject({
+      "cache-control": "private, no-store",
+      "content-type": "application/pdf",
+      etag: `"${document.documentSha256}"`,
+      "x-content-type-options": "nosniff",
+    });
+  });
+
+  it("creates immutable evidence manifests and downloads JSON, CSV, and PDF packages", async () => {
+    const pdfBytes = new TextEncoder().encode("%PDF-1.4\n%%EOF\n");
+    const context = createAppContext({
+      evidencePdfRenderer: {
+        render: async () => pdfBytes,
+      },
+    });
+    const app = createServer({ context });
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "evidence-artist",
+      "x-workspace-id": "workspace-evidence",
+    };
+    const createdWork = await app.inject({
+      body: { description: "증거 패키지 검증", title: "증거 작품" },
+      headers,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const work = createdWork.json<WorkResponse>();
+    const fileBytes = Buffer.concat([
+      Buffer.from([
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      ]),
+      Buffer.from("evidence-original"),
+    ]);
+    const fileSha256 = createHash("sha256")
+      .update(fileBytes)
+      .digest("hex");
+    const createdUpload = await app.inject({
+      body: {
+        clientSha256: fileSha256,
+        contentType: "image/png",
+        fileKind: "source",
+        fileName: "증거-원본.png",
+        sizeBytes: fileBytes.byteLength,
+      },
+      headers,
+      method: "POST",
+      url: `/v1/works/${work.id}/uploads`,
+    });
+    const upload = createdUpload.json<CreateVaultUploadResponse>();
+
+    await app.inject({
+      headers: {
+        "content-type": "application/octet-stream",
+        ...headers,
+      },
+      method: "PUT",
+      payload: fileBytes,
+      url: upload.target.url,
+    });
+    await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/vault/uploads/${upload.file.id}/complete`,
+    });
+    await app.inject({
+      body: { status: "active" },
+      headers,
+      method: "PATCH",
+      url: `/v1/works/${work.id}/status`,
+    });
+    const recorded = await app.inject({
+      body: {
+        matchType: "exact",
+        provider: "evidence-provider",
+        sourceUrl: "https://evidence.example/copied-work",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/detections",
+    });
+    const detection = recorded.json<DetectionResponse>();
+
+    await app.inject({
+      body: {
+        note: "계약 확인 필요",
+        status: "suspected_infringement",
+      },
+      headers,
+      method: "PATCH",
+      url: `/v1/detections/${detection.id}/review`,
+    });
+    const createdCase = await app.inject({
+      body: { detectionId: detection.id, note: "증거 보존" },
+      headers,
+      method: "POST",
+      url: "/v1/cases",
+    });
+    const rightsCase = createdCase.json<RightsCaseResponse>();
+    const createdLicense = await app.inject({
+      body: {
+        buyerName: "관련 구매자",
+        domains: [
+          { domain: "evidence.example", includeSubdomains: true },
+        ],
+        terms: {
+          allowAiTraining: false,
+          allowMerchandise: false,
+          allowModification: false,
+          allowRedistribution: false,
+          allowSublicensing: false,
+          amountMicros: "1000000",
+          creditRequired: true,
+          currency: "KRW",
+          exclusive: false,
+          media: ["웹"],
+          paymentStatus: "paid",
+          territories: ["KR"],
+          usageType: "commercial",
+        },
+        validFrom: "2026-01-01T00:00:00.000Z",
+        validUntil: "2030-01-01T00:00:00.000Z",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/licenses",
+    });
+    const license = createdLicense.json<LicenseResponse>();
+
+    await app.inject({
+      body: { status: "issued" },
+      headers,
+      method: "PATCH",
+      url: `/v1/licenses/${license.id}/status`,
+    });
+    await app.inject({
+      body: { status: "accepted" },
+      headers,
+      method: "PATCH",
+      url: `/v1/licenses/${license.id}/status`,
+    });
+    const requestedCapture = await app.inject({
+      body: {},
+      headers,
+      method: "POST",
+      url: `/v1/cases/${rightsCase.id}/captures`,
+    });
+    const capture = requestedCapture.json<CaseCaptureResponse>();
+    const createdResponse = await app.inject({
+      body: {
+        body: "라이선스 조건 협의를 제안합니다.",
+        channel: "email",
+        recipientAddress: "rights@evidence.example",
+        responseType: "license_offer",
+        subject: "작품 라이선스 제안",
+      },
+      headers,
+      method: "POST",
+      url: `/v1/cases/${rightsCase.id}/responses`,
+    });
+    const caseResponse = createdResponse.json<CaseResponseResponse>();
+    await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/case-responses/${caseResponse.id}/approve`,
+    });
+    const createdEvidence = await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/cases/${rightsCase.id}/evidence-packages`,
+    });
+    const evidence = createdEvidence.json<EvidencePackageResponse>();
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/cases/${rightsCase.id}/evidence-packages`,
+    });
+    const fetched = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/evidence-packages/${evidence.id}`,
+    });
+    const jsonDownload = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/evidence-packages/${evidence.id}/manifest.json`,
+    });
+    const csvDownload = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/evidence-packages/${evidence.id}/manifest.csv`,
+    });
+    const pdfDownload = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/evidence-packages/${evidence.id}/document.pdf`,
+    });
+
+    expect(createdEvidence.statusCode).toBe(201);
+    expect(evidence).toMatchObject({
+      caseId: rightsCase.id,
+      createdBySubject: "evidence-artist",
+      integrity: {
+        algorithm: "hmac-sha256",
+        manifestSha256: expect.stringMatching(/^[a-f0-9]{64}$/u),
+        signature: expect.stringMatching(/^[a-f0-9]{64}$/u),
+      },
+      manifest: {
+        attachments: [],
+        captures: [
+          expect.objectContaining({
+            id: capture.id,
+            status: "requested",
+            versionNumber: 1,
+          }),
+        ],
+        files: [
+          expect.objectContaining({
+            fileName: "증거-원본.png",
+            sha256: fileSha256,
+          }),
+        ],
+        licenses: [expect.objectContaining({ id: license.id })],
+        recordOrigins: {
+          attachments: "user_submitted",
+          case: "user_submitted",
+          captures: "system_generated",
+          detection: "provider_recorded",
+          files: "system_generated",
+          licenses: "user_submitted",
+          responses: "user_submitted",
+          work: "user_submitted",
+        },
+        responses: [
+          expect.objectContaining({
+            approvedBySubject: "evidence-artist",
+            id: caseResponse.id,
+            responseType: "license_offer",
+            status: "approved",
+          }),
+        ],
+        schemaVersion: 1,
+      },
+      workId: work.id,
+    });
+    expect(JSON.stringify(evidence.manifest)).not.toContain("objectKey");
+    expect(listed.json()).toMatchObject({
+      items: [
+        expect.objectContaining({
+          id: evidence.id,
+          integrity: expect.objectContaining({
+            manifestSha256: evidence.integrity.manifestSha256,
+          }),
+        }),
+      ],
+      nextCursor: null,
+    });
+    expect(fetched.json()).toEqual(evidence);
+    expect(jsonDownload.statusCode).toBe(200);
+    expect(jsonDownload.headers["content-disposition"]).toContain(
+      `evidence-${evidence.id}.json`,
+    );
+    expect(jsonDownload.json()).toMatchObject({ id: evidence.id });
+    expect(csvDownload.statusCode).toBe(200);
+    expect(csvDownload.body).toContain("manifest_sha256");
+    expect(csvDownload.body).toContain(fileSha256);
+    expect(csvDownload.body).toContain("license_offer");
+    expect(pdfDownload.statusCode).toBe(200);
+    expect(pdfDownload.headers["content-type"]).toContain(
+      "application/pdf",
+    );
+    expect(pdfDownload.rawPayload).toEqual(Buffer.from(pdfBytes));
   });
 
   it("lists and summarizes monitoring run history within a workspace", async () => {
@@ -587,6 +1254,399 @@ describe("API server", () => {
       failureCode: "file_signature_mismatch",
       status: "rejected",
     });
+  });
+
+  it("accepts and quarantines versioned user-submitted case evidence", async () => {
+    const app = createServer();
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "attachment-artist",
+      "x-workspace-id": "workspace-case-attachment",
+    };
+    const work = (
+      await app.inject({
+        body: { title: "사건 첨부 API 작품" },
+        headers,
+        method: "POST",
+        url: "/v1/works",
+      })
+    ).json<WorkResponse>();
+    await app.inject({
+      body: { status: "active" },
+      headers,
+      method: "PATCH",
+      url: `/v1/works/${work.id}/status`,
+    });
+    const detection = (
+      await app.inject({
+        body: {
+          matchType: "exact",
+          provider: "attachment-api-provider",
+          sourceUrl: "https://public.example.org/copied",
+          workId: work.id,
+        },
+        headers,
+        method: "POST",
+        url: "/v1/detections",
+      })
+    ).json<DetectionResponse>();
+    await app.inject({
+      body: { status: "suspected_infringement" },
+      headers,
+      method: "PATCH",
+      url: `/v1/detections/${detection.id}/review`,
+    });
+    const rightsCase = (
+      await app.inject({
+        body: { detectionId: detection.id },
+        headers,
+        method: "POST",
+        url: "/v1/cases",
+      })
+    ).json<RightsCaseResponse>();
+    const bytes = Buffer.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+      0x01,
+    ]);
+    const sha256 = createHash("sha256").update(bytes).digest("hex");
+    const created = await app.inject({
+      body: {
+        clientSha256: sha256,
+        contentType: "image/png",
+        fileName: "submitted.png",
+        note: "브라우저 화면",
+        sizeBytes: bytes.byteLength,
+      },
+      headers,
+      method: "POST",
+      url: `/v1/cases/${rightsCase.id}/evidence-attachments`,
+    });
+    const upload = created.json<CreateCaseEvidenceAttachmentResponse>();
+    const stored = await app.inject({
+      headers: {
+        ...headers,
+        "content-type": "application/octet-stream",
+      },
+      method: "PUT",
+      payload: bytes,
+      url: upload.target.url,
+    });
+    const completed = await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/case-evidence/uploads/${upload.attachment.id}/complete`,
+    });
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/cases/${rightsCase.id}/evidence-attachments`,
+    });
+
+    expect(created.statusCode).toBe(201);
+    expect(upload.target.url).toContain("/v1/case-evidence/uploads/");
+    expect(stored.statusCode).toBe(204);
+    expect(completed.json()).toMatchObject({
+      createdBySubject: "attachment-artist",
+      detectedContentType: "image/png",
+      origin: "user_submitted",
+      sha256,
+      status: "quarantined",
+      versionNumber: 1,
+    });
+    expect(completed.json()).not.toHaveProperty("uploadObjectKey");
+    expect(listed.json()).toMatchObject({
+      items: [expect.objectContaining({ id: upload.attachment.id })],
+      nextCursor: null,
+    });
+  });
+
+  it("creates, revises, approves, and lists case response drafts", async () => {
+    const app = createServer();
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "response-artist",
+      "x-workspace-id": "workspace-case-response",
+    };
+    const work = (
+      await app.inject({
+        body: { title: "대응 문서 API 작품" },
+        headers,
+        method: "POST",
+        url: "/v1/works",
+      })
+    ).json<WorkResponse>();
+    await app.inject({
+      body: { status: "active" },
+      headers,
+      method: "PATCH",
+      url: `/v1/works/${work.id}/status`,
+    });
+    const detection = (
+      await app.inject({
+        body: {
+          matchType: "exact",
+          provider: "response-api-provider",
+          sourceUrl: "https://public.example.org/response",
+          workId: work.id,
+        },
+        headers,
+        method: "POST",
+        url: "/v1/detections",
+      })
+    ).json<DetectionResponse>();
+    await app.inject({
+      body: { status: "suspected_infringement" },
+      headers,
+      method: "PATCH",
+      url: `/v1/detections/${detection.id}/review`,
+    });
+    const rightsCase = (
+      await app.inject({
+        body: { detectionId: detection.id },
+        headers,
+        method: "POST",
+        url: "/v1/cases",
+      })
+    ).json<RightsCaseResponse>();
+    const created = await app.inject({
+      body: {
+        body: "저작물 삭제를 요청합니다.",
+        channel: "email",
+        recipientAddress: "rights@example.org",
+        responseType: "takedown_request",
+        subject: "저작물 삭제 요청",
+      },
+      headers,
+      method: "POST",
+      url: `/v1/cases/${rightsCase.id}/responses`,
+    });
+    const response = created.json<CaseResponseResponse>();
+    const revised = await app.inject({
+      body: {
+        body: "저작물 사용 중단과 삭제 확인을 요청합니다.",
+        channel: "email",
+        recipientAddress: "rights@example.org",
+        recipientName: "Rights Team",
+        subject: "저작물 사용 중단 및 삭제 요청",
+      },
+      headers,
+      method: "PATCH",
+      url: `/v1/case-responses/${response.id}`,
+    });
+    const approved = await app.inject({
+      headers: {
+        ...headers,
+        "x-development-subject": "response-owner",
+      },
+      method: "POST",
+      url: `/v1/case-responses/${response.id}/approve`,
+    });
+    const fetched = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/case-responses/${response.id}`,
+    });
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/cases/${rightsCase.id}/responses`,
+    });
+
+    expect(created.statusCode).toBe(201);
+    expect(revised.json()).toMatchObject({
+      currentRevisionNumber: 2,
+      status: "draft",
+      revisions: [
+        expect.objectContaining({ revisionNumber: 1 }),
+        expect.objectContaining({
+          createdBySubject: "response-artist",
+          revisionNumber: 2,
+        }),
+      ],
+    });
+    expect(approved.json()).toMatchObject({
+      approvedBySubject: "response-owner",
+      approvedRevisionNumber: 2,
+      status: "approved",
+    });
+    expect(fetched.json()).toEqual(approved.json());
+    expect(listed.json()).toMatchObject({
+      items: [expect.objectContaining({ id: response.id })],
+      nextCursor: null,
+    });
+  });
+
+  it("sends an approved response and records delivery and inbound ledgers", async () => {
+    const sentBodies: string[] = [];
+    const context = createAppContext({
+      caseResponseDeliveryProvider: {
+        providerId: "api-test-mail",
+        send: async (input) => {
+          sentBodies.push(input.approvedRevision.body);
+          return {
+            providerMessageId: `api-message-${sentBodies.length}`,
+            submittedAt: new Date().toISOString(),
+          };
+        },
+      },
+    });
+    const app = createServer({ context });
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "delivery-artist",
+      "x-workspace-id": "workspace-case-delivery",
+    };
+    const work = (
+      await app.inject({
+        body: { title: "대응 발송 API 작품" },
+        headers,
+        method: "POST",
+        url: "/v1/works",
+      })
+    ).json<WorkResponse>();
+    await app.inject({
+      body: { status: "active" },
+      headers,
+      method: "PATCH",
+      url: `/v1/works/${work.id}/status`,
+    });
+    const detection = (
+      await app.inject({
+        body: {
+          matchType: "exact",
+          provider: "delivery-api-provider",
+          sourceUrl: "https://public.example.org/delivery-response",
+          workId: work.id,
+        },
+        headers,
+        method: "POST",
+        url: "/v1/detections",
+      })
+    ).json<DetectionResponse>();
+    await app.inject({
+      body: { status: "suspected_infringement" },
+      headers,
+      method: "PATCH",
+      url: `/v1/detections/${detection.id}/review`,
+    });
+    const rightsCase = (
+      await app.inject({
+        body: { detectionId: detection.id },
+        headers,
+        method: "POST",
+        url: "/v1/cases",
+      })
+    ).json<RightsCaseResponse>();
+    for (const status of ["reviewing", "contact_prepared"] as const) {
+      await app.inject({
+        body: { status },
+        headers,
+        method: "PATCH",
+        url: `/v1/cases/${rightsCase.id}/status`,
+      });
+    }
+    const response = (
+      await app.inject({
+        body: {
+          body: "승인된 원문을 그대로 발송합니다.",
+          channel: "email",
+          recipientAddress: "rights@example.org",
+          responseType: "takedown_request",
+          subject: "저작물 삭제 요청",
+        },
+        headers,
+        method: "POST",
+        url: `/v1/cases/${rightsCase.id}/responses`,
+      })
+    ).json<CaseResponseResponse>();
+    const approved = (
+      await app.inject({
+        headers,
+        method: "POST",
+        url: `/v1/case-responses/${response.id}/approve`,
+      })
+    ).json<CaseResponseResponse>();
+    const sent = await app.inject({
+      headers: { ...headers, "idempotency-key": "api-delivery-1" },
+      method: "POST",
+      url: `/v1/case-responses/${response.id}/deliveries`,
+    });
+    const delivery = sent.json<CaseResponseDeliveryResponse>();
+    const repeated = await app.inject({
+      headers: { ...headers, "idempotency-key": "api-delivery-1" },
+      method: "POST",
+      url: `/v1/case-responses/${response.id}/deliveries`,
+    });
+    const outcomeAt = new Date(Date.now() + 1_000).toISOString();
+    const delivered = await app.inject({
+      body: {
+        occurredAt: outcomeAt,
+        providerEventId: "api-provider-event-1",
+        status: "delivered",
+      },
+      headers,
+      method: "POST",
+      url: `/v1/case-response-deliveries/${delivery.id}/status`,
+    });
+    const inbound = await app.inject({
+      body: {
+        body: "요청하신 게시물을 삭제했습니다.",
+        channel: "email",
+        idempotencyKey: "api-inbound-1",
+        receivedAt: new Date(Date.now() + 2_000).toISOString(),
+        senderAddress: "rights@example.org",
+        subject: "Re: 저작물 삭제 요청",
+      },
+      headers,
+      method: "POST",
+      url: `/v1/case-response-deliveries/${delivery.id}/inbound-responses`,
+    });
+    const inboundItem = inbound.json<CaseResponseInboundResponse>();
+    const listedDeliveries = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/case-responses/${response.id}/deliveries`,
+    });
+    const listedInbound = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/case-response-deliveries/${delivery.id}/inbound-responses`,
+    });
+    const evidence = await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/cases/${rightsCase.id}/evidence-packages`,
+    });
+    const evidencePackage = evidence.json<EvidencePackageResponse>();
+
+    expect(sent.statusCode).toBe(201);
+    expect(delivery).toMatchObject({
+      approvedRevision: approved.revisions[0],
+      provider: "api-test-mail",
+      status: "submitted",
+    });
+    expect(repeated.json()).toEqual(delivery);
+    expect(sentBodies).toEqual(["승인된 원문을 그대로 발송합니다."]);
+    expect(delivered.json()).toMatchObject({ status: "delivered" });
+    expect(inbound.statusCode).toBe(201);
+    expect(inboundItem).toMatchObject({
+      body: "요청하신 게시물을 삭제했습니다.",
+      recordedBySubject: "delivery-artist",
+    });
+    expect(listedDeliveries.json()).toMatchObject({
+      items: [expect.objectContaining({ id: delivery.id, status: "delivered" })],
+      nextCursor: null,
+    });
+    expect(listedInbound.json()).toEqual({
+      items: [inboundItem],
+      nextCursor: null,
+    });
+    expect(evidencePackage.manifest.deliveries).toEqual([
+      expect.objectContaining({ id: delivery.id, status: "delivered" }),
+    ]);
+    expect(evidencePackage.manifest.inboundResponses).toEqual([
+      expect.objectContaining({ id: inboundItem.id }),
+    ]);
   });
 
   it("rejects client uploads for server-generated public files", async () => {

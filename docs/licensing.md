@@ -1,0 +1,97 @@
+# Artist Guild 구조화 라이선스
+
+| 항목 | 내용 |
+| --- | --- |
+| 문서 버전 | v1.1 |
+| 기준일 | 2026-08-01 |
+| 구현 상태 | 핵심 계약·상태·영속화·탐지 연동·불변 PDF 발급 완료 |
+
+## 1. 구현 범위
+
+라이선스는 PDF 파일이 아니라 구조화된 계약 스냅샷으로 저장한다. 현재 한 리비전에는 다음 정보가 포함된다.
+
+- 작품, 구매자 이름·이메일, 외부 계약 참조
+- 개인·상업·복합 이용 유형
+- 매체와 국가·지역
+- 독점, 수정, 재배포, 굿즈, AI 학습, 2차 라이선스 허용 여부
+- 크레딧 조건, 발행 수량·노출 한도
+- 마이크로 단위 금액, ISO 4217 통화, 결제 상태
+- 유효 시작·종료 시각
+- exact 또는 명시적 하위 도메인 허용 규칙
+- 생성·발급·수락·취소 수행 주체와 시각
+
+전자서명, 결제 자체 처리, 새 조건 리비전, 갱신과 만료 알림은 아직 포함하지 않는다. PDF는 발급 시점의 라이선스·작품 스냅샷과 렌더러 버전·SHA-256을 고정해 제공한다.
+
+## 2. 상태와 유효성
+
+저장 상태는 다음 순서로만 변경된다.
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft
+    draft --> issued
+    issued --> accepted
+    draft --> revoked
+    issued --> revoked
+    accepted --> revoked
+    revoked --> [*]
+```
+
+같은 상태 요청은 멱등 처리한다. 종료 시각이 지난 Draft·Issued 라이선스는 발급하거나 수락할 수 없다. 계약 만료는 저장 상태를 덮어쓰지 않고 조회 시점의 파생값 `effectivityStatus`로 계산한다.
+
+| 파생값 | 조건 |
+| --- | --- |
+| `inactive` | Draft 또는 Issued |
+| `scheduled` | Accepted이고 시작 전 |
+| `active` | Accepted이고 `[validFrom, validUntil)` 범위 안 |
+| `expired` | Accepted이고 종료 시각 이후 |
+| `revoked` | 취소됨 |
+
+## 3. API
+
+모든 API는 작업공간 권한 검사를 수행한다. 조회는 `read`, 생성과 상태 변경은 `write` 권한이 필요하다.
+
+| 메서드 | 경로 | 설명 |
+| --- | --- | --- |
+| `GET` | `/v1/licenses` | 작업공간 라이선스 목록 |
+| `GET` | `/v1/licenses?workId=...` | 작품별 라이선스 목록 |
+| `GET` | `/v1/licenses/{licenseId}` | 조건·상태·유효성 상세 |
+| `POST` | `/v1/licenses` | Draft 라이선스 생성 |
+| `PATCH` | `/v1/licenses/{licenseId}/status` | `issued`, `accepted`, `revoked` 전이 |
+| `GET` | `/v1/licenses/{licenseId}/documents` | 리비전별 불변 발급 문서 목록 |
+| `POST` | `/v1/licenses/{licenseId}/documents` | 현재 발급 가능 리비전의 PDF 스냅샷 생성 |
+| `GET` | `/v1/license-documents/{documentId}` | 발급 스냅샷·해시 상세 |
+| `GET` | `/v1/license-documents/{documentId}/document.pdf` | SHA-256 재현 검증 뒤 PDF 다운로드 |
+
+발급 뒤 조건을 수정하는 API는 의도적으로 제공하지 않는다. 후속 리비전 기능은 기존 스냅샷을 변경하지 않고 새 레코드를 생성해야 한다.
+
+## 4. 탐지 승인 연동
+
+새 탐지를 저장할 때 다음 순서로 정상 사용 근거를 확인한다.
+
+1. 작업공간 또는 작품 허용 목록
+2. 해당 작품의 `active` 라이선스 도메인
+3. 근거가 없으면 `pending` 유지
+
+라이선스 일치는 hostname exact 비교 또는 `includeSubdomains=true` 규칙의 실제 하위 도메인만 허용한다. `example.com.evil.test` 같은 단순 접미사 위장은 일치하지 않는다. 자동 판정은 `pending` 결과에만 적용하므로 사용자가 이미 내린 판정을 덮어쓰지 않는다. 취소·만료 뒤 새 탐지는 자동 승인하지 않지만 과거 승인 결과도 자동으로 되돌리지 않는다.
+
+## 5. 영속화와 이벤트
+
+- `licenses`: 구조화 조건 JSONB, 구매자, 기간, 상태, 수행 주체와 시각
+- `license_domains`: 정규화 도메인과 하위 도메인 정책
+- `license_documents`: 정확한 라이선스 리비전·작품 스냅샷, 렌더러 버전과 PDF SHA-256
+- 작품과 라이선스, 라이선스와 도메인은 `workspace_id`를 포함한 복합 외래 키로 연결
+- 세 테이블 모두 `ENABLE/FORCE ROW LEVEL SECURITY`
+- 생성과 실제 상태 변경은 업무 행과 같은 트랜잭션에 `license.created`, `license.status.changed` Outbox 이벤트 저장
+- 문서 생성은 `license.document.created`, 검증된 다운로드는 `license.document.downloaded` 감사 이벤트 저장
+- 조건·기간·도메인은 최초 INSERT 뒤 상태 저장 경로에서 갱신하지 않음
+- 문서 행은 UPDATE trigger로 전체 변경을 거부하고 라이선스 리비전별 하나만 허용
+
+상세 설계와 운영 제약: [라이선스 PDF 문서](./license-documents.md)
+
+## 6. 다음 구현
+
+1. 기존 리비전을 보존하는 조건 변경·갱신
+2. 만료 예정 알림과 만료·취소 도메인의 pending 탐지 소급 판정
+3. 구매자 수락용 제한 세션·전자서명 공급자 연동
+4. 장기 보존용 최초 PDF 바이트의 WORM 객체 저장

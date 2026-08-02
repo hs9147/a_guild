@@ -82,7 +82,7 @@ HTTP(S) URL만 수용하며 인증 정보와 fragment를 거부·제거하고 �
 
 Google의 WebImage·WebPage score는 deprecated 상태이므로 값이 유한할 때만 공급자 원시 점수로 보존하며 다른 공급자의 점수나 침해 확률과 비교하지 않는다.
 
-정규화된 결과의 hostname은 `monitoring_allowlist_entries`와 대조한다. 규칙은 작업공간 전체 또는 특정 작품 범위이며 exact 일치와 `includeSubdomains=true`인 명시적 하위 도메인 일치만 지원한다. 단순 문자열 접미사를 사용하지 않으므로 `example.com.evil.test`는 `example.com` 규칙과 일치하지 않는다. 일치한 `pending` 결과는 자동 `authorized`가 되지만 사용자가 이미 내린 판정은 변경하지 않는다.
+정규화된 결과의 hostname은 먼저 `monitoring_allowlist_entries`, 다음으로 해당 작품의 유효 라이선스 도메인과 대조한다. 허용 목록 규칙은 작업공간 전체 또는 특정 작품 범위이며, 라이선스 규칙은 `accepted` 상태이면서 조회 시각이 유효기간 안인 계약만 사용한다. 두 경로 모두 exact 일치와 `includeSubdomains=true`인 명시적 하위 도메인 일치만 지원한다. 단순 문자열 접미사를 사용하지 않으므로 `example.com.evil.test`는 `example.com` 규칙과 일치하지 않는다. 일치한 `pending` 결과는 자동 `authorized`가 되지만 사용자가 이미 내린 판정은 변경하지 않는다.
 
 허용 목록 관리 API:
 
@@ -162,5 +162,5 @@ Vision API는 이미지 파일은 20MB까지 허용하지만 JSON 요청 객체�
 - 최초 탐지와 주기별 재탐지는 모두 실행 ledger를 사용한다. 다음 실행 시각은 별도 컬럼이 아니라 최근 실행과 설정 주기로 계산한다.
 - 공급자 호출 성공 뒤 ledger 완료 전에 Worker가 중단되면 lease 만료 뒤 호출이 반복될 수 있다. Detection URL은 병합되지만 이 짧은 장애 구간의 공급자 비용까지 exactly-once로 만들지는 않는다.
 - 실행 이력, 요청 단위 원장, 호출 시점 단가 기반 상태별 추정 비용과 Owner·Admin의 호출별 청구 대조는 제공한다. `requestedUnits`와 추정 `amountMicros`는 내부 논리 요청량·설정 단가 추정치다. 청구 대조의 확정 금액도 운영자 입력값이며 공급자 요청 ID·청구서 export로 자동 검증되지는 않는다.
-- 허용 도메인 자동·소급 승인은 적용한다. 대규모 소급 작업의 cursor·batch 처리, 승인 취소 정책과 구조화된 라이선스 구매자 자동 승인은 아직 없다.
+- 허용 목록과 구조화 라이선스 도메인 자동 승인은 적용한다. 대규모 소급 작업의 cursor·batch 처리, 승인 취소 정책과 라이선스 변경에 따른 명시적 소급 판정은 아직 없다.
 - 실제 계정의 탐지 품질·비용 검증은 credential과 과금 승인이 필요한 운영 PoC다.

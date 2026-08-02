@@ -1,0 +1,43 @@
+import type {
+  License,
+  LicenseRepository,
+  LicenseSnapshot,
+} from "@artist-guild/domain";
+
+export class InMemoryLicenseRepository implements LicenseRepository {
+  private readonly licenses = new Map<string, LicenseSnapshot>();
+
+  async findAllByWorkspace(
+    workspaceId: string,
+    workId?: string,
+  ): Promise<LicenseSnapshot[]> {
+    return [...this.licenses.values()]
+      .filter(
+        (license) =>
+          license.workspaceId === workspaceId &&
+          (workId === undefined || license.workId === workId),
+      )
+      .sort(
+        (left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt) ||
+          right.id.localeCompare(left.id),
+      )
+      .map((license) => structuredClone(license));
+  }
+
+  async findById(
+    workspaceId: string,
+    licenseId: string,
+  ): Promise<LicenseSnapshot | null> {
+    const license = this.licenses.get(licenseId);
+
+    return license?.workspaceId === workspaceId
+      ? structuredClone(license)
+      : null;
+  }
+
+  async save(license: License): Promise<void> {
+    const snapshot = license.snapshot();
+    this.licenses.set(snapshot.id, snapshot);
+  }
+}

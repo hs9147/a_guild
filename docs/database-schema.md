@@ -2,17 +2,17 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.5 |
-| 기준일 | 2026-07-29 |
+| 문서 버전 | v1.13 |
+| 기준일 | 2026-08-01 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
-| 적용 범위 | Workspace, 작품, Vault, 탐지 실행, 탐지, 사건, Outbox, Inbox, RLS |
+| 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스·발급 문서, 증거 패키지, Outbox, Inbox, RLS |
 
 ## 1. 스키마 요약
 
-현재 스키마는 `Identity & Workspace → Work Registry → Monitoring → Case Management` 핵심 흐름을 영속화한다. `workspace_id`를 모든 업무 테이블의 논리적 파티션 키로 사용하고, 테이블 간 연결에도 작업공간 식별자를 포함해 다른 작업공간의 레코드가 연결되지 않도록 한다.
+현재 스키마는 `Identity & Workspace → Work Registry → Monitoring → Case Management → Licensing & Evidence` 핵심 흐름을 영속화한다. `workspace_id`를 모든 업무 테이블의 논리적 파티션 키로 사용하고, 테이블 간 연결에도 작업공간 식별자를 포함해 다른 작업공간의 레코드가 연결되지 않도록 한다.
 
-Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 작품·Vault·탐지·사건·타임라인에는 애플리케이션의 작업공간 조건과 PostgreSQL RLS를 함께 적용한다.
+Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테이블에는 애플리케이션의 작업공간 조건과 PostgreSQL RLS를 함께 적용한다.
 
 ### 1.1 테이블 목록
 
@@ -21,15 +21,28 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 작품·Vault·�
 | `schema_migrations` | 마이그레이션 이력 | 적용된 마이그레이션과 적용 시각 |
 | `workspaces` | 테넌트 원장 | 이름, 생성 주체, 생성·변경 시각 |
 | `workspace_memberships` | 역할 권한 | 작업공간별 OIDC subject와 역할 |
+| `workspace_deletion_requests` | 작업공간 삭제 실행 원장 | 정책 버전·집계·유예·시도·실패·완료 상태 |
+| `workspace_deletion_objects` | 삭제/보존 객체 원장 | 저장소·내부 key·정책 결정·시도 결과 |
 | `works` | 작품 원장 | 제목, 설명, 작품 상태 |
 | `vault_files` | 파일 버전·무결성 | source·파생본 key와 hash, 선언·판별 MIME, 처리 상태 |
 | `monitoring_runs` | 탐지 실행 ledger | 공급자·트리거·멱등 키, 실행 결과와 재시도 횟수 |
 | `monitoring_provider_calls` | 공급자 요청 단위 원장 | 실행별 요청 상태·논리 단위·단가 스냅샷·시작과 종료 시각 |
 | `monitoring_provider_billing_records` | 공급자 청구 대조 원장 | 호출별 청구 여부·확정 단위·금액·근거·수행 주체 |
 | `monitoring_allowlist_entries` | 정상 사용 허용 규칙 | 작업공간·작품 범위 도메인과 하위 도메인 정책 |
+| `licenses` | 라이선스 계약 스냅샷 | 구매자·기간·상태·구조화 조건·수행 주체 |
+| `license_domains` | 라이선스 허용 사용처 | 라이선스별 정규화 도메인과 하위 도메인 정책 |
+| `license_documents` | 불변 라이선스 발급본 | 라이선스·작품 스냅샷, 렌더러 버전과 PDF SHA-256 |
 | `detections` | 탐지 결과 | 발견 URL, 공급자 정보, 판정, 반복 발견 정보 |
 | `rights_cases` | 권리 사건 | 연결 작품·탐지, 사건 상태, 대상 URL |
 | `case_timeline_events` | 사건 변경 이력 | 생성·상태 변경 이벤트와 메모 |
+| `case_captures` | 공개 URL 응답 스냅샷 | URL별 버전, 성공 무결성·저장 위치 또는 실패 결과 |
+| `case_evidence_attachments` | 사용자 제출 사건 증거 | 사건별 버전, 격리·검사·불변 저장 메타데이터 |
+| `case_responses` | 사건 대응 문서 승인 원장 | 유형, 현재 리비전, 상태, 승인 리비전·주체·시각 |
+| `case_response_revisions` | 대응 문서 추가 전용 이력 | 수신처·제목·본문과 작성 주체·시각 |
+| `case_response_deliveries` | 승인 대응 발송 원장 | 승인 리비전 스냅샷, 멱등 키, 공급자 message ID·상태·시도 |
+| `case_response_delivery_provider_events` | 공급자 결과 멱등 원장 | 공급자 이벤트 ID·전달/반송/실패·발생 시각 |
+| `case_response_inbound_responses` | 외부 수신 응답 원장 | 발송 연결, 발신자·제목·본문·수신/기록 시각과 멱등 키 |
+| `evidence_packages` | 불변 증거 스냅샷 | 사건·작품 manifest, SHA-256, HMAC 서명과 생성 주체 |
 | `outbox_events` | 비동기 이벤트 전달 | 버전 payload, claim, 재시도, 발행 상태 |
 | `consumer_event_receipts` | 소비자 멱등 처리 | 소비자별 처리 claim, 완료·실패 상태 |
 
@@ -38,9 +51,15 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 작품·Vault·�
 ```mermaid
 erDiagram
     WORKSPACES ||--o{ WORKSPACE_MEMBERSHIPS : "workspace_id"
+    WORKSPACES ||--o{ WORKSPACE_DELETION_REQUESTS : "logical workspace scope"
+    WORKSPACE_DELETION_REQUESTS ||--o{ WORKSPACE_DELETION_OBJECTS : "workspace_id + request_id"
     WORKSPACES ||--o{ WORKS : "logical tenant scope"
     WORKSPACES ||--o{ MONITORING_ALLOWLIST_ENTRIES : "workspace_id"
     WORKS ||--o{ VAULT_FILES : "workspace_id + work_id"
+    WORKS ||--o{ LICENSES : "workspace_id + work_id"
+    LICENSES ||--o{ LICENSE_DOMAINS : "workspace_id + license_id"
+    LICENSES ||--o{ LICENSE_DOCUMENTS : "workspace_id + license_id"
+    WORKS ||--o{ LICENSE_DOCUMENTS : "workspace_id + work_id"
     WORKS ||--o{ MONITORING_RUNS : "workspace_id + work_id"
     MONITORING_RUNS ||--o{ MONITORING_PROVIDER_CALLS : "workspace_id + monitoring_run_id"
     MONITORING_PROVIDER_CALLS ||--o| MONITORING_PROVIDER_BILLING_RECORDS : "workspace_id + call_id"
@@ -48,6 +67,16 @@ erDiagram
     WORKS ||--o{ RIGHTS_CASES : "workspace_id + work_id"
     DETECTIONS ||--o| RIGHTS_CASES : "workspace_id + detection_id"
     RIGHTS_CASES ||--o{ CASE_TIMELINE_EVENTS : "workspace_id + case_id"
+    RIGHTS_CASES ||--o{ CASE_CAPTURES : "workspace_id + case_id"
+    RIGHTS_CASES ||--o{ CASE_EVIDENCE_ATTACHMENTS : "workspace_id + case_id"
+    RIGHTS_CASES ||--o{ CASE_RESPONSES : "workspace_id + case_id"
+    CASE_RESPONSES ||--|{ CASE_RESPONSE_REVISIONS : "workspace_id + response_id"
+    CASE_RESPONSES ||--o{ CASE_RESPONSE_DELIVERIES : "workspace_id + response_id"
+    RIGHTS_CASES ||--o{ CASE_RESPONSE_DELIVERIES : "workspace_id + case_id"
+    CASE_RESPONSE_DELIVERIES ||--o{ CASE_RESPONSE_DELIVERY_PROVIDER_EVENTS : "workspace_id + delivery_id"
+    CASE_RESPONSE_DELIVERIES ||--o{ CASE_RESPONSE_INBOUND_RESPONSES : "workspace_id + delivery_id"
+    RIGHTS_CASES ||--o{ EVIDENCE_PACKAGES : "workspace_id + case_id"
+    WORKS ||--o{ EVIDENCE_PACKAGES : "workspace_id + work_id"
 
     WORKSPACES {
         text id PK
@@ -65,6 +94,27 @@ erDiagram
         timestamptz updated_at
     }
 
+    WORKSPACE_DELETION_REQUESTS {
+        text id PK
+        text workspace_id
+        text status
+        text policy_version
+        jsonb inventory
+        jsonb retention_exceptions
+        timestamptz scheduled_for
+        integer attempts
+    }
+
+    WORKSPACE_DELETION_OBJECTS {
+        text workspace_id PK
+        text request_id PK, FK
+        text store_kind PK
+        text object_key PK
+        text action
+        text status
+        text retention_reason
+    }
+
     WORKS {
         text id PK
         text workspace_id
@@ -72,6 +122,38 @@ erDiagram
         text status
         timestamptz created_at
         timestamptz updated_at
+    }
+
+    LICENSES {
+        text id PK
+        text workspace_id
+        text work_id FK
+        text buyer_name
+        text status
+        jsonb terms
+        timestamptz valid_from
+        timestamptz valid_until
+        integer revision_number
+    }
+
+    LICENSE_DOMAINS {
+        text workspace_id PK
+        text license_id PK, FK
+        text domain PK
+        boolean include_subdomains PK
+    }
+
+    LICENSE_DOCUMENTS {
+        text id PK
+        text workspace_id
+        text license_id FK
+        text work_id FK
+        integer license_revision_number
+        jsonb license_snapshot
+        jsonb work_snapshot
+        text renderer_version
+        text document_sha256
+        timestamptz created_at
     }
 
     VAULT_FILES {
@@ -157,6 +239,72 @@ erDiagram
         timestamptz occurred_at
     }
 
+    CASE_CAPTURES {
+        text id PK
+        text workspace_id
+        text case_id FK
+        text source_url
+        integer version_number
+        text status
+        text final_url
+        text content_type
+        bigint size_bytes
+        text sha256
+        text object_key
+        text error_code
+        timestamptz completed_at
+    }
+
+    CASE_EVIDENCE_ATTACHMENTS {
+        text id PK
+        text workspace_id
+        text case_id FK
+        integer version_number
+        text upload_object_key
+        text evidence_object_key
+        text sha256
+        text status
+        text failure_code
+        text created_by_subject
+    }
+
+    CASE_RESPONSES {
+        text id PK
+        text workspace_id
+        text case_id FK
+        text response_type
+        text status
+        integer current_revision_number
+        integer approved_revision_number
+        text approved_by_subject
+        timestamptz approved_at
+    }
+
+    CASE_RESPONSE_REVISIONS {
+        text workspace_id PK
+        text response_id PK, FK
+        integer revision_number PK
+        text channel
+        text recipient_address
+        text subject
+        text body
+        text created_by_subject
+    }
+
+    EVIDENCE_PACKAGES {
+        text id PK
+        text workspace_id
+        text case_id FK
+        text work_id FK
+        jsonb manifest
+        text manifest_sha256
+        text signature_algorithm
+        text signing_key_id
+        text signature
+        text created_by_subject
+        timestamptz created_at
+    }
+
     OUTBOX_EVENTS {
         text id PK
         text workspace_id
@@ -190,6 +338,10 @@ erDiagram
 - 탐지 결과 하나는 사건 0개 또는 1개로 전환된다.
 - 사건은 반드시 작품 하나와 탐지 결과 하나를 참조한다.
 - 도메인 서비스는 사건 생성 시 최초 타임라인 이벤트를 함께 저장한다. 외래 키 자체는 사건에 이벤트가 0개인 상태까지 허용한다.
+- 사건 하나에는 서로 다른 생성 시점의 불변 증거 패키지가 0개 이상 존재할 수 있다.
+- 사건 하나에는 URL별로 순서가 분리된 캡처 버전이 0개 이상 존재할 수 있다.
+- 사건 하나에는 제출 순서가 보존되는 사용자 증거 첨부 버전이 0개 이상 존재할 수 있다.
+- 사건 하나에는 대응 문서가 0개 이상, 각 대응 문서에는 순서가 보존되는 리비전이 1개 이상 존재한다.
 
 ## 3. 테이블 정의
 
@@ -209,10 +361,13 @@ erDiagram
 | `id` | `text` | 불가 | 작업공간 식별자, 기본 키 |
 | `name` | `text` | 불가 | 작업공간 이름, 1~200자 |
 | `created_by_subject` | `text` | 불가 | 생성한 OIDC subject |
+| `status` | `text` | 불가 | `active`, `pending_deletion`, `deleted` |
+| `deletion_request_id` | `text` | 가능 | 현재 또는 완료 삭제 요청 식별자 |
+| `deleted_at` | `timestamptz` | 가능 | 주 저장소 삭제 완료 시각 |
 | `created_at` | `timestamptz` | 불가 | 생성 시각 |
 | `updated_at` | `timestamptz` | 불가 | 마지막 변경 시각 |
 
-작업공간 생성과 최초 Owner Membership은 하나의 데이터베이스 트랜잭션으로 저장한다.
+작업공간 생성과 최초 Owner Membership은 하나의 데이터베이스 트랜잭션으로 저장한다. 삭제 상태 CHECK는 Active에는 삭제 필드가 없고 Pending에는 요청 ID만, Deleted에는 요청 ID와 완료 시각이 모두 있도록 강제한다.
 
 ### 3.3 `workspace_memberships`
 
@@ -230,6 +385,12 @@ erDiagram
 - 작업공간 삭제 시 멤버십 삭제: `ON DELETE CASCADE`
 - 역할값 CHECK
 - 사용자별 작업공간 조회: `(subject, updated_at DESC)`
+
+### 3.3.1 `workspace_deletion_requests`, `workspace_deletion_objects`
+
+삭제 요청 원장은 작업공간·정책 버전, 요청 주체 SHA-256, 대상/보존 집계 JSON, 보존 예외 JSON, 유예 시각과 상태별 시도·실패·완료 필드를 저장한다. CHECK는 `scheduled`, `executing`, `failed`, `completed`, `cancelled` 각 상태에 필요한 필드를 강제한다. 부분 유일 인덱스는 작업공간당 `scheduled|executing|failed` 요청 하나만 허용한다.
+
+객체 원장은 `(workspace_id, request_id, store_kind, object_key)`를 기본 키로 사용한다. `retain` 결정은 보존 사유와 `retained` 상태가 반드시 필요하고 시도할 수 없다. `delete` 결정은 `pending|failed|deleted`와 시도 횟수·오류 조합을 검사한다. 요청 복합 외래 키, due 인덱스와 두 테이블의 `ENABLE/FORCE RLS`를 적용한다. 내부 객체 key는 삭제 API 응답에 노출하지 않는다.
 
 ### 3.4 `works`
 
@@ -387,6 +548,60 @@ erDiagram
 
 규칙 수정도 같은 중복 제약과 작업공간 RLS를 통과한다. 소급 판정은 별도 요청에서 일치하는 `pending` 탐지만 `authorized`로 조건부 갱신하고, 성공한 행에 대해서만 `detection.reviewed` Outbox 이벤트를 같은 트랜잭션에 기록한다. 규칙 축소·삭제는 이미 승인된 탐지 판정을 자동으로 되돌리지 않는다.
 
+### 3.7.1 `licenses`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 라이선스 식별자 |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자 |
+| `work_id` | `text` | 불가 | 대상 작품 |
+| `buyer_name` | `text` | 불가 | 구매자 또는 이용자 이름, 최대 200자 |
+| `buyer_email` | `text` | 가능 | 정규화된 구매자 이메일 |
+| `external_reference` | `text` | 가능 | 외부 계약·결제 참조, 최대 500자 |
+| `status` | `text` | 불가 | `draft`, `issued`, `accepted`, `revoked` |
+| `terms` | `jsonb` | 불가 | 구조화 이용·지역·금액·결제·크레딧 조건 스냅샷 |
+| `valid_from` | `timestamptz` | 불가 | 유효기간 시작, 포함 경계 |
+| `valid_until` | `timestamptz` | 불가 | 유효기간 종료, 제외 경계 |
+| `revision_number` | `integer` | 불가 | 문서 리비전, 현재 생성값 1 |
+| `created_by_subject` | `text` | 불가 | Draft 생성 주체 |
+| `issued_at`, `issued_by_subject` | `timestamptz`, `text` | 가능 | 발급 시각과 수행 주체 |
+| `accepted_at`, `accepted_by_subject` | `timestamptz`, `text` | 가능 | 수락 시각과 수행 주체 |
+| `revoked_at`, `revoked_by_subject` | `timestamptz`, `text` | 가능 | 취소 시각과 수행 주체 |
+| `revocation_reason` | `text` | 가능 | 취소 근거, 최대 2,000자 |
+| `created_at` | `timestamptz` | 불가 | 생성 시각 |
+| `updated_at` | `timestamptz` | 불가 | 마지막 상태 변경 시각 |
+
+`valid_until > valid_from`, 양의 리비전, 상태값과 수행 시각·주체 쌍을 CHECK로 검증한다. 작품 복합 외래 키는 다른 작업공간 작품과의 연결을 차단하고 작품 삭제 시 라이선스를 함께 제거한다. Accepted 유효기간 조회를 위한 부분 인덱스와 작업공간·작품별 최근 변경 인덱스를 둔다. 저장소의 충돌 갱신은 상태·상태 감사 필드만 변경해 최초 조건·기간·구매자·도메인 스냅샷을 덮어쓰지 않는다.
+
+### 3.7.2 `license_domains`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자, 복합 기본 키 |
+| `license_id` | `text` | 불가 | 연결 라이선스, 복합 기본 키 |
+| `domain` | `text` | 불가 | 소문자 정규화 hostname, 복합 기본 키 |
+| `include_subdomains` | `boolean` | 불가 | 명시적 하위 도메인 포함 여부, 복합 기본 키 |
+
+라이선스와의 복합 외래 키에 `ON DELETE CASCADE`를 적용한다. `(workspace_id, domain, license_id)` 인덱스는 탐지 승인 후보 조회를 지원한다. 자동 승인은 연결 라이선스가 `accepted`이고 조회 시각이 `[valid_from, valid_until)` 안에 있을 때만 적용한다.
+
+### 3.7.3 `license_documents`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 불변 문서 식별자 |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자 |
+| `license_id` | `text` | 불가 | 발급 대상 라이선스 |
+| `work_id` | `text` | 불가 | 발급 시점 작품 |
+| `license_revision_number` | `integer` | 불가 | 고정한 라이선스 리비전 |
+| `license_snapshot` | `jsonb` | 불가 | 조건·도메인·상태·발급/수락 기록 전체 |
+| `work_snapshot` | `jsonb` | 불가 | 작품 제목·설명·상태 전체 |
+| `renderer_version` | `text` | 불가 | 결정적 PDF 렌더러 버전 |
+| `document_sha256` | `text` | 불가 | 최초 PDF의 64자리 소문자 SHA-256 |
+| `created_by_subject` | `text` | 불가 | 문서 생성 주체 |
+| `created_at` | `timestamptz` | 불가 | 문서 생성 시각 |
+
+`(workspace_id, license_id, license_revision_number)` 유일 제약으로 재시도와 동시 요청을 멱등 처리한다. 라이선스·작품 복합 외래 키와 JSONB 내부 ID·작업공간·리비전 CHECK가 다른 자료의 혼입을 막으며 snapshot 상태는 `issued|accepted`만 허용한다. 모든 UPDATE를 거부하는 trigger, `ENABLE/FORCE RLS`와 리비전별 최신 조회 인덱스를 적용한다. 다운로드 시 저장 스냅샷을 재렌더해 `document_sha256`과 비교한다.
+
 ### 3.8 `rights_cases`
 
 | 컬럼 | 형식 | Null | 설명 |
@@ -452,13 +667,96 @@ erDiagram
 
 `from_status`와 `to_status`의 허용 상태값 및 상태 전이 규칙은 현재 도메인 계층에서 검증한다. 데이터베이스에는 두 컬럼의 상태값 CHECK가 아직 없다.
 
-### 3.10 `outbox_events`
+### 3.10 `case_captures`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 캡처 요청 식별자, 기본 키 |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자 |
+| `case_id` | `text` | 불가 | 캡처 대상 사건 |
+| `source_url` | `text` | 불가 | fragment를 제거한 HTTP·HTTPS 대상 URL |
+| `version_number` | `integer` | 불가 | 같은 사건·URL 안에서 1부터 증가하는 버전 |
+| `status` | `text` | 불가 | `requested`, `captured`, `failed` |
+| `requested_by_subject` | `text` | 불가 | 요청한 인증 주체 |
+| `requested_at` | `timestamptz` | 불가 | 요청 시각 |
+| `final_url` | `text` | 가능 | 리디렉션을 모두 적용한 성공 URL |
+| `http_status` | `integer` | 가능 | 성공한 2xx 상태 |
+| `content_type` | `text` | 가능 | 허용된 응답 media type |
+| `size_bytes` | `bigint` | 가능 | 저장 응답 바이트 크기 |
+| `sha256` | `text` | 가능 | 저장 바이트 SHA-256 |
+| `object_key` | `text` | 가능 | 비공개 S3 내부 위치 |
+| `captured_at` | `timestamptz` | 가능 | 성공 수집 시각 |
+| `completed_at` | `timestamptz` | 가능 | 성공 또는 실패 종결 시각 |
+| `error_code`, `error_message` | `text` | 가능 | 예상된 수집 실패 코드와 안전한 설명 |
+| `updated_at` | `timestamptz` | 불가 | 마지막 허용 전이 시각 |
+
+`(workspace_id, case_id, source_url, version_number)` 유일 제약과 transaction advisory lock이 동시 요청의 버전 순서를 보장한다. 상태별 CHECK는 대기 행에 결과가 없고, 성공 행에는 최종 URL·2xx·형식·크기·해시·object key·시각이 모두 있으며, 실패 행에는 성공 자료 대신 오류와 완료 시각만 있도록 강제한다.
+
+trigger는 요청 식별 정보 변경과 종결 행의 UPDATE를 거부하며 `requested → captured|failed`만 허용한다. 사건 복합 외래 키, 사건별 최신 요청 인덱스와 작업공간 RLS를 적용한다. 요청·종결 상태와 각 Outbox 이벤트는 같은 트랜잭션에 저장한다.
+
+### 3.11 `case_evidence_attachments`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 첨부 식별자, 기본 키 |
+| `workspace_id`, `case_id` | `text` | 불가 | 소유 작업공간과 사건 |
+| `version_number` | `integer` | 불가 | 사건 안에서 1부터 증가하는 제출 버전 |
+| `file_name`, `note` | `text` | 이름 불가 | 사용자 파일명과 선택 메모 |
+| `content_type`, `detected_content_type` | `text` | 선언 불가 | 선언 MIME과 magic bytes 판별 MIME |
+| `expected_size_bytes`, `actual_size_bytes` | `bigint` | 예상 불가 | 선언·실제 크기 |
+| `client_sha256`, `sha256` | `text` | client 불가 | 선언·서버 계산 SHA-256 |
+| `upload_object_key` | `text` | 불가 | 격리 객체 내부 key |
+| `evidence_object_key` | `text` | 가능 | 검증 뒤 content-addressed 불변 key |
+| `status` | `text` | 불가 | `pending_upload`, `quarantined`, `verified`, `available`, `rejected` |
+| `failure_code` | `text` | 가능 | 만료·무결성·시그니처·악성·구조 실패 |
+| `created_by_subject` | `text` | 불가 | 제출 인증 주체 |
+| 검사·저장 시각/처리기 | `timestamptz`, `text` | 상태별 | 수신·악성 검사·형식 검사·증거 저장 이력 |
+
+`(workspace_id, case_id, version_number)` 유일성과 advisory lock이 동시 제출의 순서를 보장한다. 상태별 CHECK는 각 단계에 필요한 실바이트 검사·악성 검사·형식 검사·불변 key가 완전하게 존재하도록 강제한다. trigger는 요청과 완료된 검사 결과를 불변으로 만들고 허용된 순방향 전이만 허용하며 `available`·`rejected` UPDATE를 거부한다. 사건 복합 외래 키, 사건별 최신 버전 인덱스와 작업공간 RLS를 적용한다.
+
+### 3.12 `case_responses`
+
+`case_responses`는 사건과 대응 유형을 연결하고 현재 리비전 번호와 `draft|approved` 상태를 보존한다. 승인 상태에는 승인 리비전 번호가 현재 리비전과 같고 승인 주체·시각이 모두 있어야 한다. 초안 상태에는 승인 필드가 모두 없어야 한다. trigger는 identity 변경과 리비전 건너뛰기를 거부하고 `draft → approved` 또는 다음 리비전 추가에 따른 `draft` 복귀만 허용한다.
+
+### 3.13 `case_response_revisions`
+
+복합 기본 키 `(workspace_id, response_id, revision_number)` 아래 채널, 수신자 이름·주소, 제목, 본문, 생성 주체·시각을 저장한다. 대응 문서 복합 외래 키와 `ON DELETE CASCADE`를 적용하되 일반 UPDATE는 불변성 trigger가 전부 거부한다. 수정은 항상 다음 번호의 새 행으로 추가된다.
+
+### 3.14 대응 발송·수신 원장
+
+`case_response_deliveries`는 `(workspace_id, response_id, idempotency_key)`를 유일하게 유지하고 승인 리비전 JSON, 승인 주체·시각, 공급자, message ID, 시도 횟수와 상태별 시각·실패 정보를 저장한다. JSON 내부 `revisionNumber`는 별도 승인 리비전 번호와 일치해야 한다. 공급자 message ID가 있으면 `(workspace_id, provider, provider_message_id)` 부분 유일 인덱스로 중복을 막는다.
+
+상태 CHECK는 `sending`에 공급자 결과가 없고 `submitted` 이후에만 message ID·제출 시각이 존재하도록 한다. trigger는 승인 스냅샷과 identity를 불변으로 만들며 `sending → submitted|failed`, `submitted → delivered|bounced|failed`, `failed → sending` 재시도만 허용한다. 재시도는 시도 횟수를 정확히 1 증가시키고 이전 결과 필드를 비워야 한다.
+
+`case_response_delivery_provider_events`의 복합 기본 키 `(workspace_id, delivery_id, provider_event_id)`는 공급자 callback을 멱등 처리한다. `case_response_inbound_responses`는 `(workspace_id, delivery_id, idempotency_key)` 유일성과 수신자 필드 길이·채널 CHECK를 적용한다. 두 원장 모두 UPDATE trigger가 모든 수정을 거부한다. 세 테이블에는 `ENABLE/FORCE ROW LEVEL SECURITY`와 작업공간 격리 정책을 적용한다.
+
+### 3.15 `evidence_packages`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 패키지 식별자, 기본 키 |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자 |
+| `case_id` | `text` | 불가 | 스냅샷 대상 사건 |
+| `work_id` | `text` | 불가 | 스냅샷 대상 작품 |
+| `manifest` | `jsonb` | 불가 | 작품·파일·탐지·사건·라이선스 시점 스냅샷 |
+| `manifest_sha256` | `text` | 불가 | canonical manifest의 64자리 소문자 SHA-256 |
+| `signature_algorithm` | `text` | 불가 | 현재 `hmac-sha256` |
+| `signing_key_id` | `text` | 불가 | 서명·검증 키 버전 식별자 |
+| `signature` | `text` | 불가 | 64자리 소문자 HMAC-SHA-256 |
+| `created_by_subject` | `text` | 불가 | 패키지 생성을 요청한 인증 주체 |
+| `created_at` | `timestamptz` | 불가 | manifest 생성 시각 |
+
+manifest는 JSON 객체여야 하며 내부 `packageId`, `workspaceId`, 사건·작품 ID와 `schemaVersion: 1`이 행의 연결 정보와 일치해야 한다. 사건·작품 복합 외래 키는 다른 작업공간 자료의 혼합을 차단한다. `(workspace_id, case_id, created_at DESC, id DESC)` 인덱스로 사건별 최신 스냅샷을 결정적으로 조회한다.
+
+`ENABLE/FORCE ROW LEVEL SECURITY`와 작업공간 정책을 적용한다. UPDATE trigger는 manifest·해시·서명뿐 아니라 행의 모든 수정을 거부한다. 삭제는 향후 보존·파기 정책이 명시적으로 수행할 수 있도록 외래 키 cascade 경계에 남겨 둔다. 생성과 `evidence.package.created` Outbox 이벤트는 같은 트랜잭션에 저장하며 JSON·CSV·PDF 다운로드 요청은 별도 `evidence.package.downloaded` 이벤트로 기록한다.
+
+### 3.16 `outbox_events`
 
 | 컬럼 | 형식 | Null | 기본값 | 설명 |
 | --- | --- | --- | --- | --- |
 | `id` | `text` | 불가 | 없음 | 이벤트 식별자, 기본 키와 멱등 키 |
 | `workspace_id` | `text` | 불가 | 없음 | 이벤트 소유 작업공간 |
-| `aggregate_type` | `text` | 불가 | 없음 | `work`, `detection`, `case`, `vault_file` |
+| `aggregate_type` | `text` | 불가 | 없음 | `work`, `detection`, `case`, `case_capture`, `case_evidence_attachment`, `case_response`, `case_response_delivery`, `vault_file`, `license`, `license_document`, `evidence_package`, `workspace_deletion` |
 | `aggregate_id` | `text` | 불가 | 없음 | 이벤트를 발생시킨 aggregate |
 | `event_type` | `text` | 불가 | 없음 | 버전과 함께 해석할 이벤트 이름 |
 | `version` | `integer` | 불가 | 없음 | 이벤트 계약 버전, 1 이상 |
@@ -483,7 +781,7 @@ erDiagram
 
 `aggregate_id`는 여러 업무 테이블을 가리키는 다형 참조이므로 외래 키를 두지 않는다. 도메인 서비스와 동일 트랜잭션의 저장소 어댑터가 연결 일관성을 보장한다.
 
-### 3.11 `consumer_event_receipts`
+### 3.17 `consumer_event_receipts`
 
 | 컬럼 | 형식 | Null | 기본값 | 설명 |
 | --- | --- | --- | --- | --- |
@@ -508,7 +806,7 @@ erDiagram
 
 완료된 이벤트가 다시 전달되면 handler를 실행하지 않고 SQS 메시지만 삭제한다. 처리 중 claim이 유효하면 다른 작업자는 메시지를 삭제하지 않으며, 실패 또는 임대 만료 후에는 다시 claim할 수 있다.
 
-### 3.12 `vault_files`
+### 3.17 `vault_files`
 
 | 컬럼 | 형식 | Null | 설명 |
 | --- | --- | --- | --- |
@@ -563,9 +861,9 @@ erDiagram
 
 무결성 검증 파일은 악성 파일 검사 전까지 `quarantined`, clean 판정 후 `verified`로 유지한다. 허용된 PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF 제한 검사까지 통과하면 `validated`다. 원본을 불변 key로 승격하고 지원 raster, PDF 첫 페이지 또는 8-bit RGB·Gray·Indexed PSD composite의 WebP 파생본까지 저장하면 `available`이 된다. PSD renderer 정책 밖의 정상 파일은 승격 뒤에도 `validated`를 유지한다. 기존 배포에서 남은 `verified` 상태는 같은 트랜잭션에 저장된 `vault.file.verified` Outbox 이력을 이용해 backfill한다. source·파생본 object key는 API 응답에 포함하지 않는다.
 
-### 3.13 작업공간 RLS 정책
+### 3.18 작업공간 RLS 정책
 
-`works`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `detections`, `rights_cases`, `case_timeline_events`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `licenses`, `license_domains`, `license_documents`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -633,6 +931,21 @@ stateDiagram-v2
 
 스토리지·ClamAV 장애는 상태를 바꾸지 않고 `quarantined`, 형식 검사 스트림 장애는 `verified`에서 Inbox·SQS 재시도를 기다린다. source copy·파생본 처리 장애는 `validated`에 머물며, source 승격까지 성공했다면 불변 key 기록을 보존한 채 재시도한다.
 
+### 4.4 라이선스
+
+```mermaid
+stateDiagram-v2
+    [*] --> draft
+    draft --> issued
+    issued --> accepted
+    draft --> revoked
+    issued --> revoked
+    accepted --> revoked
+    revoked --> [*]
+```
+
+같은 상태 요청은 멱등 처리한다. Accepted 계약의 `scheduled`, `active`, `expired`는 저장 상태가 아니라 현재 시각과 유효기간으로 계산한다. 발급·수락·취소 때 상태와 수행 주체를 같은 트랜잭션에 저장하고 실제 변경에만 Outbox 이벤트를 추가한다.
+
 ## 5. 애플리케이션 매핑
 
 | 데이터베이스 | API·도메인 |
@@ -640,6 +953,9 @@ stateDiagram-v2
 | `workspace_id` | `workspaceId` |
 | `work_id` | `workId` |
 | `detection_id` | `detectionId` |
+| `license_id` | `licenseId` |
+| `valid_from`, `valid_until` | `validFrom`, `validUntil` ISO 8601 문자열 |
+| `revision_number` | `revisionNumber` |
 | `idempotency_key` | `idempotencyKey` |
 | `attempt_count` | `attemptCount` |
 | `source_url` | `sourceUrl` |
@@ -676,6 +992,15 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 18 | `018_monitoring_provider_calls` | 실행별 공급자 요청 단위·상태 원장과 RLS |
 | 19 | `019_monitoring_provider_pricing` | 호출 시점 단가 버전·통화·마이크로 단가 스냅샷 |
 | 20 | `020_monitoring_provider_billing` | 호출별 불변 청구 대조·수행 주체·확정 금액과 RLS |
+| 21 | `021_licenses` | 구조화 라이선스·허용 도메인, 작품 복합 외래 키·유효기간·감사 제약과 RLS |
+| 22 | `022_license_outbox_aggregate` | Outbox aggregate CHECK에 `license` 추가 |
+| 23 | `023_evidence_packages` | 서명 manifest, 사건·작품 연결, 불변성 trigger, RLS와 증거 Outbox aggregate |
+| 24 | `024_case_captures` | URL별 캡처 버전·종결 결과·전이 trigger·RLS와 캡처 Outbox aggregate |
+| 25 | `025_case_evidence_attachments` | 사건별 사용자 첨부 버전·격리/검사/불변 저장 상태·전이 trigger·RLS와 Outbox aggregate |
+| 26 | `026_case_responses` | 대응 문서·추가 전용 리비전, 정확한 승인 전이·불변성 trigger·RLS와 Outbox aggregate |
+| 27 | `027_license_documents` | 리비전별 불변 라이선스·작품 스냅샷, PDF SHA-256·렌더러 버전·UPDATE 차단·RLS와 Outbox aggregate |
+| 28 | `028_workspace_deletion` | 작업공간 삭제 상태, 정책·객체 원장, 활성 요청 유일성·RLS, 재시도 결과와 Outbox aggregate |
+| 29 | `029_case_response_deliveries` | 승인 리비전 발송 스냅샷, 공급자 이벤트·수신 응답 불변 원장, 전이 trigger·RLS와 Outbox aggregate |
 
 실행 방식:
 
@@ -691,6 +1016,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 ### 데이터베이스가 보장하는 항목
 
 - 다른 작업공간의 작품·탐지·사건이 외래 키로 잘못 연결되지 않음
+- 다른 작업공간의 작품·라이선스·허용 도메인이 외래 키로 잘못 연결되지 않음
 - Workspace별 OIDC subject와 역할의 유일한 Membership
 - 트랜잭션 작업공간과 다른 업무 행의 조회·변경을 RLS로 차단
 - 같은 작품의 Vault 버전·내부 object key 중복 저장 차단
@@ -701,9 +1027,22 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - `verified`와 악성 `rejected` 상태에 필요한 검사 메타데이터 강제
 - `available`에 완전한 파생본 메타데이터와 source 승격 기록 강제
 - 승격된 source와 생성된 파생본의 무결성 기록 변경 차단
+- 라이선스 조건·기간·도메인은 상태 전이 저장으로 덮어쓰지 않음
+- 라이선스 리비전별 발급 문서 중복 저장과 발급 후 모든 행 변경 차단
+- 라이선스 문서의 행 연결 정보·JSON 스냅샷·SHA-256 형식 일치 강제
+- 작업공간당 활성 삭제 요청 하나와 상태별 시도·실패·완료 필드 일관성 강제
+- 객체별 삭제/보존 결정과 시도 결과의 배타적 완전성 및 교차 작업공간 접근 차단
 - 동일 정규화 탐지 키와 동일 탐지 기반 사건의 중복 저장 방지
 - 잘못된 주요 상태값과 0 이하 발견 횟수 거부
 - 사건 타임라인의 결정적 순서
+- 사건·URL별 캡처 버전 유일성과 성공·실패 결과의 배타적 완전성
+- 캡처 요청 메타데이터와 종결 결과의 변경 차단
+- 사건별 사용자 첨부 버전 유일성과 단계별 검사 결과 완전성
+- 사용자 첨부 요청·검사 결과·불변 증거 key 변경 및 종결 상태 UPDATE 차단
+- 대응 문서 승인 리비전 일치와 편집 시 승인 필드 제거 강제
+- 이전 대응 리비전 UPDATE와 리비전 건너뛰기 차단
+- 증거 manifest의 행 식별자·작업공간·사건·작품·스키마 연결 일치
+- 증거 패키지의 SHA-256·HMAC 형식과 생성 후 UPDATE 차단
 - 업무 변경과 Outbox 이벤트의 원자적 커밋
 - 소비자 이름과 이벤트 ID 기준 완료 중복 차단
 - 참조 중인 작품·탐지·사건의 우발적 삭제 제한
@@ -719,7 +1058,12 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - 모든 업무 조회의 작업공간 조건
 - OIDC subject의 Membership과 역할 권한 검사
 - 모든 PostgreSQL 업무 트랜잭션의 로컬 `app.workspace_id` 설정
+- 증거 manifest의 canonical JSON SHA-256·HMAC 서명과 키 회전 검증
+- 증거 패키지 조회·다운로드 전 무결성 재검증
+- 캡처 대상의 공개 IP 고정·리디렉션 재검증과 응답 제한
 - 실제 저장 객체의 크기·Content-Type·SHA-256 검증
+- 사용자 첨부 magic bytes·악성·제한 형식 검사와 검증된 파일만 manifest 포함
+- 대응 문서 변경을 새 리비전으로 보존하고 승인된 정확한 리비전만 manifest 포함
 - Outbox claim 임대, 발행 완료와 지수 백오프 재시도
 - SQS 메시지 검증, 소비 claim과 완료 중복 건너뛰기
 
@@ -729,8 +1073,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - 탐지 중복 기록 경쟁 상황의 원자적 upsert
 - handler 부수 효과와 Inbox 완료 기록의 동일 트랜잭션 처리
 - DLQ redrive 운영 자동화
-- 소프트 삭제·보존 기한·파기 작업
-- Vault 파일 실제 형식·악성 여부와 공개 파생본 상태
+- 보존 예외 만료 뒤 최종 파기와 백업 물리 삭제 증명
 - 감사 로그와 관리자 접근 기록
 - 백업·복구 및 롤백 자동화
 
@@ -743,3 +1086,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - [Transactional Outbox](./transactional-outbox.md)
 - [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
 - [Vault 업로드·무결성](./vault-upload.md)
+- [서명 증거 manifest와 PDF 패키지](./evidence-packages.md)
+- [사건 공개 URL 캡처](./case-url-capture.md)
+- [사건 사용자 제출 증거 첨부](./case-evidence-attachments.md)
+- [사건 대응 문서 초안과 승인](./case-response-drafts.md)
