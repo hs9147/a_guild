@@ -34,8 +34,115 @@ const availableEvent: OutboxEvent = {
   id: "event-4",
   type: "vault.file.available",
 };
+const captureRequestedEvent: OutboxEvent = {
+  aggregateId: "capture-1",
+  aggregateType: "case_capture",
+  id: "event-capture-1",
+  occurredAt: "2026-08-01T00:00:00.000Z",
+  payload: { caseId: "case-1" },
+  type: "case.capture.requested",
+  version: 1,
+  workspaceId: "workspace-1",
+};
+const attachmentQuarantinedEvent: OutboxEvent = {
+  aggregateId: "attachment-1",
+  aggregateType: "case_evidence_attachment",
+  id: "event-attachment-1",
+  occurredAt: "2026-08-01T00:00:00.000Z",
+  payload: { caseId: "case-1" },
+  type: "case.evidence.attachment.quarantined",
+  version: 1,
+  workspaceId: "workspace-1",
+};
+const attachmentVerifiedEvent: OutboxEvent = {
+  ...attachmentQuarantinedEvent,
+  id: "event-attachment-2",
+  type: "case.evidence.attachment.verified",
+};
 
 describe("createIntegrationEventHandler", () => {
+  it("routes capture requests to the URL capture service", async () => {
+    const execute = vi.fn(async () => ({
+      caseId: "case-1",
+      id: "capture-1",
+      requestedAt: "2026-08-01T00:00:00.000Z",
+      requestedBySubject: "artist-1",
+      sourceUrl: "https://public.example.org/",
+      status: "captured" as const,
+      updatedAt: "2026-08-01T00:01:00.000Z",
+      versionNumber: 1,
+      workspaceId: "workspace-1",
+    }));
+    const log = vi.fn();
+    const handler = createIntegrationEventHandler({
+      caseCaptureService: { execute },
+      log,
+    });
+
+    await handler(captureRequestedEvent);
+
+    expect(execute).toHaveBeenCalledWith("workspace-1", "capture-1");
+    expect(log).toHaveBeenCalledWith({
+      captureId: "capture-1",
+      event: "case_capture_processed",
+      status: "captured",
+      workspaceId: "workspace-1",
+    });
+  });
+
+  it("fails safely when URL capture processing is not configured", async () => {
+    await expect(
+      createIntegrationEventHandler()(captureRequestedEvent),
+    ).rejects.toThrow("URL 캡처 처리기가 구성되지 않았습니다.");
+  });
+
+  it("routes quarantined case evidence to malware scanning", async () => {
+    const scan = vi.fn(async () => attachment("verified"));
+    const log = vi.fn();
+    const handler = createIntegrationEventHandler({
+      caseEvidenceMalwareScanService: { scan },
+      log,
+    });
+    await handler(attachmentQuarantinedEvent);
+    expect(scan).toHaveBeenCalledWith("workspace-1", "attachment-1");
+    expect(log).toHaveBeenCalledWith({
+      attachmentId: "attachment-1",
+      event: "case_evidence_malware_scan_completed",
+      status: "verified",
+      workspaceId: "workspace-1",
+    });
+  });
+
+  it("routes verified case evidence to format validation", async () => {
+    const validate = vi.fn(async () => attachment("available"));
+    const log = vi.fn();
+    const handler = createIntegrationEventHandler({
+      caseEvidenceFormatValidationService: { validate },
+      log,
+    });
+    await handler(attachmentVerifiedEvent);
+    expect(validate).toHaveBeenCalledWith(
+      "workspace-1",
+      "attachment-1",
+    );
+    expect(log).toHaveBeenCalledWith({
+      attachmentId: "attachment-1",
+      event: "case_evidence_format_validation_completed",
+      status: "available",
+      workspaceId: "workspace-1",
+    });
+  });
+
+  it("fails safely when case evidence processors are not configured", async () => {
+    const handler = createIntegrationEventHandler();
+    await expect(handler(attachmentQuarantinedEvent)).rejects.toThrow(
+      "악성 파일 검사기가 구성되지 않았습니다.",
+    );
+    await expect(handler(attachmentVerifiedEvent)).rejects.toThrow(
+      "형식 검사기가 구성되지 않았습니다.",
+    );
+  });
+
   it("routes quarantined Vault events to the malware scanner", async () => {
     const scan = vi.fn(async () => verifiedFile());
     const log = vi.fn();
@@ -308,6 +415,25 @@ describe("createIntegrationEventHandler", () => {
     });
   });
 });
+
+function attachment(status: "available" | "verified") {
+  return {
+    caseId: "case-1",
+    clientSha256: "a".repeat(64),
+    contentType: "image/png",
+    createdAt: "2026-08-01T00:00:00.000Z",
+    createdBySubject: "artist-1",
+    expectedSizeBytes: 10,
+    expiresAt: "2026-08-01T00:15:00.000Z",
+    fileName: "submitted.png",
+    id: "attachment-1",
+    origin: "user_submitted" as const,
+    status,
+    updatedAt: "2026-08-01T00:01:00.000Z",
+    versionNumber: 1,
+    workspaceId: "workspace-1",
+  };
+}
 
 function verifiedFile(): VaultFileSnapshot {
   return {

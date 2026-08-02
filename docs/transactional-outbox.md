@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-07-29 |
+| 기준일 | 2026-08-01 |
 | 상태 | PostgreSQL Outbox, SQS 발행·소비와 Inbox 멱등 처리 완료 |
 | 마이그레이션 | `003_transactional_outbox`, `004_event_inbox` |
 | 발행 어댑터 | 로컬 JSON Lines, 운영용 Amazon SQS |
@@ -48,15 +48,43 @@ sequenceDiagram
 | `detection.reviewed` | 사용자 판정 | `workId`, `reviewStatus` |
 | `case.created` | 의심 탐지를 사건으로 전환 | `workId`, `detectionId`, `status` |
 | `case.status.changed` | 사건 상태 전이 | `workId`, `fromStatus`, `toStatus` |
+| `case.capture.requested` | 공개 URL의 새 캡처 버전 요청 | `caseId` |
+| `case.capture.completed` | 제한 응답 저장과 SHA-256 기록 완료 | `caseId`, `contentType`, `sizeBytes`, `sha256` |
+| `case.capture.failed` | 네트워크·HTTP·정책 수집 실패 종결 | `caseId`, `errorCode` |
+| `case.evidence.attachment.created` | 사건 첨부 업로드 세션·버전 생성 | `caseId` |
+| `case.evidence.attachment.quarantined` | 실바이트 크기·MIME·SHA·signature 검증 통과 | `caseId` |
+| `case.evidence.attachment.verified` | 첨부 ClamAV 검사 통과 | `caseId` |
+| `case.evidence.attachment.available` | 제한 형식 검사와 불변 복사 완료 | `caseId`, `formatValidator` |
+| `case.evidence.attachment.rejected` | 만료·무결성·악성·구조 검사 실패 | `caseId`, `failureCode` |
+| `case.response.created` | 최초 대응 초안 생성 | `caseId`, `responseType`, `revisionNumber` |
+| `case.response.revised` | 변경 내용의 새 리비전 추가 | `caseId`, `revisionNumber` |
+| `case.response.approved` | 현재 리비전 명시 승인 | `caseId`, `revisionNumber` |
+| `case.response.delivery.requested` | 승인 스냅샷의 신규 발송 또는 실패 재시도 | `caseId`, `responseId`, `revisionNumber`, `attempts` |
+| `case.response.delivery.submitted` | 공급자 message ID와 제출 시각 기록 | `caseId`, `responseId`, `provider`, `providerMessageId` |
+| `case.response.delivery.delivered` | 공급자 전달 완료 결과 | `caseId`, `responseId`, `status` |
+| `case.response.delivery.bounced` | 공급자 반송 결과 | `caseId`, `responseId`, `status` |
+| `case.response.delivery.failed` | 호출 또는 제출 뒤 실패 | `caseId`, `responseId`, `failureCode`, `attempts` |
+| `case.response.inbound.recorded` | 발송에 연결된 외부 응답 기록 | `caseId`, `responseId`, `inboundResponseId`, `receivedAt` |
+| `license.created` | 구조화 라이선스 Draft 생성 | `workId`, `revisionNumber`, `status` |
+| `license.status.changed` | 라이선스 발급·수락·취소 | `workId`, `fromStatus`, `toStatus` |
+| `license.document.created` | 라이선스 리비전의 불변 PDF 스냅샷 생성 | `licenseId`, `workId`, `licenseRevisionNumber`, `documentSha256` |
+| `license.document.downloaded` | 재현 SHA 검증을 통과한 PDF 다운로드 | `licenseId`, `downloadedBySubject`, `documentSha256` |
+| `workspace.deletion.requested` | 보존 정책과 유예 시각 고정 | `deletableObjects`, `retainedObjects`, `scheduledFor` |
+| `workspace.deletion.started` | 객체 삭제·DB 정리 시도 시작 | `attempt` |
+| `workspace.deletion.failed` | 재실행 가능한 삭제 실패 | `attempt` |
+| `workspace.deletion.cancelled` | 유예 또는 실패 요청 취소 | 없음 |
+| `workspace.deletion.completed` | 비보존 삭제·접근 제거 완료 | `retainedObjects`, `retainedWorks` |
+| `evidence.package.created` | 사건 기록의 불변 manifest 생성 | `caseId`, `workId`, `manifestSha256` |
+| `evidence.package.downloaded` | JSON·CSV·PDF 다운로드 요청 | `format`, `downloadedBySubject`, `manifestSha256` |
 
-이벤트에는 사용자 메모, 작품 제목과 발견 URL을 넣지 않는다. 후속 소비자가 필요하면 `workspaceId`, aggregate 유형과 ID로 권한을 확인한 뒤 원본 데이터를 조회한다.
+이벤트에는 사용자 메모, 작품 제목, 구매자 개인정보와 발견 URL을 넣지 않는다. 후속 소비자가 필요하면 `workspaceId`, aggregate 유형과 ID로 권한을 확인한 뒤 원본 데이터를 조회한다.
 
 ## 원자성 경계
 
-도메인 서비스가 aggregate와 이벤트를 저장소의 단일 `save` 호출에 전달한다. PostgreSQL 작품·Vault·탐지·사건 저장소는 다음 작업을 하나의 트랜잭션으로 실행한다.
+도메인 서비스가 aggregate와 이벤트를 저장소의 단일 `save` 호출에 전달한다. PostgreSQL 작품·Vault·탐지·사건·캡처·사용자 첨부·대응 문서·발송/수신·라이선스·라이선스 문서·증거 저장소는 다음 작업을 하나의 트랜잭션으로 실행한다.
 
 1. 업무 레코드 insert 또는 update
-2. 사건이면 신규 타임라인 이벤트 insert
+2. 사건이면 신규 타임라인, 캡처·사용자 첨부 요청이면 advisory lock 기반 다음 버전, 라이선스면 허용 도메인 insert, 라이선스 문서면 리비전별 유일성 확인
 3. Outbox 이벤트 insert
 4. commit
 
@@ -260,6 +288,7 @@ Inbox receipt는 정상적인 완료 후 중복 전달을 차단한다. handler�
 - Vault 이미지 `validated`·구조 `rejected` 상태와 후속 이벤트 원자 저장
 - Vault source 승격·WebP 파생본 `available`과 후속 이벤트 원자 저장
 - source·파생본 S3 checksum·KMS 명령과 publication 재전달 멱등성
+- URL 캡처 요청·성공·실패 이벤트와 종결 상태의 원자 저장, Worker 재전달 멱등성
 - Vault handler 실패 시 SQS 잔류와 Inbox attempts 재시도
 - 이벤트 claim과 `published_at` 완료 기록
 - Outbox insert 실패 시 aggregate insert도 rollback

@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-07-28 |
-| 대상 | Workspace, Membership, 작품, Vault, 탐지, 사건, Outbox, Inbox, RLS |
+| 기준일 | 2026-08-01 |
+| 대상 | Workspace·삭제 원장, Membership, 작품, Vault, 탐지, 사건, 캡처, 사용자 증거 첨부, 대응 문서·발송·수신, 라이선스·발급 문서, 증거 패키지, Outbox, Inbox, RLS |
 | 드라이버 | node-postgres |
 | 로컬 버전 | PostgreSQL 17 |
 
@@ -51,6 +51,11 @@ flowchart LR
 - 업무 저장소는 트랜잭션마다 `app.workspace_id`를 설정하고 PostgreSQL RLS를 통과해야 한다.
 - Vault 파일 상태와 격리·악성 검사 결과 이벤트는 한 트랜잭션으로 저장한다.
 - Vault source 승격·파생본 메타데이터와 `available` 이벤트를 원자 저장하고, 기록 뒤 trigger로 무결성 필드 변경을 차단한다.
+- 사건 사용자 첨부의 버전 할당·격리·악성/형식 검사·불변 저장과 각 이벤트를 단계별 단일 트랜잭션으로 보존한다.
+- 사건 대응 문서의 다음 리비전 추가·승인 전이와 Outbox 이벤트를 원자 저장하고 이전 리비전 UPDATE를 차단한다.
+- 승인 대응 발송은 정확한 승인 리비전을 복제해 고정하고, 공급자 이벤트 ID·수신 멱등 키를 원자 확보한 뒤 상태·Outbox를 저장한다.
+- 라이선스 리비전별 문서 스냅샷·렌더러 버전·PDF SHA-256과 생성 이벤트를 원자 저장하고 모든 문서 UPDATE를 차단한다.
+- 삭제 정책·객체 원장은 재시도 상태를 보존하고 완료 트랜잭션에서 비보존 행·Membership 정리, Workspace tombstone과 Outbox 이벤트를 함께 커밋한다.
 
 ## 마이그레이션
 
@@ -76,6 +81,22 @@ flowchart LR
 11. `011_vault_format_validation`: 형식 검사 메타데이터, `validated` 상태와 구조 실패 제약
 12. `012_vault_format_backfill`: verified Outbox 이력 backfill용 부분 인덱스
 13. `013_vault_publication`: source·파생본 기록, `available`, 불변성 trigger와 validated backfill 인덱스
+14. `014_monitoring_runs`: 작품별 탐지 실행 ledger와 RLS
+15. `015_monitoring_run_concurrency`: 작품·공급자 단일 running claim
+16. `016_monitoring_allowlist`: 작업공간·작품 허용 도메인과 RLS
+17. `017_monitoring_run_history`: 최근 실행 조회 인덱스
+18. `018_monitoring_provider_calls`: 공급자 요청 단위 원장과 RLS
+19. `019_monitoring_provider_pricing`: 호출 시점 단가 스냅샷
+20. `020_monitoring_provider_billing`: 불변 청구 대조 원장과 RLS
+21. `021_licenses`: 구조화 라이선스·허용 도메인·상태 감사와 RLS
+22. `022_license_outbox_aggregate`: 라이선스 Outbox aggregate 제약
+23. `023_evidence_packages`: 서명 manifest, 불변성 trigger, 사건 조회 인덱스, RLS와 증거 Outbox aggregate
+24. `024_case_captures`: URL별 캡처 버전, 종결 상태 제약·불변 전이 trigger, RLS와 캡처 Outbox aggregate
+25. `025_case_evidence_attachments`: 사건별 첨부 버전, 격리·검사·불변 저장 제약과 전이 trigger, RLS·Outbox aggregate
+26. `026_case_responses`: 대응 문서·불변 리비전, 정확한 승인 전이 trigger, RLS·Outbox aggregate
+27. `027_license_documents`: 라이선스·작품 불변 발급 스냅샷, PDF SHA-256·렌더러 버전, UPDATE 차단, RLS·Outbox aggregate
+28. `028_workspace_deletion`: 작업공간 삭제 상태, 정책·객체 실행 원장, 활성 요청 유일성, RLS와 삭제 Outbox aggregate
+29. `029_case_response_deliveries`: 승인 리비전 발송, 공급자 결과 멱등 원장, 불변 수신 응답, 전이 trigger·RLS와 Outbox aggregate
 
 ## 로컬 실행
 
@@ -104,11 +125,11 @@ TEST_DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_g
 pnpm test:postgres
 ```
 
-통합 테스트는 핵심 권리 흐름, Outbox·Inbox, Workspace·Membership에 더해 Vault 파일 버전·SHA-256·판별 MIME·악성 검사·source 승격·파생본 결과·이벤트의 round trip, publication 불변성 trigger와 업무·Vault RLS 교차 테넌트 차단을 검증한다.
+통합 테스트는 핵심 권리 흐름, Outbox·Inbox, Workspace·Membership에 더해 Vault·사건 첨부 검사, 대응 문서 리비전·승인·발송/수신 원장, 라이선스 PDF, 정책 삭제의 계약 보존·비보존 행 정리·tombstone·이벤트 round trip, 불변성 trigger와 RLS 교차 테넌트 차단을 검증한다.
 
 ## RLS 런타임 요구사항
 
-`works`, `vault_files`, `detections`, `rights_cases`, `case_timeline_events`에 RLS가 활성화되어 있다. 각 저장소는 `BEGIN` 직후 다음 값을 트랜잭션 로컬로 설정한다.
+모든 작업공간 업무 테이블(`works`, `vault_files`, `licenses`, `license_documents`, `detections`, 사건·증거 테이블 등)에 RLS가 활성화되어 있다. 각 저장소는 `BEGIN` 직후 다음 값을 트랜잭션 로컬로 설정한다.
 
 ```sql
 SELECT set_config('app.workspace_id', $1, true);

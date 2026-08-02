@@ -1,4 +1,7 @@
 import type {
+  CaseCaptureService,
+  CaseEvidenceFormatValidationService,
+  CaseEvidenceMalwareScanService,
   OutboxEvent,
   OutboxEventHandler,
   MonitoringExecutionService,
@@ -8,6 +11,15 @@ import type {
 } from "@artist-guild/domain";
 
 export interface IntegrationEventHandlerOptions {
+  caseCaptureService?: Pick<CaseCaptureService, "execute">;
+  caseEvidenceFormatValidationService?: Pick<
+    CaseEvidenceFormatValidationService,
+    "validate"
+  >;
+  caseEvidenceMalwareScanService?: Pick<
+    CaseEvidenceMalwareScanService,
+    "scan"
+  >;
   log?: (entry: Record<string, unknown>) => void;
   vaultFormatValidationService?: Pick<
     VaultFormatValidationService,
@@ -30,6 +42,80 @@ export function createIntegrationEventHandler(
   const log = options.log ?? (() => undefined);
 
   return async (event: OutboxEvent): Promise<void> => {
+    if (event.type === "case.capture.requested") {
+      if (event.aggregateType !== "case_capture") {
+        throw new Error(
+          "사건 캡처 요청 이벤트의 aggregateType이 올바르지 않습니다.",
+        );
+      }
+
+      if (!options.caseCaptureService) {
+        throw new Error("사건 URL 캡처 처리기가 구성되지 않았습니다.");
+      }
+
+      const capture = await options.caseCaptureService.execute(
+        event.workspaceId,
+        event.aggregateId,
+      );
+      log({
+        captureId: capture.id,
+        event: "case_capture_processed",
+        status: capture.status,
+        workspaceId: capture.workspaceId,
+      });
+      return;
+    }
+
+    if (event.type === "case.evidence.attachment.quarantined") {
+      if (event.aggregateType !== "case_evidence_attachment") {
+        throw new Error(
+          "사건 증거 격리 이벤트의 aggregateType이 올바르지 않습니다.",
+        );
+      }
+      if (!options.caseEvidenceMalwareScanService) {
+        throw new Error(
+          "사건 증거 악성 파일 검사기가 구성되지 않았습니다.",
+        );
+      }
+      const attachment =
+        await options.caseEvidenceMalwareScanService.scan(
+          event.workspaceId,
+          event.aggregateId,
+        );
+      log({
+        attachmentId: attachment.id,
+        event: "case_evidence_malware_scan_completed",
+        status: attachment.status,
+        workspaceId: attachment.workspaceId,
+      });
+      return;
+    }
+
+    if (event.type === "case.evidence.attachment.verified") {
+      if (event.aggregateType !== "case_evidence_attachment") {
+        throw new Error(
+          "사건 증거 검증 이벤트의 aggregateType이 올바르지 않습니다.",
+        );
+      }
+      if (!options.caseEvidenceFormatValidationService) {
+        throw new Error(
+          "사건 증거 형식 검사기가 구성되지 않았습니다.",
+        );
+      }
+      const attachment =
+        await options.caseEvidenceFormatValidationService.validate(
+          event.workspaceId,
+          event.aggregateId,
+        );
+      log({
+        attachmentId: attachment.id,
+        event: "case_evidence_format_validation_completed",
+        status: attachment.status,
+        workspaceId: attachment.workspaceId,
+      });
+      return;
+    }
+
     if (event.type === "vault.file.quarantined") {
       if (event.aggregateType !== "vault_file") {
         throw new Error(

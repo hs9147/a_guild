@@ -44,6 +44,7 @@ export interface VaultObjectStore {
   createUploadTarget(
     input: CreateVaultUploadTargetInput,
   ): Promise<VaultUploadTargetResponse>;
+  deleteObject?(objectKey: string): Promise<void>;
   inspectAndHash(objectKey: string): Promise<VaultObjectInspection>;
   putObject?(input: PutVaultObjectInput): Promise<void>;
   readObject(objectKey: string): Promise<AsyncIterable<Uint8Array>>;

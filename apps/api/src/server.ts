@@ -10,8 +10,13 @@ import { ZodError } from "zod";
 import { createAppContext, type AppContext } from "./app-context.js";
 import { HttpRequestError, toApiError } from "./http-errors.js";
 import { registerCaseRoutes } from "./modules/cases/routes.js";
+import { registerCaptureRoutes } from "./modules/captures/routes.js";
+import { registerCaseEvidenceRoutes } from "./modules/case-evidence/routes.js";
+import { registerCaseResponseRoutes } from "./modules/case-responses/routes.js";
+import { registerEvidenceRoutes } from "./modules/evidence/routes.js";
 import { registerHealthRoutes } from "./modules/health/routes.js";
 import { registerIdentityRoutes } from "./modules/identity/routes.js";
+import { registerLicenseRoutes } from "./modules/licenses/routes.js";
 import { registerMonitoringRoutes } from "./modules/monitoring/routes.js";
 import { registerVaultRoutes } from "./modules/vault/routes.js";
 import { registerWorkRoutes } from "./modules/works/routes.js";
@@ -30,9 +35,14 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
 
   registerHealthRoutes(app);
   registerIdentityRoutes(app, context);
+  registerLicenseRoutes(app, context);
   registerWorkRoutes(app, context);
   registerMonitoringRoutes(app, context);
   registerCaseRoutes(app, context);
+  registerCaptureRoutes(app, context);
+  registerCaseEvidenceRoutes(app, context);
+  registerCaseResponseRoutes(app, context);
+  registerEvidenceRoutes(app, context);
   registerVaultRoutes(app, context);
 
   app.setNotFoundHandler((request, reply) => {

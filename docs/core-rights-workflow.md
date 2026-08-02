@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-07-29 |
-| 구현 범위 | 작품 활성화 → 공개 파생본 탐지·정규화·검토 → 사건 전환·진행 |
+| 기준일 | 2026-08-01 |
+| 구현 범위 | 작품 활성화 → 공개 파생본 탐지·정규화·검토 → 사건 전환·진행 → 불변 증거 패키지 |
 | 저장 방식 | PostgreSQL 또는 개발용 인메모리 저장소 |
 
 ## 구현 목적
@@ -19,6 +19,8 @@ sequenceDiagram
     participant Work as Work Service
     participant Monitor as Monitoring Service
     participant Case as Case Service
+    participant Capture as Capture Worker
+    participant Evidence as Evidence Service
     participant Repo as Repository Ports
 
     User->>API: 작품 활성화
@@ -35,6 +37,20 @@ sequenceDiagram
     Case->>Repo: 사건과 최초 타임라인 저장
     User->>API: 사건 상태 변경
     Case->>Repo: 허용 전이와 타임라인 추가
+    User->>API: 공개 URL 캡처 요청
+    Capture->>Capture: 공개 IP 고정·응답 제한 수집
+    Capture->>Repo: 성공·실패 종결 버전과 Outbox 저장
+    User->>API: 사용자 증거 파일 제출
+    API->>Repo: 첨부 버전·격리 상태 저장
+    Capture->>Capture: 악성·형식 검사와 불변 복사
+    Capture->>Repo: available 또는 rejected 종결
+    User->>API: 대응 초안 작성·편집·승인
+    Case->>Repo: 불변 리비전과 승인 이력 저장
+    User->>API: 증거 패키지 생성
+    Evidence->>Repo: manifest·서명·Outbox 원자 저장
+    User->>API: JSON·CSV·PDF 다운로드
+    Evidence->>Evidence: 무결성 재검증
+    Evidence->>Repo: 다운로드 감사 이벤트
 ```
 
 ## 핵심 업무 규칙
@@ -74,6 +90,38 @@ sequenceDiagram
 - 외부 연락과 발송을 바로 실행하지 않으며, `검토 → 연락 준비 → 발송 → 응답 대기` 순서를 강제한다.
 - `resolved`와 `closed_no_action`은 현재 구현에서 종료 상태다.
 
+### 증거 패키지
+
+- 사건의 작품·공개 파일 메타데이터·탐지·URL 캡처·검증된 사용자 첨부·전체 타임라인·관련 라이선스를 한 시점의 manifest로 고정한다.
+- 내부 object key와 원본 파일 바이트는 기본 패키지에서 제외한다.
+- canonical JSON의 SHA-256과 서버 HMAC-SHA-256을 저장하고 모든 조회·다운로드 전에 재검증한다.
+- 기존 패키지는 수정하지 않으며 이후 상태는 새 패키지로 생성한다.
+- JSON·CSV·한글 폰트가 임베딩된 A4 PDF를 제공하고 다운로드 요청을 Outbox 이벤트로 기록한다.
+
+### 공개 URL 캡처
+
+- 사건 대상 URL 또는 지정 URL을 비동기로 수집하고 같은 URL의 재수집은 새 버전으로 추가한다.
+- HTTP·HTTPS 기본 포트만 허용하며 DNS 결과와 모든 리디렉션을 공개 IP 정책으로 다시 검증한다.
+- 응답은 실행하지 않고 허용 형식·10초·10 MiB 기본 상한 안의 원본 바이트와 SHA-256을 비공개 저장한다.
+- 예상된 네트워크·HTTP·정책 실패도 `failed` 종결 기록으로 보존한다.
+- 현재 범위는 HTTP 응답 스냅샷이며 브라우저 screenshot과 로그인 뒤 화면은 아직 지원하지 않는다.
+
+### 사용자 제출 증거
+
+- PDF·JPEG·PNG·WebP를 사건별 새 버전으로 제출하고 기본 25 MiB를 넘는 파일은 거부한다.
+- 저장된 실제 바이트의 크기·Content-Type·SHA-256·magic bytes를 검사하고 ClamAV와 제한 형식 검사를 순차 수행한다.
+- 검증 완료 바이트만 SHA-256 기반 불변 key로 승격하며 내부 key는 공개 응답과 manifest에서 제거한다.
+- `available` 첨부만 새 증거 패키지에 `user_submitted` origin으로 포함한다.
+
+### 대응 문서와 승인
+
+- 삭제 요청·출처 표시 요청·라이선스 제안 초안을 사건에 연결한다.
+- 편집은 이전 내용을 덮어쓰지 않고 다음 번호의 리비전을 추가한다.
+- 승인은 승인 주체·시각과 정확한 현재 리비전을 고정한다.
+- 승인된 문서를 다시 편집하면 승인을 제거하고 새 리비전의 재승인을 요구한다.
+- 새 발송은 `contact_prepared` 사건의 현재 승인 리비전만 허용하고 정확한 승인 스냅샷과 멱등 키를 고정한다.
+- 공급자 message ID·제출·전달·반송·실패 결과와 외부 수신 응답을 별도 원장에 기록한다. 기본 공급자는 비활성화되어 실제 운영 어댑터 주입 전에는 외부 호출하지 않는다.
+
 ## 사건 상태 전이
 
 ```mermaid
@@ -112,6 +160,20 @@ stateDiagram-v2
 | `POST` | `/v1/cases` | 의심 결과를 사건으로 전환 |
 | `GET` | `/v1/cases` | 작업공간 사건 조회 |
 | `PATCH` | `/v1/cases/{caseId}/status` | 사건 상태 변경과 타임라인 추가 |
+| `GET`, `POST` | `/v1/cases/{caseId}/captures` | URL 캡처 버전 조회·비동기 요청 |
+| `GET`, `POST` | `/v1/cases/{caseId}/evidence-attachments` | 사용자 증거 버전 조회·업로드 생성 |
+| `POST` | `/v1/case-evidence/uploads/{attachmentId}/complete` | 실바이트 검증과 격리 전이 |
+| `GET`, `POST` | `/v1/cases/{caseId}/responses` | 대응 문서 목록·초안 생성 |
+| `GET`, `PATCH` | `/v1/case-responses/{responseId}` | 대응 문서 조회·새 리비전 추가 |
+| `POST` | `/v1/case-responses/{responseId}/approve` | 현재 리비전 명시 승인 |
+| `GET`, `POST` | `/v1/case-responses/{responseId}/deliveries` | 승인 리비전 발송 원장 조회·멱등 실행 |
+| `GET` | `/v1/case-response-deliveries/{deliveryId}` | 발송 승인 스냅샷·결과 조회 |
+| `POST` | `/v1/case-response-deliveries/{deliveryId}/status` | 공급자 이벤트 결과 멱등 기록 |
+| `GET`, `POST` | `/v1/case-response-deliveries/{deliveryId}/inbound-responses` | 외부 수신 응답 조회·기록 |
+| `GET`, `POST` | `/v1/cases/{caseId}/evidence-packages` | 사건별 증거 패키지 목록·생성 |
+| `GET` | `/v1/evidence-packages/{packageId}` | 서명 manifest 상세와 무결성 검증 |
+| `GET` | `/v1/evidence-packages/{packageId}/manifest.{json,csv}` | 데이터 manifest 다운로드 |
+| `GET` | `/v1/evidence-packages/{packageId}/document.pdf` | 사람이 읽는 A4 증거 문서 다운로드 |
 
 `POST /v1/detections`는 현재 개발·통합 검증용 수집 경계다. 실제 배포에서는 인증된 워커만 호출하거나 동일한 `MonitoringService`를 영속 저장소와 직접 연결한다.
 
@@ -119,6 +181,6 @@ stateDiagram-v2
 
 1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
 2. 공급자 요청 ID·청구서 자동 가져오기와 비용·health 지표
-3. 구조화된 라이선스 구매자 대조
-4. 사건 캡처와 증거 manifest
-5. 사용자 승인 기반 대응 문서 발송
+3. 격리 브라우저 screenshot과 첨부 원본 승인 다운로드
+4. 라이선스 새 조건 리비전·갱신·만료 알림
+5. 실제 이메일·플랫폼 발송 어댑터와 webhook 서명 검증

@@ -41,6 +41,7 @@ export function createWorkspace(
       createdBySubject: subject,
       id: workspaceId,
       name,
+      status: "active",
       updatedAt: now,
     },
   };

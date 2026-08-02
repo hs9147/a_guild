@@ -6,6 +6,7 @@ import type {
 } from "@artist-guild/contracts";
 
 import {
+  DomainConflictError,
   DomainForbiddenError,
   DomainNotFoundError,
 } from "../errors.js";
@@ -55,6 +56,7 @@ export class WorkspaceService {
     subject: string,
     permission: WorkspacePermission,
   ): Promise<WorkspaceMembershipResponse> {
+    await this.requireAccessible(workspaceId);
     const membership = await this.repository.findMembership(
       workspaceId,
       subject,
@@ -70,6 +72,17 @@ export class WorkspaceService {
     }
 
     return membership;
+  }
+
+  async requireAccessible(workspaceId: string): Promise<void> {
+    const workspace = await this.repository.findById(workspaceId);
+    if (workspace && workspace.status !== "active") {
+      throw new DomainConflictError(
+        workspace.status === "pending_deletion"
+          ? "삭제 예약된 작업공간에서는 일반 업무를 수행할 수 없습니다."
+          : "삭제 완료된 작업공간에는 접근할 수 없습니다.",
+      );
+    }
   }
 
   async listMemberships(

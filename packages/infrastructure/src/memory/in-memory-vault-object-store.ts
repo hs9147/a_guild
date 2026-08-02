@@ -20,8 +20,19 @@ interface StoredObject {
   contentType: string;
 }
 
+export interface InMemoryVaultObjectStoreOptions {
+  uploadUrlPrefix?: string;
+}
+
 export class InMemoryVaultObjectStore implements VaultObjectStore {
   private readonly objects = new Map<string, StoredObject>();
+  private readonly uploadUrlPrefix: string;
+
+  constructor(options: InMemoryVaultObjectStoreOptions = {}) {
+    this.uploadUrlPrefix =
+      options.uploadUrlPrefix?.replace(/\/$/u, "") ||
+      "/v1/vault/uploads";
+  }
 
   async createUploadTarget(
     input: CreateVaultUploadTargetInput,
@@ -32,8 +43,12 @@ export class InMemoryVaultObjectStore implements VaultObjectStore {
         "content-type": "application/octet-stream",
       },
       method: "PUT",
-      url: `/v1/vault/uploads/${encodeURIComponent(input.fileId)}/content`,
+      url: `${this.uploadUrlPrefix}/${encodeURIComponent(input.fileId)}/content`,
     };
+  }
+
+  async deleteObject(objectKey: string): Promise<void> {
+    this.objects.delete(objectKey);
   }
 
   async inspectAndHash(

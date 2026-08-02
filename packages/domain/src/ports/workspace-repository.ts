@@ -2,6 +2,7 @@ import type {
   WorkspaceMembershipResponse,
   WorkspaceMembershipView,
   WorkspaceResponse,
+  WorkspaceStatus,
 } from "@artist-guild/contracts";
 
 export interface WorkspaceRepository {
@@ -19,4 +20,10 @@ export interface WorkspaceRepository {
     workspaceId: string,
   ): Promise<WorkspaceMembershipResponse[]>;
   saveMembership(membership: WorkspaceMembershipResponse): Promise<void>;
+  setDeletionLifecycle(
+    workspaceId: string,
+    status: WorkspaceStatus,
+    requestId: string | undefined,
+    at: string,
+  ): Promise<void>;
 }

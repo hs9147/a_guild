@@ -156,4 +156,4 @@ Worker 역할에 필요한 최소 권한:
 
 - PSD CMYK·Lab·고 bit-depth 등 renderer 정책 밖의 composite는 `validated`에 머문다.
 - `available` 파생본의 다운로드·서명 URL API는 아직 없다.
-- 모니터링 실행 ledger·주기 scheduler와 허용 목록 자동·소급 승인은 구현했다. 라이선스 연동, 샌드박스 관측 지표와 파생본 보존·재생성 정책은 아직 없다.
+- 모니터링 실행 ledger·주기 scheduler, 허용 목록 자동·소급 승인과 유효 라이선스 도메인 자동 승인은 구현했다. 샌드박스 관측 지표와 파생본 보존·재생성 정책은 아직 없다.

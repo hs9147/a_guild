@@ -1,6 +1,13 @@
 import type {
+  CaseCaptureRepository,
+  CaseEvidenceAttachmentRepository,
+  CaseResponseRepository,
+  CaseResponseDeliveryRepository,
   CaseRepository,
   DetectionRepository,
+  EvidencePackageRepository,
+  LicenseDocumentRepository,
+  LicenseRepository,
   MonitoringAllowlistRepository,
   MonitoringProviderBillingRepository,
   MonitoringProviderCallRepository,
@@ -8,36 +15,61 @@ import type {
   MonitoringRunRepository,
   WorkRepository,
   WorkspaceRepository,
+  WorkspaceDeletionRepository,
   VaultFileRepository,
 } from "@artist-guild/domain";
 import type { Pool } from "pg";
 
 import { PostgresCaseRepository } from "./postgres-case-repository.js";
+import { PostgresCaseCaptureRepository } from "./postgres-case-capture-repository.js";
+import { PostgresCaseEvidenceAttachmentRepository } from "./postgres-case-evidence-attachment-repository.js";
+import { PostgresCaseResponseRepository } from "./postgres-case-response-repository.js";
+import { PostgresCaseResponseDeliveryRepository } from "./postgres-case-response-delivery-repository.js";
 import { PostgresDetectionRepository } from "./postgres-detection-repository.js";
+import { PostgresEvidencePackageRepository } from "./postgres-evidence-package-repository.js";
+import { PostgresLicenseRepository } from "./postgres-license-repository.js";
+import { PostgresLicenseDocumentRepository } from "./postgres-license-document-repository.js";
 import { PostgresMonitoringAllowlistRepository } from "./postgres-monitoring-allowlist-repository.js";
 import { PostgresMonitoringProviderBillingRepository } from "./postgres-monitoring-provider-billing-repository.js";
 import { PostgresMonitoringProviderCallRepository } from "./postgres-monitoring-provider-call-repository.js";
 import { PostgresMonitoringRunRepository } from "./postgres-monitoring-run-repository.js";
 import { PostgresWorkRepository } from "./postgres-work-repository.js";
 import { PostgresWorkspaceRepository } from "./postgres-workspace-repository.js";
+import { PostgresWorkspaceDeletionRepository } from "./postgres-workspace-deletion-repository.js";
 import { PostgresVaultFileRepository } from "./postgres-vault-file-repository.js";
 
 export interface RepositorySet {
+  caseCaptures: CaseCaptureRepository;
+  caseEvidenceAttachments: CaseEvidenceAttachmentRepository;
+  caseResponses: CaseResponseRepository;
+  caseResponseDeliveries: CaseResponseDeliveryRepository;
   cases: CaseRepository;
   detections: DetectionRepository;
+  evidencePackages: EvidencePackageRepository;
+  licenseDocuments: LicenseDocumentRepository;
+  licenses: LicenseRepository;
   monitoringAllowlist: MonitoringAllowlistRepository;
   monitoringProviderBilling: MonitoringProviderBillingRepository;
   monitoringProviderCalls: MonitoringProviderCallRepository;
   monitoringRuns: MonitoringRunRepository & MonitoringRunQueryRepository;
   works: WorkRepository;
   workspaces: WorkspaceRepository;
+  workspaceDeletions: WorkspaceDeletionRepository;
   vaultFiles: VaultFileRepository;
 }
 
 export function createPostgresRepositories(pool: Pool): RepositorySet {
   return {
+    caseCaptures: new PostgresCaseCaptureRepository(pool),
+    caseEvidenceAttachments:
+      new PostgresCaseEvidenceAttachmentRepository(pool),
+    caseResponses: new PostgresCaseResponseRepository(pool),
+    caseResponseDeliveries: new PostgresCaseResponseDeliveryRepository(pool),
     cases: new PostgresCaseRepository(pool),
     detections: new PostgresDetectionRepository(pool),
+    evidencePackages: new PostgresEvidencePackageRepository(pool),
+    licenseDocuments: new PostgresLicenseDocumentRepository(pool),
+    licenses: new PostgresLicenseRepository(pool),
     monitoringAllowlist:
       new PostgresMonitoringAllowlistRepository(pool),
     monitoringProviderBilling:
@@ -47,6 +79,7 @@ export function createPostgresRepositories(pool: Pool): RepositorySet {
     monitoringRuns: new PostgresMonitoringRunRepository(pool),
     works: new PostgresWorkRepository(pool),
     workspaces: new PostgresWorkspaceRepository(pool),
+    workspaceDeletions: new PostgresWorkspaceDeletionRepository(pool),
     vaultFiles: new PostgresVaultFileRepository(pool),
   };
 }

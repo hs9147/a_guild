@@ -34,6 +34,11 @@ export type WorkspaceRole =
   | "viewer"
   | "support";
 
+export type WorkspaceStatus =
+  | "active"
+  | "deleted"
+  | "pending_deletion";
+
 export interface CreateWorkspaceRequest {
   name: string;
 }
@@ -41,8 +46,11 @@ export interface CreateWorkspaceRequest {
 export interface WorkspaceResponse {
   createdAt: string;
   createdBySubject: string;
+  deletedAt?: string;
+  deletionRequestId?: string;
   id: string;
   name: string;
+  status: WorkspaceStatus;
   updatedAt: string;
 }
 
@@ -71,6 +79,59 @@ export interface ListWorkspaceMembershipsResponse {
 
 export interface UpsertWorkspaceMembershipRequest {
   role: WorkspaceRole;
+}
+
+export type WorkspaceDeletionStatus =
+  | "cancelled"
+  | "completed"
+  | "executing"
+  | "failed"
+  | "scheduled";
+
+export type WorkspaceDeletionRetentionReason =
+  | "accepted_or_issued_license"
+  | "evidence_package"
+  | "license_document";
+
+export interface WorkspaceDeletionRetentionException {
+  objectCount: number;
+  reason: WorkspaceDeletionRetentionReason;
+  workCount: number;
+}
+
+export interface WorkspaceDeletionInventorySummary {
+  deletableObjects: number;
+  deletableWorks: number;
+  retainedObjects: number;
+  retainedWorks: number;
+  totalObjects: number;
+  totalWorks: number;
+}
+
+export interface WorkspaceDeletionRequestResponse {
+  attempts: number;
+  cancelledAt?: string;
+  completedAt?: string;
+  createdAt: string;
+  id: string;
+  inventory: WorkspaceDeletionInventorySummary;
+  lastError?: string;
+  policyVersion: string;
+  retentionExceptions: WorkspaceDeletionRetentionException[];
+  scheduledFor: string;
+  startedAt?: string;
+  status: WorkspaceDeletionStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface CreateWorkspaceDeletionRequest {
+  confirmation: string;
+}
+
+export interface ListWorkspaceDeletionRequestsResponse {
+  items: WorkspaceDeletionRequestResponse[];
+  nextCursor: null | string;
 }
 
 export type WorkStatus = "draft" | "active" | "archived";
@@ -282,6 +343,235 @@ export interface ListCasesResponse {
   nextCursor: null | string;
 }
 
+export type CaseCaptureStatus = "captured" | "failed" | "requested";
+
+export interface RequestCaseCaptureRequest {
+  sourceUrl?: string;
+}
+
+export interface CaseCaptureResponse {
+  capturedAt?: string;
+  caseId: string;
+  completedAt?: string;
+  contentType?: string;
+  errorCode?: string;
+  errorMessage?: string;
+  finalUrl?: string;
+  httpStatus?: number;
+  id: string;
+  requestedAt: string;
+  requestedBySubject: string;
+  sha256?: string;
+  sizeBytes?: number;
+  sourceUrl: string;
+  status: CaseCaptureStatus;
+  updatedAt: string;
+  versionNumber: number;
+  workspaceId: string;
+}
+
+export interface ListCaseCapturesResponse {
+  items: CaseCaptureResponse[];
+  nextCursor: null | string;
+}
+
+export type CaseEvidenceAttachmentStatus =
+  | "available"
+  | "pending_upload"
+  | "quarantined"
+  | "rejected"
+  | "verified";
+
+export type CaseEvidenceAttachmentFailureCode = VaultFileFailureCode;
+
+export interface CreateCaseEvidenceAttachmentRequest {
+  clientSha256: string;
+  contentType: string;
+  fileName: string;
+  note?: string;
+  sizeBytes: number;
+}
+
+export interface CaseEvidenceAttachmentResponse {
+  actualSizeBytes?: number;
+  caseId: string;
+  clientSha256: string;
+  contentType: string;
+  createdAt: string;
+  createdBySubject: string;
+  detectedContentType?: string;
+  evidenceStoredAt?: string;
+  expectedSizeBytes: number;
+  expiresAt: string;
+  failureCode?: CaseEvidenceAttachmentFailureCode;
+  fileName: string;
+  formatValidationCompletedAt?: string;
+  formatValidator?: string;
+  id: string;
+  malwareScanCompletedAt?: string;
+  malwareScanner?: string;
+  malwareThreatName?: string;
+  note?: string;
+  origin: "user_submitted";
+  receivedAt?: string;
+  sha256?: string;
+  status: CaseEvidenceAttachmentStatus;
+  updatedAt: string;
+  versionNumber: number;
+  workspaceId: string;
+}
+
+export interface CreateCaseEvidenceAttachmentResponse {
+  attachment: CaseEvidenceAttachmentResponse;
+  target: VaultUploadTargetResponse;
+}
+
+export interface ListCaseEvidenceAttachmentsResponse {
+  items: CaseEvidenceAttachmentResponse[];
+  nextCursor: null | string;
+}
+
+export type CaseResponseType =
+  | "attribution_request"
+  | "license_offer"
+  | "takedown_request";
+
+export type CaseResponseChannel =
+  | "email"
+  | "other"
+  | "platform_form";
+
+export type CaseResponseStatus = "approved" | "draft";
+
+export interface CaseResponseDraftContent {
+  body: string;
+  channel: CaseResponseChannel;
+  recipientAddress: string;
+  recipientName?: string;
+  subject: string;
+}
+
+export interface CreateCaseResponseRequest
+  extends CaseResponseDraftContent {
+  responseType: CaseResponseType;
+}
+
+export type UpdateCaseResponseRequest = CaseResponseDraftContent;
+
+export interface CaseResponseRevisionResponse
+  extends CaseResponseDraftContent {
+  createdAt: string;
+  createdBySubject: string;
+  revisionNumber: number;
+}
+
+export interface CaseResponseResponse {
+  approvedAt?: string;
+  approvedBySubject?: string;
+  approvedRevisionNumber?: number;
+  caseId: string;
+  createdAt: string;
+  createdBySubject: string;
+  currentRevisionNumber: number;
+  id: string;
+  responseType: CaseResponseType;
+  revisions: CaseResponseRevisionResponse[];
+  status: CaseResponseStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface ListCaseResponsesResponse {
+  items: CaseResponseResponse[];
+  nextCursor: null | string;
+}
+
+export type CaseResponseDeliveryStatus =
+  | "bounced"
+  | "delivered"
+  | "failed"
+  | "sending"
+  | "submitted";
+
+export interface CaseResponseDeliveryResponse {
+  approvedAt: string;
+  approvedBySubject: string;
+  approvedRevision: CaseResponseRevisionResponse;
+  approvedRevisionNumber: number;
+  attempts: number;
+  bouncedAt?: string;
+  caseId: string;
+  createdAt: string;
+  deliveredAt?: string;
+  failureCode?: string;
+  failureMessage?: string;
+  id: string;
+  idempotencyKey: string;
+  provider: string;
+  providerMessageId?: string;
+  responseId: string;
+  responseType: CaseResponseType;
+  status: CaseResponseDeliveryStatus;
+  submittedAt?: string;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface ListCaseResponseDeliveriesResponse {
+  items: CaseResponseDeliveryResponse[];
+  nextCursor: null | string;
+}
+
+export interface RecordCaseResponseDeliveryStatusRequest {
+  occurredAt?: string;
+  providerEventId: string;
+  reason?: string;
+  status: "bounced" | "delivered" | "failed";
+}
+
+export interface CaseResponseInboundResponse {
+  body: string;
+  channel: CaseResponseChannel;
+  createdAt: string;
+  id: string;
+  idempotencyKey: string;
+  receivedAt: string;
+  recordedBySubject: string;
+  senderAddress: string;
+  senderName?: string;
+  subject?: string;
+  deliveryId: string;
+  workspaceId: string;
+}
+
+export interface CreateCaseResponseInboundRequest {
+  body: string;
+  channel: CaseResponseChannel;
+  idempotencyKey: string;
+  receivedAt?: string;
+  senderAddress: string;
+  senderName?: string;
+  subject?: string;
+}
+
+export interface ListCaseResponseInboundResponses {
+  items: CaseResponseInboundResponse[];
+  nextCursor: null | string;
+}
+
+export interface ApprovedCaseResponseEvidence {
+  approvedAt: string;
+  approvedBySubject: string;
+  approvedRevision: CaseResponseRevisionResponse;
+  caseId: string;
+  createdAt: string;
+  createdBySubject: string;
+  id: string;
+  responseType: CaseResponseType;
+  status: "approved";
+  workspaceId: string;
+}
+
 export interface ApiErrorResponse {
   code: string;
   message: string;
@@ -490,5 +780,188 @@ export interface MonitoringProviderCallResponse {
 
 export interface ListMonitoringProviderCallsResponse {
   items: MonitoringProviderCallResponse[];
+  nextCursor: null | string;
+}
+
+export type LicenseUsageType = "personal" | "commercial" | "both";
+
+export type LicensePaymentStatus =
+  | "unpaid"
+  | "pending"
+  | "paid"
+  | "refunded"
+  | "waived";
+
+export type LicenseStatus =
+  | "draft"
+  | "issued"
+  | "accepted"
+  | "revoked";
+
+export type LicenseEffectivityStatus =
+  | "inactive"
+  | "scheduled"
+  | "active"
+  | "expired"
+  | "revoked";
+
+export interface LicenseDomainRule {
+  domain: string;
+  includeSubdomains: boolean;
+}
+
+export interface LicenseTerms {
+  allowAiTraining: boolean;
+  allowMerchandise: boolean;
+  allowModification: boolean;
+  allowRedistribution: boolean;
+  allowSublicensing: boolean;
+  amountMicros: string;
+  creditRequired: boolean;
+  creditText?: string;
+  currency: string;
+  exclusive: boolean;
+  impressionLimit?: number;
+  media: string[];
+  paymentStatus: LicensePaymentStatus;
+  quantityLimit?: number;
+  territories: string[];
+  usageType: LicenseUsageType;
+}
+
+export interface CreateLicenseRequest {
+  buyerEmail?: string;
+  buyerName: string;
+  domains?: LicenseDomainRule[];
+  externalReference?: string;
+  terms: LicenseTerms;
+  validFrom: string;
+  validUntil: string;
+  workId: string;
+}
+
+export interface ChangeLicenseStatusRequest {
+  note?: string;
+  status: Extract<LicenseStatus, "issued" | "accepted" | "revoked">;
+}
+
+export interface LicenseResponse {
+  acceptedAt?: string;
+  acceptedBySubject?: string;
+  buyerEmail?: string;
+  buyerName: string;
+  createdAt: string;
+  createdBySubject: string;
+  domains: LicenseDomainRule[];
+  effectivityStatus: LicenseEffectivityStatus;
+  externalReference?: string;
+  id: string;
+  issuedAt?: string;
+  issuedBySubject?: string;
+  revisionNumber: number;
+  revokedAt?: string;
+  revokedBySubject?: string;
+  revocationReason?: string;
+  status: LicenseStatus;
+  terms: LicenseTerms;
+  updatedAt: string;
+  validFrom: string;
+  validUntil: string;
+  workId: string;
+  workspaceId: string;
+}
+
+export interface ListLicensesResponse {
+  items: LicenseResponse[];
+  nextCursor: null | string;
+}
+
+export interface LicenseDocumentResponse {
+  createdAt: string;
+  createdBySubject: string;
+  documentSha256: string;
+  id: string;
+  licenseId: string;
+  licenseRevisionNumber: number;
+  licenseSnapshot: LicenseResponse;
+  rendererVersion: string;
+  workId: string;
+  workSnapshot: WorkResponse;
+  workspaceId: string;
+}
+
+export interface ListLicenseDocumentsResponse {
+  items: LicenseDocumentResponse[];
+  nextCursor: null | string;
+}
+
+export type EvidenceRecordOrigin =
+  | "provider_recorded"
+  | "system_generated"
+  | "user_submitted";
+
+export interface EvidenceManifestRecordOrigins {
+  attachments: "user_submitted";
+  case: "user_submitted";
+  captures: "system_generated";
+  detection: "provider_recorded";
+  deliveries?: "system_generated";
+  files: "system_generated";
+  licenses: "user_submitted";
+  inboundResponses?: "user_submitted";
+  responses: "user_submitted";
+  work: "user_submitted";
+}
+
+export interface EvidenceManifest {
+  attachments: CaseEvidenceAttachmentResponse[];
+  case: RightsCaseResponse;
+  captures: CaseCaptureResponse[];
+  detection: DetectionResponse;
+  deliveries?: CaseResponseDeliveryResponse[];
+  disclosures: string[];
+  files: VaultFileResponse[];
+  generatedAt: string;
+  generatedBySubject: string;
+  inboundResponses?: CaseResponseInboundResponse[];
+  licenses: LicenseResponse[];
+  packageId: string;
+  recordOrigins: EvidenceManifestRecordOrigins;
+  responses: ApprovedCaseResponseEvidence[];
+  schemaVersion: 1;
+  work: WorkResponse;
+  workspaceId: string;
+}
+
+export interface EvidenceManifestIntegrity {
+  algorithm: "hmac-sha256";
+  keyId: string;
+  manifestSha256: string;
+  signature: string;
+}
+
+export interface EvidencePackageResponse {
+  caseId: string;
+  createdAt: string;
+  createdBySubject: string;
+  id: string;
+  integrity: EvidenceManifestIntegrity;
+  manifest: EvidenceManifest;
+  workId: string;
+  workspaceId: string;
+}
+
+export interface EvidencePackageSummaryResponse {
+  caseId: string;
+  createdAt: string;
+  createdBySubject: string;
+  id: string;
+  integrity: EvidenceManifestIntegrity;
+  workId: string;
+  workspaceId: string;
+}
+
+export interface ListEvidencePackagesResponse {
+  items: EvidencePackageSummaryResponse[];
   nextCursor: null | string;
 }
