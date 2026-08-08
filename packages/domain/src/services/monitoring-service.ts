@@ -106,6 +106,20 @@ export class MonitoringService {
     return this.detections.findAllByWorkspace(workspaceId, workId);
   }
 
+  async get(
+    workspaceId: string,
+    detectionId: string,
+  ): Promise<DetectionResponse> {
+    const detection = await this.detections.findById(
+      workspaceId,
+      detectionId,
+    );
+    if (!detection) {
+      throw new DomainNotFoundError("탐지 결과를 찾을 수 없습니다.");
+    }
+    return detection;
+  }
+
   async review(
     workspaceId: string,
     detectionId: string,

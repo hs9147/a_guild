@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.42 |
+| 문서 버전 | v0.43 |
 | 기준일 | 2026-08-08 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
@@ -22,7 +22,7 @@
 | --- | ---: |
 | 실행 애플리케이션 | 6개: Web, API, Worker, Scheduler, PDF Sandbox, Image Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
-| HTTP API | 77개: 갱신 체인 조회·생성·탐지 소급 판정 3개 포함 |
+| HTTP API | 79개: 단일 탐지·사건 상세 조회 포함 |
 | 도메인 모델 모듈 | 19개: Notification 포함 |
 | PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Notification·Capture·Evidence·Delivery·Deletion·Outbox·Inbox 32개 + 마이그레이션 이력 1개 |
 | 마이그레이션 | 34개 |
@@ -139,6 +139,7 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `POST` | `/v1/vault/uploads/{fileId}/complete` | 완료 | 실제 객체 SHA-256·격리 상태 |
 | `GET` | `/v1/works/{workId}/files` | 완료 | 파일 버전·해시·처리 상태 |
 | `GET` | `/v1/detections` | 완료 | 전체 또는 작품별 탐지 결과 |
+| `GET` | `/v1/detections/{detectionId}` | 완료 | 작업공간 격리된 단일 탐지·판정 상세 |
 | `POST` | `/v1/detections` | 완료 | 공급자 결과 기록·중복 병합 |
 | `PATCH` | `/v1/detections/{detectionId}/review` | 완료 | 사용자 판정과 메모 |
 | `GET` | `/v1/monitoring/allowlist` | 완료 | 작업공간 전체 또는 작품 적용 허용 도메인 |
@@ -151,6 +152,7 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `GET` | `/v1/monitoring/provider-calls` | 완료 | 호출·단가 스냅샷·청구 대조 상태 조회 |
 | `PUT` | `/v1/monitoring/provider-calls/{callId}/billing` | 완료 | Owner·Admin 불변 청구 대조 |
 | `GET` | `/v1/cases` | 완료 | 사건과 타임라인 목록 |
+| `GET` | `/v1/cases/{caseId}` | 완료 | 작업공간 격리된 단일 사건·전체 타임라인 상세 |
 | `POST` | `/v1/cases` | 완료 | 의심 탐지를 사건으로 전환 |
 | `PATCH` | `/v1/cases/{caseId}/status` | 완료 | 사건 상태 변경 |
 | `GET` | `/v1/cases/{caseId}/captures` | 완료 | 사건별 URL 캡처 성공·실패·대기 버전 조회 |
@@ -203,7 +205,6 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 
 아직 없는 API:
 
-- 단일 탐지·사건 상세 조회
 - 커서 기반 실제 페이지네이션
 - 승인된 원본 단기 다운로드와 보존 예외 만료 파기 API
 - 악성 파일 검사와 공개 파생본 처리 API

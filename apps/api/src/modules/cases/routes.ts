@@ -47,6 +47,19 @@ export function registerCaseRoutes(
     },
   );
 
+  app.get<{ Params: { caseId: string } }>(
+    "/v1/cases/:caseId",
+    async (request): Promise<RightsCaseResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { caseId } = caseParamsSchema.parse(request.params);
+      return context.caseService.get(workspaceId, caseId);
+    },
+  );
+
   app.post<{ Body: CreateCaseRequest }>(
     "/v1/cases",
     async (request, reply): Promise<RightsCaseResponse> => {

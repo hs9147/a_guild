@@ -386,6 +386,21 @@ describe("API server", () => {
       method: "PATCH",
       url: `/v1/cases/${rightsCase.id}/status`,
     });
+    const fetchedDetection = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/detections/${detection.id}`,
+    });
+    const fetchedCase = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/cases/${rightsCase.id}`,
+    });
+    const hiddenCase = await app.inject({
+      headers: { "x-workspace-id": "workspace-other" },
+      method: "GET",
+      url: `/v1/cases/${rightsCase.id}`,
+    });
     const captureRequested = await app.inject({
       body: {},
       headers: {
@@ -427,6 +442,15 @@ describe("API server", () => {
         expect.objectContaining({ toStatus: "reviewing" }),
       ]),
     });
+    expect(fetchedDetection.json()).toMatchObject({
+      id: detection.id,
+      reviewStatus: "suspected_infringement",
+    });
+    expect(fetchedCase.json()).toMatchObject({
+      id: rightsCase.id,
+      status: "reviewing",
+    });
+    expect(hiddenCase.statusCode).toBe(404);
     expect(captureRequested.statusCode).toBe(202);
     expect(firstCapture).toMatchObject({
       caseId: rightsCase.id,

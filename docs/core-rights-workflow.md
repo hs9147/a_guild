@@ -154,6 +154,7 @@ stateDiagram-v2
 | `PATCH` | `/v1/works/{workId}/status` | 작품 활성·보관 상태 변경 |
 | `POST` | `/v1/detections` | 정규화된 공급자 결과 기록 |
 | `GET` | `/v1/detections` | 작업공간 또는 작품별 탐지 결과 조회 |
+| `GET` | `/v1/detections/{detectionId}` | 단일 탐지·판정 상세 조회 |
 | `PATCH` | `/v1/detections/{detectionId}/review` | 사용자 판정과 메모 기록 |
 | `GET` | `/v1/monitoring/runs` | 모니터링 실행 이력 조회 |
 | `GET` | `/v1/monitoring/runs/summary` | 상태·처리량·실행시간 요약 |
@@ -163,6 +164,7 @@ stateDiagram-v2
 | `POST` | `/v1/monitoring/allowlist/{entryId}/reclassify` | 일치하는 pending 결과 소급 승인 |
 | `POST` | `/v1/cases` | 의심 결과를 사건으로 전환 |
 | `GET` | `/v1/cases` | 작업공간 사건 조회 |
+| `GET` | `/v1/cases/{caseId}` | 단일 사건과 전체 타임라인 상세 조회 |
 | `PATCH` | `/v1/cases/{caseId}/status` | 사건 상태 변경과 타임라인 추가 |
 | `GET`, `POST` | `/v1/cases/{caseId}/captures` | URL 캡처 버전 조회·비동기 요청 |
 | `GET`, `POST` | `/v1/cases/{caseId}/evidence-attachments` | 사용자 증거 버전 조회·업로드 생성 |

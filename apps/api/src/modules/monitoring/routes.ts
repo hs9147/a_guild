@@ -410,6 +410,19 @@ export function registerMonitoringRoutes(
     },
   );
 
+  app.get<{ Params: { detectionId: string } }>(
+    "/v1/detections/:detectionId",
+    async (request): Promise<DetectionResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { detectionId } = detectionParamsSchema.parse(request.params);
+      return context.monitoringService.get(workspaceId, detectionId);
+    },
+  );
+
   app.post<{ Body: RecordDetectionRequest }>(
     "/v1/detections",
     async (request, reply): Promise<DetectionResponse> => {

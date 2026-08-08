@@ -28,6 +28,17 @@ export class CaseService {
     return this.cases.findAllByWorkspace(workspaceId);
   }
 
+  async get(
+    workspaceId: string,
+    caseId: string,
+  ): Promise<RightsCaseResponse> {
+    const rightsCase = await this.cases.findById(workspaceId, caseId);
+    if (!rightsCase) {
+      throw new DomainNotFoundError("사건을 찾을 수 없습니다.");
+    }
+    return rightsCase;
+  }
+
   async createFromDetection(
     workspaceId: string,
     detectionId: string,
