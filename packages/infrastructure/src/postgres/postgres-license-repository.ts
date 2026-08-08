@@ -32,6 +32,8 @@ interface LicenseRow extends QueryResultRow {
   issued_at: Date | string | null;
   issued_by_subject: string | null;
   revision_number: number;
+  renewed_from_license_id: string | null;
+  renewal_root_license_id: string;
   revoked_at: Date | string | null;
   revoked_by_subject: string | null;
   revocation_reason: string | null;
@@ -85,6 +87,8 @@ const SELECT_COLUMNS = `
   valid_from,
   valid_until,
   revision_number,
+  renewed_from_license_id,
+  renewal_root_license_id,
   created_by_subject,
   issued_at,
   issued_by_subject,
@@ -165,6 +169,29 @@ export class PostgresLicenseRepository implements LicenseRepository {
     );
   }
 
+  async findRenewalChain(
+    workspaceId: string,
+    renewalRootLicenseId: string,
+  ): Promise<LicenseSnapshot[]> {
+    return withWorkspaceTransaction(this.pool, workspaceId, async (client) => {
+      const result = await client.query<LicenseRow>(
+        `SELECT ${SELECT_COLUMNS}
+         FROM licenses
+         WHERE workspace_id = $1 AND renewal_root_license_id = $2
+         ORDER BY revision_number ASC`,
+        [workspaceId, renewalRootLicenseId],
+      );
+      const domains = await findDomains(
+        client,
+        workspaceId,
+        result.rows.map((row) => row.id),
+      );
+      return result.rows.map((row) =>
+        mapLicense(row, domains.get(row.id) ?? []),
+      );
+    });
+  }
+
   async save(
     license: License,
     events: readonly OutboxEvent[] = [],
@@ -190,6 +217,8 @@ export class PostgresLicenseRepository implements LicenseRepository {
               valid_from,
               valid_until,
               revision_number,
+              renewed_from_license_id,
+              renewal_root_license_id,
               created_by_subject,
               issued_at,
               issued_by_subject,
@@ -203,7 +232,8 @@ export class PostgresLicenseRepository implements LicenseRepository {
             )
             VALUES (
               $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12,
-              $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
+              $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
+              $24, $25
             )
             ON CONFLICT (id) DO UPDATE SET
               status = EXCLUDED.status,
@@ -231,6 +261,8 @@ export class PostgresLicenseRepository implements LicenseRepository {
             snapshot.validFrom,
             snapshot.validUntil,
             snapshot.revisionNumber,
+            snapshot.renewedFromLicenseId ?? null,
+            snapshot.renewalRootLicenseId,
             snapshot.createdBySubject,
             snapshot.issuedAt ?? null,
             snapshot.issuedBySubject ?? null,
@@ -314,6 +346,7 @@ function mapLicense(
     domains,
     id: row.id,
     revisionNumber: row.revision_number,
+    renewalRootLicenseId: row.renewal_root_license_id,
     status: row.status,
     terms: structuredClone(row.terms) as LicenseTerms,
     updatedAt: toIsoString(row.updated_at),
@@ -329,6 +362,7 @@ function mapLicense(
   if (row.template_revision_number) {
     snapshot.templateRevisionNumber = row.template_revision_number;
   }
+  optional(snapshot, "renewedFromLicenseId", row.renewed_from_license_id);
   optionalDate(snapshot, "issuedAt", row.issued_at);
   optional(snapshot, "issuedBySubject", row.issued_by_subject);
   optionalDate(snapshot, "acceptedAt", row.accepted_at);
@@ -347,7 +381,8 @@ function optional<
     | "acceptedBySubject"
     | "revokedBySubject"
     | "revocationReason"
-    | "templateId",
+    | "templateId"
+    | "renewedFromLicenseId"
 >(snapshot: LicenseSnapshot, key: TKey, value: null | string): void {
   if (value) {
     snapshot[key] = value;

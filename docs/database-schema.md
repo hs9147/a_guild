@@ -2,11 +2,11 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.16 |
+| 문서 버전 | v1.17 |
 | 기준일 | 2026-08-08 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
-| 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스·발급 문서·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
+| 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스 갱신·발급 문서·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
 
 ## 1. 스키마 요약
 
@@ -650,7 +650,9 @@ erDiagram
 | `template_revision_number` | `integer` | 가능 | 복제한 정확한 템플릿 리비전 |
 | `valid_from` | `timestamptz` | 불가 | 유효기간 시작, 포함 경계 |
 | `valid_until` | `timestamptz` | 불가 | 유효기간 종료, 제외 경계 |
-| `revision_number` | `integer` | 불가 | 문서 리비전, 현재 생성값 1 |
+| `revision_number` | `integer` | 불가 | 갱신 체인의 연속 리비전, 최초 1 |
+| `renewed_from_license_id` | `text` | 가능 | 후속 리비전의 직전 라이선스 |
+| `renewal_root_license_id` | `text` | 불가 | 최초 라이선스 ID, 체인 전체에서 동일 |
 | `created_by_subject` | `text` | 불가 | Draft 생성 주체 |
 | `issued_at`, `issued_by_subject` | `timestamptz`, `text` | 가능 | 발급 시각과 수행 주체 |
 | `accepted_at`, `accepted_by_subject` | `timestamptz`, `text` | 가능 | 수락 시각과 수행 주체 |
@@ -659,7 +661,7 @@ erDiagram
 | `created_at` | `timestamptz` | 불가 | 생성 시각 |
 | `updated_at` | `timestamptz` | 불가 | 마지막 상태 변경 시각 |
 
-`valid_until > valid_from`, 양의 리비전, 상태값과 수행 시각·주체 쌍을 CHECK로 검증한다. 작품 복합 외래 키는 다른 작업공간 작품과의 연결을 차단하고 작품 삭제 시 라이선스를 함께 제거한다. Accepted 유효기간 조회를 위한 부분 인덱스와 작업공간·작품별 최근 변경 인덱스를 둔다. 저장소의 충돌 갱신은 상태·상태 감사 필드만 변경해 최초 조건·기간·구매자·도메인 스냅샷을 덮어쓰지 않는다.
+`valid_until > valid_from`, 양의 리비전, 상태값과 수행 시각·주체 쌍을 CHECK로 검증한다. 작품 복합 외래 키는 다른 작업공간 작품과의 연결을 차단하고 작품 삭제 시 라이선스를 함께 제거한다. 최초 리비전은 루트가 자기 ID이고 직전 계약이 없어야 하며, 후속 리비전은 같은 작업공간의 직전 계약을 가리킨다. `(workspace_id, renewal_root_license_id, revision_number)` 유일 제약과 trigger가 동일 루트·동일 작품·정확히 1 증가한 연결만 허용하고 체인 식별자의 UPDATE를 막는다. Accepted 유효기간 조회를 위한 부분 인덱스와 작업공간·작품별 최근 변경·갱신 체인 인덱스를 둔다. 저장소의 충돌 갱신은 상태·상태 감사 필드만 변경해 최초 조건·기간·구매자·도메인 스냅샷을 덮어쓰지 않는다.
 
 템플릿 식별자와 리비전은 둘 다 있거나 둘 다 없어야 한다. `(workspace_id, template_id, template_revision_number)` 외래 키가 실제 템플릿 리비전을 가리키며 생성 후 출처 변경은 trigger가 거부한다.
 
@@ -1050,6 +1052,8 @@ stateDiagram-v2
 
 같은 상태 요청은 멱등 처리한다. Accepted 계약의 `scheduled`, `active`, `expired`는 저장 상태가 아니라 현재 시각과 유효기간으로 계산한다. 발급·수락·취소 때 상태와 수행 주체를 같은 트랜잭션에 저장하고 실제 변경에만 Outbox 이벤트를 추가한다.
 
+갱신은 Accepted 최신 계약에서 새 Draft 행을 만들며 기존 행은 변경하지 않는다. 기본 기간은 직전 계약과 연속되고 각 행의 효력은 독립 평가된다.
+
 ## 5. 애플리케이션 매핑
 
 | 데이터베이스 | API·도메인 |
@@ -1058,6 +1062,8 @@ stateDiagram-v2
 | `work_id` | `workId` |
 | `detection_id` | `detectionId` |
 | `license_id` | `licenseId` |
+| `renewed_from_license_id` | `renewedFromLicenseId` |
+| `renewal_root_license_id` | `renewalRootLicenseId` |
 | `valid_from`, `valid_until` | `validFrom`, `validUntil` ISO 8601 문자열 |
 | `revision_number` | `revisionNumber` |
 | `idempotency_key` | `idempotencyKey` |
@@ -1109,6 +1115,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 31 | `031_work_provenance_revision_guard` | 현재 작품 메타데이터와 다음 리비전 스냅샷 일치 강제 |
 | 32 | `032_license_templates` | 라이선스 템플릿·추가 전용 리비전, 계약 출처 FK·불변 trigger, RLS·Outbox aggregate |
 | 33 | `033_notifications` | 사용자 알림 설정, 멱등 만료 알림·채널 전달 ledger, lease·불변 trigger·RLS와 Outbox aggregate |
+| 34 | `034_license_renewals` | 기존 루트 백필, 자기 참조 갱신 체인·연속 리비전·불변 식별자 제약과 인덱스 |
 
 실행 방식:
 
@@ -1138,6 +1145,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - `available`에 완전한 파생본 메타데이터와 source 승격 기록 강제
 - 승격된 source와 생성된 파생본의 무결성 기록 변경 차단
 - 라이선스 조건·기간·도메인은 상태 전이 저장으로 덮어쓰지 않음
+- 라이선스 갱신 루트·직전 계약·연속 리비전·동일 작품 연결과 체인 식별자 불변성
 - 라이선스 리비전별 발급 문서 중복 저장과 발급 후 모든 행 변경 차단
 - 라이선스 문서의 행 연결 정보·JSON 스냅샷·SHA-256 형식 일치 강제
 - 같은 라이선스 리비전·종료 시각의 만료 알림 중복 생성 차단

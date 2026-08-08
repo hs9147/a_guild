@@ -38,6 +38,7 @@
 - 호출별 불변 청구 대조와 통화별 운영자 확정 비용
 - 구조화 라이선스의 발급·수락·취소와 유효 도메인 기반 탐지 승인
 - 추가 전용 리비전 라이선스 템플릿과 템플릿 출처를 고정한 Draft 생성
+- Accepted 최신 계약에서 기존 행을 보존하는 비중첩 라이선스 갱신 체인
 - 라이선스 리비전별 불변 발급 스냅샷과 SHA-256 검증 한글 A4 PDF
 - 사건별 HMAC 서명 manifest와 JSON·CSV·한글 A4 PDF 증거 패키지
 - 증거 패키지 불변 PostgreSQL 저장·RLS·다운로드 감사 이벤트
@@ -415,7 +416,7 @@ deploy/
 
 1. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력
 2. 격리 브라우저 screenshot과 승인된 첨부 원본 단기 다운로드
-3. 라이선스 새 조건 리비전·갱신과 전자서명 연동
+3. 라이선스 구매자 제한 세션·전자서명과 갱신 완료 알림 해소
 4. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 5. 작품 출처·Vault·사건·라이선스 전체 내보내기와 감사·알림 UI·공급자 webhook
 
@@ -435,6 +436,7 @@ deploy/
 - [공개 파생본 기반 이미지 탐지 공급자](./docs/monitoring-provider.md)
 - [모니터링 실행 이력과 운영 요약](./docs/monitoring-operations.md)
 - [구조화 라이선스와 탐지 승인](./docs/licensing.md)
+- [라이선스 갱신 체인](./docs/license-renewals.md)
 - [라이선스 불변 PDF 문서](./docs/license-documents.md)
 - [라이선스 만료 예정 알림](./docs/license-expiration-notifications.md)
 - [작업공간 보존 정책 기반 삭제](./docs/workspace-deletion.md)

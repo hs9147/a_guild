@@ -36,6 +36,20 @@ export class InMemoryLicenseRepository implements LicenseRepository {
       : null;
   }
 
+  async findRenewalChain(
+    workspaceId: string,
+    renewalRootLicenseId: string,
+  ): Promise<LicenseSnapshot[]> {
+    return [...this.licenses.values()]
+      .filter(
+        (license) =>
+          license.workspaceId === workspaceId &&
+          license.renewalRootLicenseId === renewalRootLicenseId,
+      )
+      .sort((left, right) => left.revisionNumber - right.revisionNumber)
+      .map((license) => structuredClone(license));
+  }
+
   async save(license: License): Promise<void> {
     const snapshot = license.snapshot();
     this.licenses.set(snapshot.id, snapshot);

@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-02 |
+| 기준일 | 2026-08-08 |
 | 상태 | PostgreSQL Outbox, SQS 발행·소비와 Inbox 멱등 처리 완료 |
 | 마이그레이션 | `003_transactional_outbox`, `004_event_inbox` |
 | 발행 어댑터 | 로컬 JSON Lines, 운영용 Amazon SQS |
@@ -67,6 +67,7 @@ sequenceDiagram
 | `case.response.delivery.failed` | 호출 또는 제출 뒤 실패 | `caseId`, `responseId`, `failureCode`, `attempts` |
 | `case.response.inbound.recorded` | 발송에 연결된 외부 응답 기록 | `caseId`, `responseId`, `inboundResponseId`, `receivedAt` |
 | `license.created` | 구조화 라이선스 Draft 생성 | `workId`, `revisionNumber`, `status` |
+| `license.renewal.created` | Accepted 최신 계약에서 다음 Draft 리비전 생성 | `workId`, `renewedFromLicenseId`, `renewalRootLicenseId`, `revisionNumber` |
 | `license.template.created` | 재사용 조건 템플릿 리비전 1 생성 | `revisionNumber` |
 | `license.template.revised` | 템플릿의 다음 불변 리비전 추가 | `revisionNumber`, `revisedBySubject` |
 | `license.status.changed` | 라이선스 발급·수락·취소 | `workId`, `fromStatus`, `toStatus` |

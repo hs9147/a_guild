@@ -64,6 +64,8 @@ describe("License", () => {
         },
       ],
       effectivityStatus: "inactive",
+      renewalRootLicenseId: "license-1",
+      revisionNumber: 1,
       status: "draft",
       terms: {
         amountMicros: "150000000",
@@ -133,5 +135,54 @@ describe("License", () => {
         ],
       }),
     ).toThrow(DomainValidationError);
+    expect(() => create({ revisionNumber: 2 })).toThrow(
+      DomainValidationError,
+    );
+    expect(() =>
+      create({ renewedFromLicenseId: "license-previous" }),
+    ).toThrow(DomainValidationError);
+  });
+
+  it("creates a distinct renewal revision linked to an immutable root", () => {
+    let sequence = 0;
+    const dependencies = {
+      clock: { now: () => new Date("2026-08-01T00:00:00.000Z") },
+      ids: { next: () => `license-${++sequence}` },
+    };
+    const root = License.create(
+      {
+        buyerName: "구매자",
+        createdBySubject: "artist-1",
+        terms,
+        validFrom: "2026-08-02T00:00:00.000Z",
+        validUntil: "2026-09-01T00:00:00.000Z",
+        workId: "work-1",
+        workspaceId: "workspace-1",
+      },
+      dependencies,
+    ).snapshot();
+    const renewal = License.create(
+      {
+        buyerName: "구매자",
+        createdBySubject: "artist-1",
+        renewedFromLicenseId: root.id,
+        renewalRootLicenseId: root.id,
+        revisionNumber: 2,
+        terms,
+        validFrom: "2026-09-01T00:00:00.000Z",
+        validUntil: "2026-10-01T00:00:00.000Z",
+        workId: root.workId,
+        workspaceId: root.workspaceId,
+      },
+      dependencies,
+    ).snapshot();
+
+    expect(renewal).toMatchObject({
+      id: "license-2",
+      renewedFromLicenseId: root.id,
+      renewalRootLicenseId: root.id,
+      revisionNumber: 2,
+      status: "draft",
+    });
   });
 });

@@ -870,6 +870,17 @@ export interface CreateLicenseRequest {
   workId: string;
 }
 
+export interface CreateLicenseRenewalRequest {
+  buyerEmail?: null | string;
+  buyerName?: string;
+  domains?: LicenseDomainRule[];
+  externalReference?: null | string;
+  templateId?: string;
+  terms?: LicenseTerms;
+  validFrom?: string;
+  validUntil?: string;
+}
+
 export interface CreateLicenseTemplateRequest {
   defaultValidityDays: number;
   description?: string;
@@ -936,6 +947,8 @@ export interface LicenseResponse {
   issuedAt?: string;
   issuedBySubject?: string;
   revisionNumber: number;
+  renewedFromLicenseId?: string;
+  renewalRootLicenseId: string;
   revokedAt?: string;
   revokedBySubject?: string;
   revocationReason?: string;
@@ -955,6 +968,18 @@ export interface ListLicensesResponse {
   nextCursor: null | string;
 }
 
+export interface ListLicenseRenewalsResponse {
+  items: LicenseResponse[];
+  nextCursor: null | string;
+}
+
+export type LicenseRecordSnapshot = Omit<
+  LicenseResponse,
+  "renewalRootLicenseId"
+> & {
+  renewalRootLicenseId?: string;
+};
+
 export interface LicenseDocumentResponse {
   createdAt: string;
   createdBySubject: string;
@@ -962,7 +987,7 @@ export interface LicenseDocumentResponse {
   id: string;
   licenseId: string;
   licenseRevisionNumber: number;
-  licenseSnapshot: LicenseResponse;
+  licenseSnapshot: LicenseRecordSnapshot;
   rendererVersion: string;
   workId: string;
   workSnapshot: WorkResponse;
@@ -1003,7 +1028,7 @@ export interface EvidenceManifest {
   generatedAt: string;
   generatedBySubject: string;
   inboundResponses?: CaseResponseInboundResponse[];
-  licenses: LicenseResponse[];
+  licenses: LicenseRecordSnapshot[];
   packageId: string;
   recordOrigins: EvidenceManifestRecordOrigins;
   responses: ApprovedCaseResponseEvidence[];

@@ -502,6 +502,16 @@ describePostgres("PostgreSQL core rights workflow", () => {
       { status: "accepted" },
       "buyer-1",
     );
+    const renewal = await licenses.renew({
+      buyerEmail: null,
+      createdBySubject: "artist-2",
+      licenseId: created.id,
+      workspaceId,
+    });
+    const renewalChain = await licenses.listRenewalChain(
+      workspaceId,
+      renewal.id,
+    );
     const authorized = await monitoring.record({
       matchType: "exact",
       provider: "postgres-license-provider",
@@ -521,6 +531,20 @@ describePostgres("PostgreSQL core rights workflow", () => {
         currency: "KRW",
       },
     });
+    expect(renewal).toMatchObject({
+      renewedFromLicenseId: created.id,
+      renewalRootLicenseId: created.id,
+      revisionNumber: 2,
+      status: "draft",
+      templateId: template.id,
+      templateRevisionNumber: 2,
+      validFrom: created.validUntil,
+    });
+    expect(renewal).not.toHaveProperty("buyerEmail");
+    expect(renewalChain.map((item) => item.id)).toEqual([
+      created.id,
+      renewal.id,
+    ]);
     expect(authorized).toMatchObject({
       reviewNote: `유효한 라이선스 자동 판정: ${created.id} (licensed.example)`,
       reviewStatus: "authorized",
@@ -535,6 +559,15 @@ describePostgres("PostgreSQL core rights workflow", () => {
     expect(templateEvents.rows.map((row) => row.event_type)).toEqual([
       "license.template.created",
       "license.template.revised",
+    ]);
+    const renewalEvents = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspaceId, renewal.id],
+    );
+    expect(renewalEvents.rows.map((row) => row.event_type)).toEqual([
+      "license.renewal.created",
     ]);
     await expect(
       pool.query(
@@ -556,6 +589,34 @@ describePostgres("PostgreSQL core rights workflow", () => {
         [created.id],
       ),
     ).rejects.toThrow("license template origin is immutable");
+    await expect(
+      pool.query(
+        "UPDATE licenses SET revision_number = 3 WHERE id = $1",
+        [renewal.id],
+      ),
+    ).rejects.toThrow("license renewal identity is immutable");
+    await expect(
+      pool.query(
+        `INSERT INTO licenses (
+           id, workspace_id, work_id, buyer_name, buyer_email,
+           external_reference, status, terms, template_id,
+           template_revision_number, valid_from, valid_until,
+           revision_number, renewed_from_license_id,
+           renewal_root_license_id, created_by_subject, issued_at,
+           issued_by_subject, accepted_at, accepted_by_subject,
+           revoked_at, revoked_by_subject, revocation_reason,
+           created_at, updated_at
+         )
+         SELECT $3, workspace_id, work_id, buyer_name, buyer_email,
+           external_reference, 'draft', terms, template_id,
+           template_revision_number, valid_until, valid_until + interval '1 day',
+           4, id, renewal_root_license_id, created_by_subject, NULL,
+           NULL, NULL, NULL, NULL, NULL, NULL, created_at, updated_at
+         FROM licenses
+         WHERE workspace_id = $1 AND id = $2`,
+        [workspaceId, created.id, `${workspaceId}-tampered-renewal`],
+      ),
+    ).rejects.toThrow("license renewal predecessor is invalid");
     expect(
       await repositories.licenseTemplates.findById(
         "another-workspace",

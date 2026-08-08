@@ -5,6 +5,10 @@ import type {
 } from "../model/license.js";
 
 export interface LicenseRepository {
+  findRenewalChain(
+    workspaceId: string,
+    renewalRootLicenseId: string,
+  ): Promise<LicenseSnapshot[]>;
   findAllByWorkspace(
     workspaceId: string,
     workId?: string,

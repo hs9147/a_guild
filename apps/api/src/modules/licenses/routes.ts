@@ -1,11 +1,13 @@
 import type {
   ChangeLicenseStatusRequest,
   CreateLicenseRequest,
+  CreateLicenseRenewalRequest,
   CreateLicenseTemplateRequest,
   LicenseResponse,
   LicenseDocumentResponse,
   LicenseTemplateResponse,
   ListLicenseDocumentsResponse,
+  ListLicenseRenewalsResponse,
   ListLicensesResponse,
   ListLicenseTemplatesResponse,
   UpdateLicenseTemplateRequest,
@@ -88,6 +90,22 @@ const changeLicenseStatusSchema = z.object({
   note: z.string().min(1).max(2_000).optional(),
   status: z.enum(["issued", "accepted", "revoked"]),
 });
+const createLicenseRenewalSchema = z
+  .object({
+    buyerEmail: z.string().email().max(320).nullable().optional(),
+    buyerName: z.string().min(1).max(200).optional(),
+    domains: z.array(domainRuleSchema).max(100).optional(),
+    externalReference: z.string().min(1).max(500).nullable().optional(),
+    templateId: z.string().min(1).max(200).optional(),
+    terms: termsSchema.optional(),
+    validFrom: z.iso.datetime({ offset: true }).optional(),
+    validUntil: z.iso.datetime({ offset: true }).optional(),
+  })
+  .refine(
+    (value) =>
+      !value.templateId ||
+      (value.terms === undefined && value.domains === undefined),
+  );
 
 export function registerLicenseRoutes(
   app: FastifyInstance,
@@ -177,6 +195,50 @@ export function registerLicenseRoutes(
       const items = await context.licenseService.list(workspaceId, workId);
 
       return { items, nextCursor: null };
+    },
+  );
+
+  app.get<{ Params: { licenseId: string } }>(
+    "/v1/licenses/:licenseId/renewals",
+    async (request): Promise<ListLicenseRenewalsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { licenseId } = licenseParamsSchema.parse(request.params);
+      return {
+        items: await context.licenseService.listRenewalChain(
+          workspaceId,
+          licenseId,
+        ),
+        nextCursor: null,
+      };
+    },
+  );
+
+  app.post<{
+    Body: CreateLicenseRenewalRequest;
+    Params: { licenseId: string };
+  }>(
+    "/v1/licenses/:licenseId/renewals",
+    async (request, reply): Promise<LicenseResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const { licenseId } = licenseParamsSchema.parse(request.params);
+      const input = createLicenseRenewalSchema.parse(
+        request.body,
+      ) as CreateLicenseRenewalRequest;
+      const renewal = await context.licenseService.renew({
+        ...input,
+        createdBySubject: subject,
+        licenseId,
+        workspaceId,
+      });
+      return reply.code(201).send(renewal);
     },
   );
 

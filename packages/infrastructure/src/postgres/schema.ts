@@ -43,6 +43,7 @@ export const WORK_PROVENANCE_REVISION_GUARD_MIGRATION_ID =
   "031_work_provenance_revision_guard";
 export const LICENSE_TEMPLATES_MIGRATION_ID = "032_license_templates";
 export const NOTIFICATIONS_MIGRATION_ID = "033_notifications";
+export const LICENSE_RENEWALS_MIGRATION_ID = "034_license_renewals";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -2954,4 +2955,83 @@ ALTER TABLE outbox_events
       'evidence_package', 'workspace_deletion'
     )
   );
+`;
+
+export const LICENSE_RENEWALS_SQL = `
+ALTER TABLE licenses
+  ADD COLUMN IF NOT EXISTS renewed_from_license_id text,
+  ADD COLUMN IF NOT EXISTS renewal_root_license_id text;
+
+UPDATE licenses
+SET renewal_root_license_id = id
+WHERE renewal_root_license_id IS NULL;
+
+ALTER TABLE licenses
+  ALTER COLUMN renewal_root_license_id SET NOT NULL,
+  DROP CONSTRAINT IF EXISTS licenses_renewed_from_fk,
+  DROP CONSTRAINT IF EXISTS licenses_renewal_root_fk,
+  DROP CONSTRAINT IF EXISTS licenses_renewal_shape_check,
+  DROP CONSTRAINT IF EXISTS licenses_renewal_revision_unique;
+ALTER TABLE licenses
+  ADD CONSTRAINT licenses_renewed_from_fk
+    FOREIGN KEY (workspace_id, renewed_from_license_id)
+    REFERENCES licenses (workspace_id, id)
+    ON DELETE CASCADE,
+  ADD CONSTRAINT licenses_renewal_root_fk
+    FOREIGN KEY (workspace_id, renewal_root_license_id)
+    REFERENCES licenses (workspace_id, id)
+    ON DELETE CASCADE,
+  ADD CONSTRAINT licenses_renewal_shape_check CHECK (
+    (revision_number = 1 AND renewed_from_license_id IS NULL
+      AND renewal_root_license_id = id) OR
+    (revision_number > 1 AND renewed_from_license_id IS NOT NULL)
+  ),
+  ADD CONSTRAINT licenses_renewal_revision_unique UNIQUE (
+    workspace_id, renewal_root_license_id, revision_number
+  );
+
+CREATE INDEX IF NOT EXISTS licenses_renewal_chain_idx
+  ON licenses (workspace_id, renewal_root_license_id, revision_number);
+
+CREATE OR REPLACE FUNCTION enforce_license_renewal_insert()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  predecessor_root text;
+  predecessor_revision integer;
+  predecessor_work text;
+BEGIN
+  IF NEW.revision_number = 1 THEN RETURN NEW; END IF;
+  SELECT renewal_root_license_id, revision_number, work_id
+  INTO predecessor_root, predecessor_revision, predecessor_work
+  FROM licenses
+  WHERE workspace_id = NEW.workspace_id
+    AND id = NEW.renewed_from_license_id;
+  IF predecessor_root IS NULL OR
+     predecessor_root IS DISTINCT FROM NEW.renewal_root_license_id OR
+     predecessor_revision + 1 <> NEW.revision_number OR
+     predecessor_work IS DISTINCT FROM NEW.work_id THEN
+    RAISE EXCEPTION 'license renewal predecessor is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_renewal_insert
+BEFORE INSERT ON licenses
+FOR EACH ROW EXECUTE FUNCTION enforce_license_renewal_insert();
+
+CREATE OR REPLACE FUNCTION prevent_license_renewal_identity_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.renewed_from_license_id IS DISTINCT FROM NEW.renewed_from_license_id OR
+     OLD.renewal_root_license_id IS DISTINCT FROM NEW.renewal_root_license_id OR
+     OLD.revision_number IS DISTINCT FROM NEW.revision_number THEN
+    RAISE EXCEPTION 'license renewal identity is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_renewal_identity_immutable
+BEFORE UPDATE OF renewed_from_license_id, renewal_root_license_id,
+  revision_number ON licenses
+FOR EACH ROW EXECUTE FUNCTION prevent_license_renewal_identity_update();
 `;

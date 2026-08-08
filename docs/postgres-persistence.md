@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 | --- | --- |
 | 기준일 | 2026-08-08 |
-| 대상 | Workspace·삭제 원장, Membership, 작품 출처·리비전, Vault, 탐지, 사건, 캡처, 사용자 증거 첨부, 대응 문서·발송·수신, 라이선스 템플릿·발급 문서·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
+| 대상 | Workspace·삭제 원장, Membership, 작품 출처·리비전, Vault, 탐지, 사건, 캡처, 사용자 증거 첨부, 대응 문서·발송·수신, 라이선스 템플릿·갱신·발급 문서·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
 | 드라이버 | node-postgres |
 | 로컬 버전 | PostgreSQL 17 |
 
@@ -57,6 +57,7 @@ flowchart LR
 - 사건 대응 문서의 다음 리비전 추가·승인 전이와 Outbox 이벤트를 원자 저장하고 이전 리비전 UPDATE를 차단한다.
 - 승인 대응 발송은 정확한 승인 리비전을 복제해 고정하고, 공급자 이벤트 ID·수신 멱등 키를 원자 확보한 뒤 상태·Outbox를 저장한다.
 - 라이선스 리비전별 문서 스냅샷·렌더러 버전·PDF SHA-256과 생성 이벤트를 원자 저장하고 모든 문서 UPDATE를 차단한다.
+- 라이선스 갱신은 루트·직전 계약·연속 리비전을 자기 참조 제약과 trigger로 검증하며 기존 계약을 변경하지 않는다.
 - 만료 알림은 라이선스·리비전·종료 시각 기반 멱등 키로 생성하고 인앱·이메일 전달, 읽음·성공·실패 Outbox를 원자 저장한다.
 - 이메일 전달은 due 시각, 만료 lease, `FOR UPDATE SKIP LOCKED`로 동시 Worker의 중복 제출을 차단한다.
 - 삭제 정책·객체 원장은 재시도 상태를 보존하고 완료 트랜잭션에서 비보존 행·Membership 정리, Workspace tombstone과 Outbox 이벤트를 함께 커밋한다.
@@ -105,6 +106,7 @@ flowchart LR
 31. `031_work_provenance_revision_guard`: 현재 작품 메타데이터 변경에 대응하는 정확한 다음 리비전 스냅샷 강제
 32. `032_license_templates`: 템플릿 현재값·추가 전용 리비전, 라이선스 출처 FK·불변 trigger, RLS와 Outbox aggregate
 33. `033_notifications`: 사용자 알림 설정, 멱등 만료 알림·채널 전달 원장, claim lease·불변 trigger·RLS와 Outbox aggregate
+34. `034_license_renewals`: 기존 계약 루트 백필, 갱신 자기 참조·연속 리비전·체인 식별자 불변 제약
 
 ## 로컬 실행
 

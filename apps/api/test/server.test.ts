@@ -702,6 +702,24 @@ describe("API server", () => {
       method: "POST",
       url: "/v1/detections",
     });
+    const renewed = await app.inject({
+      body: {},
+      headers,
+      method: "POST",
+      url: `/v1/licenses/${license.id}/renewals`,
+    });
+    const renewal = renewed.json<LicenseResponse>();
+    const renewalChain = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/licenses/${renewal.id}/renewals`,
+    });
+    const duplicateRenewal = await app.inject({
+      body: {},
+      headers,
+      method: "POST",
+      url: `/v1/licenses/${license.id}/renewals`,
+    });
     const revoked = await app.inject({
       body: { note: "계약 해지", status: "revoked" },
       headers,
@@ -741,6 +759,8 @@ describe("API server", () => {
         },
       ],
       effectivityStatus: "inactive",
+      renewalRootLicenseId: license.id,
+      revisionNumber: 1,
       status: "draft",
     });
     expect(beforeAcceptance.json()).toMatchObject({
@@ -756,6 +776,23 @@ describe("API server", () => {
       reviewNote: `유효한 라이선스 자동 판정: ${license.id} (licensed.example)`,
       reviewStatus: "authorized",
     });
+    expect(renewed.statusCode).toBe(201);
+    expect(renewal).toMatchObject({
+      buyerName: license.buyerName,
+      renewedFromLicenseId: license.id,
+      renewalRootLicenseId: license.id,
+      revisionNumber: 2,
+      status: "draft",
+      validFrom: license.validUntil,
+    });
+    expect(renewalChain.json()).toMatchObject({
+      items: [
+        expect.objectContaining({ id: license.id, revisionNumber: 1 }),
+        expect.objectContaining({ id: renewal.id, revisionNumber: 2 }),
+      ],
+      nextCursor: null,
+    });
+    expect(duplicateRenewal.statusCode).toBe(409);
     expect(revoked.json()).toMatchObject({
       effectivityStatus: "revoked",
       revocationReason: "계약 해지",
@@ -765,7 +802,10 @@ describe("API server", () => {
       reviewStatus: "pending",
     });
     expect(listed.json()).toMatchObject({
-      items: [expect.objectContaining({ id: license.id })],
+      items: expect.arrayContaining([
+        expect.objectContaining({ id: license.id }),
+        expect.objectContaining({ id: renewal.id }),
+      ]),
       nextCursor: null,
     });
     expect(fetched.json()).toMatchObject({
