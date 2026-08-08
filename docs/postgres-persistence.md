@@ -3,7 +3,7 @@
 | 항목 | 내용 |
 | --- | --- |
 | 기준일 | 2026-08-02 |
-| 대상 | Workspace·삭제 원장, Membership, 작품 출처·리비전, Vault, 탐지, 사건, 캡처, 사용자 증거 첨부, 대응 문서·발송·수신, 라이선스·발급 문서, 증거 패키지, Outbox, Inbox, RLS |
+| 대상 | Workspace·삭제 원장, Membership, 작품 출처·리비전, Vault, 탐지, 사건, 캡처, 사용자 증거 첨부, 대응 문서·발송·수신, 라이선스 템플릿·발급 문서, 증거 패키지, Outbox, Inbox, RLS |
 | 드라이버 | node-postgres |
 | 로컬 버전 | PostgreSQL 17 |
 
@@ -101,6 +101,7 @@ flowchart LR
 29. `029_case_response_deliveries`: 승인 리비전 발송, 공급자 결과 멱등 원장, 불변 수신 응답, 전이 trigger·RLS와 Outbox aggregate
 30. `030_work_provenance`: 작품 생성 주체·창작/공개 메타데이터, 추가 전용 리비전·RLS와 Outbox 이벤트
 31. `031_work_provenance_revision_guard`: 현재 작품 메타데이터 변경에 대응하는 정확한 다음 리비전 스냅샷 강제
+32. `032_license_templates`: 템플릿 현재값·추가 전용 리비전, 라이선스 출처 FK·불변 trigger, RLS와 Outbox aggregate
 
 ## 로컬 실행
 
@@ -133,7 +134,7 @@ pnpm test:postgres
 
 ## RLS 런타임 요구사항
 
-모든 작업공간 업무 테이블(`works`, `work_metadata_revisions`, `vault_files`, `licenses`, `license_documents`, `detections`, 사건·증거 테이블 등)에 RLS가 활성화되어 있다. 각 저장소는 `BEGIN` 직후 다음 값을 트랜잭션 로컬로 설정한다.
+모든 작업공간 업무 테이블(`works`, `work_metadata_revisions`, `vault_files`, `licenses`, `license_templates`, `license_template_revisions`, `license_documents`, `detections`, 사건·증거 테이블 등)에 RLS가 활성화되어 있다. 각 저장소는 `BEGIN` 직후 다음 값을 트랜잭션 로컬로 설정한다.
 
 ```sql
 SELECT set_config('app.workspace_id', $1, true);

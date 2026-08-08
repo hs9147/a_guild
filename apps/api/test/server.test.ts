@@ -11,6 +11,7 @@ import type {
   EvidencePackageResponse,
   LicenseDocumentResponse,
   LicenseResponse,
+  LicenseTemplateResponse,
   MonitoringAllowlistEntryResponse,
   MonitoringRunResponse,
   ReclassifyMonitoringAllowlistEntryResponse,
@@ -671,6 +672,107 @@ describe("API server", () => {
     expect(fetched.json()).toMatchObject({
       id: license.id,
       status: "revoked",
+    });
+  });
+
+  it("reuses versioned license templates and preserves the selected revision", async () => {
+    const app = createServer();
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "template-artist",
+      "x-workspace-id": "workspace-license-template",
+    };
+    const workResponse = await app.inject({
+      body: { title: "템플릿 적용 작품" },
+      headers,
+      method: "POST",
+      url: "/v1/works",
+    });
+    const work = workResponse.json<WorkResponse>();
+    const terms = {
+      allowAiTraining: false,
+      allowMerchandise: true,
+      allowModification: false,
+      allowRedistribution: false,
+      allowSublicensing: false,
+      amountMicros: "30000000",
+      creditRequired: true,
+      currency: "KRW",
+      exclusive: false,
+      media: ["웹"],
+      paymentStatus: "paid",
+      territories: ["KR"],
+      usageType: "commercial",
+    } as const;
+    const created = await app.inject({
+      body: {
+        defaultValidityDays: 30,
+        domains: [{ domain: "Template.Example.", includeSubdomains: true }],
+        name: "웹 상업 기본",
+        terms,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/license-templates",
+    });
+    const template = created.json<LicenseTemplateResponse>();
+    const revised = await app.inject({
+      body: { defaultValidityDays: 45, description: "캠페인 기본 조건" },
+      headers: {
+        ...headers,
+        "x-development-subject": "template-editor",
+      },
+      method: "PATCH",
+      url: `/v1/license-templates/${template.id}`,
+    });
+    const detail = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/license-templates/${template.id}`,
+    });
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: "/v1/license-templates",
+    });
+    const licenseResponse = await app.inject({
+      body: {
+        buyerName: "템플릿 구매자",
+        templateId: template.id,
+        validFrom: "2026-08-01T00:00:00.000Z",
+        workId: work.id,
+      },
+      headers,
+      method: "POST",
+      url: "/v1/licenses",
+    });
+    const license = licenseResponse.json<LicenseResponse>();
+
+    expect(created.statusCode).toBe(201);
+    expect(revised.json()).toMatchObject({
+      currentRevisionNumber: 2,
+      defaultValidityDays: 45,
+      revisions: [
+        expect.objectContaining({ revisionNumber: 1 }),
+        expect.objectContaining({
+          changedBySubject: "template-editor",
+          revisionNumber: 2,
+        }),
+      ],
+    });
+    expect(detail.json()).toEqual(revised.json());
+    expect(listed.json()).toMatchObject({
+      items: [expect.objectContaining({ id: template.id })],
+      nextCursor: null,
+    });
+    expect(licenseResponse.statusCode).toBe(201);
+    expect(license).toMatchObject({
+      domains: [{ domain: "template.example", includeSubdomains: true }],
+      templateId: template.id,
+      templateRevisionNumber: 2,
+      terms: { amountMicros: "30000000" },
+      validFrom: "2026-08-01T00:00:00.000Z",
+      validUntil: "2026-09-15T00:00:00.000Z",
     });
   });
 

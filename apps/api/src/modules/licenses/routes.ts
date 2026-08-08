@@ -1,10 +1,14 @@
 import type {
   ChangeLicenseStatusRequest,
   CreateLicenseRequest,
+  CreateLicenseTemplateRequest,
   LicenseResponse,
   LicenseDocumentResponse,
+  LicenseTemplateResponse,
   ListLicenseDocumentsResponse,
   ListLicensesResponse,
+  ListLicenseTemplatesResponse,
+  UpdateLicenseTemplateRequest,
 } from "@artist-guild/contracts";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
@@ -39,18 +43,40 @@ const termsSchema = z.object({
   territories: z.array(z.string().min(1).max(200)).min(1).max(100),
   usageType: z.enum(["personal", "commercial", "both"]),
 });
-const createLicenseSchema = z.object({
-  buyerEmail: z.string().email().max(320).optional(),
-  buyerName: z.string().min(1).max(200),
+const createLicenseSchema = z
+  .object({
+    buyerEmail: z.string().email().max(320).optional(),
+    buyerName: z.string().min(1).max(200),
+    domains: z.array(domainRuleSchema).max(100).optional(),
+    externalReference: z.string().min(1).max(500).optional(),
+    templateId: z.string().min(1).max(200).optional(),
+    terms: termsSchema.optional(),
+    validFrom: z.iso.datetime({ offset: true }),
+    validUntil: z.iso.datetime({ offset: true }).optional(),
+    workId: z.string().min(1).max(200),
+  })
+  .refine((value) => Boolean(value.templateId) !== Boolean(value.terms));
+const createLicenseTemplateSchema = z.object({
+  defaultValidityDays: z.number().int().min(1).max(3_650),
+  description: z.string().max(2_000).optional(),
   domains: z.array(domainRuleSchema).max(100).optional(),
-  externalReference: z.string().min(1).max(500).optional(),
+  name: z.string().min(1).max(200),
   terms: termsSchema,
-  validFrom: z.iso.datetime({ offset: true }),
-  validUntil: z.iso.datetime({ offset: true }),
-  workId: z.string().min(1).max(200),
 });
+const updateLicenseTemplateSchema = z
+  .object({
+    defaultValidityDays: z.number().int().min(1).max(3_650).optional(),
+    description: z.string().max(2_000).nullable().optional(),
+    domains: z.array(domainRuleSchema).max(100).optional(),
+    name: z.string().min(1).max(200).optional(),
+    terms: termsSchema.optional(),
+  })
+  .refine((value) => Object.keys(value).length > 0);
 const licenseParamsSchema = z.object({
   licenseId: z.string().min(1).max(200),
+});
+const templateParamsSchema = z.object({
+  templateId: z.string().min(1).max(200),
 });
 const documentParamsSchema = z.object({
   documentId: z.string().min(1).max(200),
@@ -67,6 +93,78 @@ export function registerLicenseRoutes(
   app: FastifyInstance,
   context: AppContext,
 ): void {
+  app.get(
+    "/v1/license-templates",
+    async (request): Promise<ListLicenseTemplatesResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      return {
+        items: await context.licenseTemplateService.list(workspaceId),
+        nextCursor: null,
+      };
+    },
+  );
+
+  app.post<{ Body: CreateLicenseTemplateRequest }>(
+    "/v1/license-templates",
+    async (request, reply): Promise<LicenseTemplateResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const input = createLicenseTemplateSchema.parse(
+        request.body,
+      ) as CreateLicenseTemplateRequest;
+      const template = await context.licenseTemplateService.create({
+        ...input,
+        createdBySubject: subject,
+        workspaceId,
+      });
+      return reply.code(201).send(template);
+    },
+  );
+
+  app.get<{ Params: { templateId: string } }>(
+    "/v1/license-templates/:templateId",
+    async (request): Promise<LicenseTemplateResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { templateId } = templateParamsSchema.parse(request.params);
+      return context.licenseTemplateService.get(workspaceId, templateId);
+    },
+  );
+
+  app.patch<{
+    Body: UpdateLicenseTemplateRequest;
+    Params: { templateId: string };
+  }>(
+    "/v1/license-templates/:templateId",
+    async (request): Promise<LicenseTemplateResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const { templateId } = templateParamsSchema.parse(request.params);
+      const input = updateLicenseTemplateSchema.parse(
+        request.body,
+      ) as UpdateLicenseTemplateRequest;
+      return context.licenseTemplateService.revise(
+        workspaceId,
+        templateId,
+        input,
+        subject,
+      );
+    },
+  );
+
   app.get<{ Querystring: { workId?: string } }>(
     "/v1/licenses",
     async (request): Promise<ListLicensesResponse> => {

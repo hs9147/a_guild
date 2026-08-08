@@ -8,6 +8,7 @@ import type {
   EvidencePackageRepository,
   LicenseDocumentRepository,
   LicenseRepository,
+  LicenseTemplateRepository,
   MonitoringAllowlistRepository,
   MonitoringProviderBillingRepository,
   MonitoringProviderCallRepository,
@@ -28,6 +29,7 @@ import { PostgresCaseResponseDeliveryRepository } from "./postgres-case-response
 import { PostgresDetectionRepository } from "./postgres-detection-repository.js";
 import { PostgresEvidencePackageRepository } from "./postgres-evidence-package-repository.js";
 import { PostgresLicenseRepository } from "./postgres-license-repository.js";
+import { PostgresLicenseTemplateRepository } from "./postgres-license-template-repository.js";
 import { PostgresLicenseDocumentRepository } from "./postgres-license-document-repository.js";
 import { PostgresMonitoringAllowlistRepository } from "./postgres-monitoring-allowlist-repository.js";
 import { PostgresMonitoringProviderBillingRepository } from "./postgres-monitoring-provider-billing-repository.js";
@@ -48,6 +50,7 @@ export interface RepositorySet {
   evidencePackages: EvidencePackageRepository;
   licenseDocuments: LicenseDocumentRepository;
   licenses: LicenseRepository;
+  licenseTemplates: LicenseTemplateRepository;
   monitoringAllowlist: MonitoringAllowlistRepository;
   monitoringProviderBilling: MonitoringProviderBillingRepository;
   monitoringProviderCalls: MonitoringProviderCallRepository;
@@ -70,6 +73,7 @@ export function createPostgresRepositories(pool: Pool): RepositorySet {
     evidencePackages: new PostgresEvidencePackageRepository(pool),
     licenseDocuments: new PostgresLicenseDocumentRepository(pool),
     licenses: new PostgresLicenseRepository(pool),
+    licenseTemplates: new PostgresLicenseTemplateRepository(pool),
     monitoringAllowlist:
       new PostgresMonitoringAllowlistRepository(pool),
     monitoringProviderBilling:

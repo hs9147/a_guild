@@ -12,6 +12,7 @@ import {
   LicenseDocumentService,
   type LicensePdfRenderer,
   LicenseService,
+  LicenseTemplateService,
   MonitoringAuthorizationService,
   MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
@@ -39,6 +40,7 @@ import {
   InMemoryDetectionRepository,
   InMemoryEvidencePackageRepository,
   InMemoryLicenseRepository,
+  InMemoryLicenseTemplateRepository,
   InMemoryLicenseDocumentRepository,
   InMemoryMonitoringAllowlistRepository,
   InMemoryMonitoringProviderBillingRepository,
@@ -69,6 +71,7 @@ export interface AppContext {
   evidencePackageService: EvidencePackageService;
   licenseDocumentService: LicenseDocumentService;
   licenseService: LicenseService;
+  licenseTemplateService: LicenseTemplateService;
   monitoringAllowlistReclassificationService: MonitoringAllowlistReclassificationService;
   monitoringAllowlistService: MonitoringAllowlistService;
   monitoringProviderBillingService: MonitoringProviderBillingService;
@@ -115,6 +118,7 @@ export function createAppContext(
     evidencePackages: new InMemoryEvidencePackageRepository(),
     licenseDocuments: new InMemoryLicenseDocumentRepository(),
     licenses: new InMemoryLicenseRepository(),
+    licenseTemplates: new InMemoryLicenseTemplateRepository(),
     monitoringAllowlist:
       new InMemoryMonitoringAllowlistRepository(),
     monitoringProviderBilling:
@@ -176,6 +180,7 @@ export function createAppContext(
     repositories.licenses,
     repositories.works,
     dependencies,
+    repositories.licenseTemplates,
   );
   const monitoringAuthorizationService =
     new MonitoringAuthorizationService(
@@ -245,6 +250,10 @@ export function createAppContext(
       dependencies,
     ),
     licenseService,
+    licenseTemplateService: new LicenseTemplateService(
+      repositories.licenseTemplates,
+      dependencies,
+    ),
     monitoringAllowlistReclassificationService:
       new MonitoringAllowlistReclassificationService(
         repositories.monitoringAllowlist,

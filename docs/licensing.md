@@ -2,9 +2,9 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.1 |
-| 기준일 | 2026-08-01 |
-| 구현 상태 | 핵심 계약·상태·영속화·탐지 연동·불변 PDF 발급 완료 |
+| 문서 버전 | v1.2 |
+| 기준일 | 2026-08-02 |
+| 구현 상태 | 추가 전용 조건 템플릿·핵심 계약·상태·영속화·탐지 연동·불변 PDF 발급 완료 |
 
 ## 1. 구현 범위
 
@@ -19,8 +19,11 @@
 - 유효 시작·종료 시각
 - exact 또는 명시적 하위 도메인 허용 규칙
 - 생성·발급·수락·취소 수행 주체와 시각
+- 사용한 템플릿 식별자와 정확한 템플릿 리비전
 
-전자서명, 결제 자체 처리, 새 조건 리비전, 갱신과 만료 알림은 아직 포함하지 않는다. PDF는 발급 시점의 라이선스·작품 스냅샷과 렌더러 버전·SHA-256을 고정해 제공한다.
+템플릿은 이름·설명, 구조화 조건, 허용 도메인과 1~3650일 기본 이용 기간을 저장한다. 변경은 기존 내용을 덮어쓰지 않고 변경 주체·시각이 있는 다음 리비전으로 추가한다. 템플릿으로 Draft를 만들면 현재 리비전의 조건·도메인을 복제하고 종료 시각을 생략한 경우 시작 시각에 기본 기간을 더한다. 이후 템플릿을 바꿔도 기존 라이선스는 변하지 않는다.
+
+전자서명, 결제 자체 처리, 발급된 계약의 새 조건 리비전, 갱신과 만료 알림은 아직 포함하지 않는다. PDF는 발급 시점의 라이선스·작품 스냅샷과 렌더러 버전·SHA-256을 고정해 제공한다.
 
 ## 2. 상태와 유효성
 
@@ -53,10 +56,12 @@ stateDiagram-v2
 
 | 메서드 | 경로 | 설명 |
 | --- | --- | --- |
+| `GET`, `POST` | `/v1/license-templates` | 템플릿 목록·생성 |
+| `GET`, `PATCH` | `/v1/license-templates/{templateId}` | 현재 템플릿·전체 리비전 조회, 다음 리비전 추가 |
 | `GET` | `/v1/licenses` | 작업공간 라이선스 목록 |
 | `GET` | `/v1/licenses?workId=...` | 작품별 라이선스 목록 |
 | `GET` | `/v1/licenses/{licenseId}` | 조건·상태·유효성 상세 |
-| `POST` | `/v1/licenses` | Draft 라이선스 생성 |
+| `POST` | `/v1/licenses` | 직접 조건 또는 템플릿으로 Draft 라이선스 생성 |
 | `PATCH` | `/v1/licenses/{licenseId}/status` | `issued`, `accepted`, `revoked` 전이 |
 | `GET` | `/v1/licenses/{licenseId}/documents` | 리비전별 불변 발급 문서 목록 |
 | `POST` | `/v1/licenses/{licenseId}/documents` | 현재 발급 가능 리비전의 PDF 스냅샷 생성 |
@@ -78,10 +83,14 @@ stateDiagram-v2
 ## 5. 영속화와 이벤트
 
 - `licenses`: 구조화 조건 JSONB, 구매자, 기간, 상태, 수행 주체와 시각
+- `license_templates`: 현재 템플릿 스냅샷과 생성 출처
+- `license_template_revisions`: 조건·도메인·기본 기간의 추가 전용 전체 이력
 - `license_domains`: 정규화 도메인과 하위 도메인 정책
 - `license_documents`: 정확한 라이선스 리비전·작품 스냅샷, 렌더러 버전과 PDF SHA-256
 - 작품과 라이선스, 라이선스와 도메인은 `workspace_id`를 포함한 복합 외래 키로 연결
-- 세 테이블 모두 `ENABLE/FORCE ROW LEVEL SECURITY`
+- 라이선스 관련 다섯 테이블 모두 `ENABLE/FORCE ROW LEVEL SECURITY`
+- 템플릿 생성·수정은 `license.template.created`, `license.template.revised` Outbox 이벤트와 원자 저장
+- 라이선스는 사용한 템플릿 리비전을 복합 외래 키로 고정하며 이 출처의 UPDATE를 trigger로 차단
 - 생성과 실제 상태 변경은 업무 행과 같은 트랜잭션에 `license.created`, `license.status.changed` Outbox 이벤트 저장
 - 문서 생성은 `license.document.created`, 검증된 다운로드는 `license.document.downloaded` 감사 이벤트 저장
 - 조건·기간·도메인은 최초 INSERT 뒤 상태 저장 경로에서 갱신하지 않음
@@ -91,7 +100,7 @@ stateDiagram-v2
 
 ## 6. 다음 구현
 
-1. 기존 리비전을 보존하는 조건 변경·갱신
+1. 발급된 계약의 기존 리비전을 보존하는 조건 변경·갱신
 2. 만료 예정 알림과 만료·취소 도메인의 pending 탐지 소급 판정
 3. 구매자 수락용 제한 세션·전자서명 공급자 연동
 4. 장기 보존용 최초 PDF 바이트의 WORM 객체 저장

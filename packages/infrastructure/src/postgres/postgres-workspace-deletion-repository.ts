@@ -260,6 +260,16 @@ export class PostgresWorkspaceDeletionRepository
         values,
       );
       await client.query(
+        `DELETE FROM license_templates template
+         WHERE template.workspace_id = $1
+           AND NOT EXISTS (
+             SELECT 1 FROM licenses license
+             WHERE license.workspace_id = template.workspace_id
+               AND license.template_id = template.id
+           )`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
         `DELETE FROM monitoring_provider_calls WHERE workspace_id = $1 AND NOT (work_id = ANY($2::text[]))`,
         values,
       );

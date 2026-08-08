@@ -1,10 +1,14 @@
 import type {
   ChangeLicenseStatusRequest,
+  CreateLicenseRequest,
   LicenseDomainRule,
   LicenseResponse,
 } from "@artist-guild/contracts";
 
-import { DomainNotFoundError } from "../errors.js";
+import {
+  DomainNotFoundError,
+  DomainValidationError,
+} from "../errors.js";
 import { createOutboxEvent } from "../events/outbox-event.js";
 import {
   License,
@@ -18,6 +22,7 @@ import {
 } from "../model/monitoring-allowlist-entry.js";
 import type { WorkDependencies } from "../model/work.js";
 import type { LicenseRepository } from "../ports/license-repository.js";
+import type { LicenseTemplateRepository } from "../ports/license-template-repository.js";
 import type { WorkRepository } from "../ports/work-repository.js";
 
 export interface LicenseDomainAuthorization {
@@ -26,14 +31,20 @@ export interface LicenseDomainAuthorization {
   reason: string;
 }
 
+export interface CreateLicenseServiceCommand extends CreateLicenseRequest {
+  createdBySubject: string;
+  workspaceId: string;
+}
+
 export class LicenseService {
   constructor(
     private readonly licenses: LicenseRepository,
     private readonly works: WorkRepository,
     private readonly dependencies: WorkDependencies,
+    private readonly templates?: LicenseTemplateRepository,
   ) {}
 
-  async create(command: CreateLicenseCommand): Promise<LicenseResponse> {
+  async create(command: CreateLicenseServiceCommand): Promise<LicenseResponse> {
     const work = await this.works.findById(
       command.workspaceId,
       command.workId,
@@ -45,7 +56,49 @@ export class LicenseService {
       );
     }
 
-    const license = License.create(command, this.dependencies);
+    const template = command.templateId
+      ? await this.templates?.findById(command.workspaceId, command.templateId)
+      : undefined;
+    if (command.templateId && !template) {
+      throw new DomainNotFoundError("라이선스 템플릿을 찾을 수 없습니다.");
+    }
+    if (command.templateId && command.terms) {
+      throw new DomainValidationError(
+        "템플릿과 직접 라이선스 조건을 동시에 지정할 수 없습니다.",
+      );
+    }
+    if (command.templateId && command.domains !== undefined) {
+      throw new DomainValidationError(
+        "템플릿과 직접 허용 도메인을 동시에 지정할 수 없습니다.",
+      );
+    }
+    if (!template && !command.terms) {
+      throw new DomainValidationError(
+        "라이선스 조건 또는 템플릿이 필요합니다.",
+      );
+    }
+    const validUntil =
+      command.validUntil ??
+      (template
+        ? addUtcDays(command.validFrom, template.defaultValidityDays)
+        : undefined);
+    if (!validUntil) {
+      throw new DomainValidationError(
+        "직접 조건 라이선스에는 종료 시각이 필요합니다.",
+      );
+    }
+    const licenseCommand: CreateLicenseCommand = {
+      ...command,
+      ...((template?.domains ?? command.domains) !== undefined
+        ? { domains: template?.domains ?? command.domains! }
+        : {}),
+      terms: template?.terms ?? command.terms!,
+      validUntil,
+      ...(template
+        ? { templateRevisionNumber: template.currentRevisionNumber }
+        : {}),
+    };
+    const license = License.create(licenseCommand, this.dependencies);
     const snapshot = license.snapshot();
     const event = createOutboxEvent(
       {
@@ -170,6 +223,15 @@ export class LicenseService {
 
     return null;
   }
+}
+
+function addUtcDays(start: string, days: number): string {
+  const value = new Date(start);
+  if (Number.isNaN(value.getTime())) {
+    throw new DomainValidationError("라이선스 시작 시각이 올바르지 않습니다.");
+  }
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString();
 }
 
 function bestDomainMatch(

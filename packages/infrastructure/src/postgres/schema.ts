@@ -41,6 +41,7 @@ export const CASE_RESPONSE_DELIVERIES_MIGRATION_ID =
 export const WORK_PROVENANCE_MIGRATION_ID = "030_work_provenance";
 export const WORK_PROVENANCE_REVISION_GUARD_MIGRATION_ID =
   "031_work_provenance_revision_guard";
+export const LICENSE_TEMPLATES_MIGRATION_ID = "032_license_templates";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -2585,4 +2586,179 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+`;
+
+export const LICENSE_TEMPLATES_SQL = `
+CREATE TABLE IF NOT EXISTS license_templates (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+  description text CHECK (
+    description IS NULL OR char_length(description) BETWEEN 1 AND 2000
+  ),
+  default_validity_days integer NOT NULL CHECK (
+    default_validity_days BETWEEN 1 AND 3650
+  ),
+  domains jsonb NOT NULL CHECK (
+    jsonb_typeof(domains) = 'array' AND jsonb_array_length(domains) <= 100
+  ),
+  terms jsonb NOT NULL CHECK (jsonb_typeof(terms) = 'object'),
+  current_revision_number integer NOT NULL CHECK (
+    current_revision_number > 0
+  ),
+  created_by_subject text NOT NULL CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  updated_by_subject text NOT NULL CHECK (
+    char_length(updated_by_subject) BETWEEN 1 AND 500
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  CHECK (updated_at >= created_at)
+);
+
+CREATE TABLE IF NOT EXISTS license_template_revisions (
+  workspace_id text NOT NULL,
+  template_id text NOT NULL,
+  revision_number integer NOT NULL CHECK (revision_number > 0),
+  name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+  description text CHECK (
+    description IS NULL OR char_length(description) BETWEEN 1 AND 2000
+  ),
+  default_validity_days integer NOT NULL CHECK (
+    default_validity_days BETWEEN 1 AND 3650
+  ),
+  domains jsonb NOT NULL CHECK (
+    jsonb_typeof(domains) = 'array' AND jsonb_array_length(domains) <= 100
+  ),
+  terms jsonb NOT NULL CHECK (jsonb_typeof(terms) = 'object'),
+  changed_by_subject text NOT NULL CHECK (
+    char_length(changed_by_subject) BETWEEN 1 AND 500
+  ),
+  changed_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, template_id, revision_number),
+  FOREIGN KEY (workspace_id, template_id)
+    REFERENCES license_templates (workspace_id, id)
+    ON DELETE CASCADE
+);
+
+ALTER TABLE licenses
+  ADD COLUMN IF NOT EXISTS template_id text,
+  ADD COLUMN IF NOT EXISTS template_revision_number integer;
+ALTER TABLE licenses
+  DROP CONSTRAINT IF EXISTS licenses_template_origin_check,
+  DROP CONSTRAINT IF EXISTS licenses_template_revision_fk;
+ALTER TABLE licenses
+  ADD CONSTRAINT licenses_template_origin_check CHECK (
+    (template_id IS NULL AND template_revision_number IS NULL) OR
+    (template_id IS NOT NULL AND template_revision_number > 0)
+  ),
+  ADD CONSTRAINT licenses_template_revision_fk
+    FOREIGN KEY (workspace_id, template_id, template_revision_number)
+    REFERENCES license_template_revisions (
+      workspace_id, template_id, revision_number
+    )
+    ON DELETE RESTRICT;
+
+CREATE OR REPLACE FUNCTION prevent_license_template_origin_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.template_id IS DISTINCT FROM NEW.template_id OR
+     OLD.template_revision_number IS DISTINCT FROM NEW.template_revision_number THEN
+    RAISE EXCEPTION 'license template origin is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_template_origin_immutable
+BEFORE UPDATE OF template_id, template_revision_number ON licenses
+FOR EACH ROW EXECUTE FUNCTION prevent_license_template_origin_update();
+
+CREATE INDEX IF NOT EXISTS license_templates_workspace_updated_idx
+  ON license_templates (workspace_id, updated_at DESC, id DESC);
+
+ALTER TABLE license_templates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_templates FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_templates_workspace_isolation
+  ON license_templates
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+ALTER TABLE license_template_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_template_revisions FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_template_revisions_workspace_isolation
+  ON license_template_revisions
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION enforce_license_template_transition()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  content_changed boolean;
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'license template creation provenance is immutable';
+  END IF;
+  content_changed :=
+    OLD.name IS DISTINCT FROM NEW.name OR
+    OLD.description IS DISTINCT FROM NEW.description OR
+    OLD.default_validity_days IS DISTINCT FROM NEW.default_validity_days OR
+    OLD.domains IS DISTINCT FROM NEW.domains OR
+    OLD.terms IS DISTINCT FROM NEW.terms;
+  IF content_changed AND
+     NEW.current_revision_number <> OLD.current_revision_number + 1 THEN
+    RAISE EXCEPTION 'license template change requires the next revision';
+  END IF;
+  IF NOT content_changed AND
+     NEW.current_revision_number <> OLD.current_revision_number THEN
+    RAISE EXCEPTION 'license template revision cannot advance without changes';
+  END IF;
+  IF content_changed AND NOT EXISTS (
+    SELECT 1 FROM license_template_revisions revision
+    WHERE revision.workspace_id = NEW.workspace_id
+      AND revision.template_id = NEW.id
+      AND revision.revision_number = NEW.current_revision_number
+      AND revision.name IS NOT DISTINCT FROM NEW.name
+      AND revision.description IS NOT DISTINCT FROM NEW.description
+      AND revision.default_validity_days = NEW.default_validity_days
+      AND revision.domains IS NOT DISTINCT FROM NEW.domains
+      AND revision.terms IS NOT DISTINCT FROM NEW.terms
+  ) THEN
+    RAISE EXCEPTION 'license template revision snapshot is missing';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER license_template_transition
+BEFORE UPDATE ON license_templates
+FOR EACH ROW EXECUTE FUNCTION enforce_license_template_transition();
+
+CREATE OR REPLACE FUNCTION prevent_license_template_revision_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'license template revision is immutable';
+END;
+$$;
+CREATE TRIGGER license_template_revision_immutable
+BEFORE UPDATE ON license_template_revisions
+FOR EACH ROW EXECUTE FUNCTION prevent_license_template_revision_update();
+
+ALTER TABLE outbox_events
+  DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events
+  ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+    aggregate_type IN (
+      'work', 'detection', 'case', 'case_capture',
+      'case_evidence_attachment', 'case_response',
+      'case_response_delivery', 'vault_file', 'license',
+      'license_document', 'license_template', 'evidence_package',
+      'workspace_deletion'
+    )
+  );
 `;

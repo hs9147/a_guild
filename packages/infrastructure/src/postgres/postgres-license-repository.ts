@@ -37,6 +37,8 @@ interface LicenseRow extends QueryResultRow {
   revocation_reason: string | null;
   status: LicenseSnapshot["status"];
   terms: LicenseTermsRow;
+  template_id: string | null;
+  template_revision_number: number | null;
   updated_at: Date | string;
   valid_from: Date | string;
   valid_until: Date | string;
@@ -78,6 +80,8 @@ const SELECT_COLUMNS = `
   external_reference,
   status,
   terms,
+  template_id,
+  template_revision_number,
   valid_from,
   valid_until,
   revision_number,
@@ -181,6 +185,8 @@ export class PostgresLicenseRepository implements LicenseRepository {
               external_reference,
               status,
               terms,
+              template_id,
+              template_revision_number,
               valid_from,
               valid_until,
               revision_number,
@@ -196,8 +202,8 @@ export class PostgresLicenseRepository implements LicenseRepository {
               updated_at
             )
             VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10,
-              $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+              $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12,
+              $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23
             )
             ON CONFLICT (id) DO UPDATE SET
               status = EXCLUDED.status,
@@ -220,6 +226,8 @@ export class PostgresLicenseRepository implements LicenseRepository {
             snapshot.externalReference ?? null,
             snapshot.status,
             JSON.stringify(snapshot.terms),
+            snapshot.templateId ?? null,
+            snapshot.templateRevisionNumber ?? null,
             snapshot.validFrom,
             snapshot.validUntil,
             snapshot.revisionNumber,
@@ -317,6 +325,10 @@ function mapLicense(
 
   optional(snapshot, "buyerEmail", row.buyer_email);
   optional(snapshot, "externalReference", row.external_reference);
+  optional(snapshot, "templateId", row.template_id);
+  if (row.template_revision_number) {
+    snapshot.templateRevisionNumber = row.template_revision_number;
+  }
   optionalDate(snapshot, "issuedAt", row.issued_at);
   optional(snapshot, "issuedBySubject", row.issued_by_subject);
   optionalDate(snapshot, "acceptedAt", row.accepted_at);
@@ -334,7 +346,8 @@ function optional<
     | "issuedBySubject"
     | "acceptedBySubject"
     | "revokedBySubject"
-    | "revocationReason",
+    | "revocationReason"
+    | "templateId",
 >(snapshot: LicenseSnapshot, key: TKey, value: null | string): void {
   if (value) {
     snapshot[key] = value;

@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.14 |
+| 문서 버전 | v1.15 |
 | 기준일 | 2026-08-02 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
@@ -31,6 +31,8 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `monitoring_provider_billing_records` | 공급자 청구 대조 원장 | 호출별 청구 여부·확정 단위·금액·근거·수행 주체 |
 | `monitoring_allowlist_entries` | 정상 사용 허용 규칙 | 작업공간·작품 범위 도메인과 하위 도메인 정책 |
 | `licenses` | 라이선스 계약 스냅샷 | 구매자·기간·상태·구조화 조건·수행 주체 |
+| `license_templates` | 재사용 라이선스 조건 | 현재 이름·조건·도메인·기본 이용 기간과 생성 출처 |
+| `license_template_revisions` | 템플릿 추가 전용 이력 | 리비전별 전체 조건과 변경 주체·시각 |
 | `license_domains` | 라이선스 허용 사용처 | 라이선스별 정규화 도메인과 하위 도메인 정책 |
 | `license_documents` | 불변 라이선스 발급본 | 라이선스·작품 스냅샷, 렌더러 버전과 PDF SHA-256 |
 | `detections` | 탐지 결과 | 발견 URL, 공급자 정보, 판정, 반복 발견 정보 |
@@ -605,6 +607,8 @@ erDiagram
 | `external_reference` | `text` | 가능 | 외부 계약·결제 참조, 최대 500자 |
 | `status` | `text` | 불가 | `draft`, `issued`, `accepted`, `revoked` |
 | `terms` | `jsonb` | 불가 | 구조화 이용·지역·금액·결제·크레딧 조건 스냅샷 |
+| `template_id` | `text` | 가능 | 생성에 사용한 라이선스 템플릿 |
+| `template_revision_number` | `integer` | 가능 | 복제한 정확한 템플릿 리비전 |
 | `valid_from` | `timestamptz` | 불가 | 유효기간 시작, 포함 경계 |
 | `valid_until` | `timestamptz` | 불가 | 유효기간 종료, 제외 경계 |
 | `revision_number` | `integer` | 불가 | 문서 리비전, 현재 생성값 1 |
@@ -617,6 +621,14 @@ erDiagram
 | `updated_at` | `timestamptz` | 불가 | 마지막 상태 변경 시각 |
 
 `valid_until > valid_from`, 양의 리비전, 상태값과 수행 시각·주체 쌍을 CHECK로 검증한다. 작품 복합 외래 키는 다른 작업공간 작품과의 연결을 차단하고 작품 삭제 시 라이선스를 함께 제거한다. Accepted 유효기간 조회를 위한 부분 인덱스와 작업공간·작품별 최근 변경 인덱스를 둔다. 저장소의 충돌 갱신은 상태·상태 감사 필드만 변경해 최초 조건·기간·구매자·도메인 스냅샷을 덮어쓰지 않는다.
+
+템플릿 식별자와 리비전은 둘 다 있거나 둘 다 없어야 한다. `(workspace_id, template_id, template_revision_number)` 외래 키가 실제 템플릿 리비전을 가리키며 생성 후 출처 변경은 trigger가 거부한다.
+
+### 3.7.1.1 `license_templates`, `license_template_revisions`
+
+현재 템플릿 행은 이름·설명, 기본 이용 기간, 정규화 도메인 JSON, 구조화 조건 JSON, 현재 리비전, 생성/변경 주체·시각을 저장한다. 리비전 테이블의 기본 키는 `(workspace_id, template_id, revision_number)`이며 각 시점의 전체 값을 추가 전용으로 보존한다.
+
+현재값 변경은 번호를 정확히 1 증가시키고 값이 일치하는 다음 리비전 행을 같은 트랜잭션에 먼저 저장해야 한다. 이전 리비전 UPDATE, 생성 출처 변경과 리비전 없는 직접 SQL을 trigger가 차단한다. 두 테이블 모두 `ENABLE/FORCE RLS`를 적용한다.
 
 ### 3.7.2 `license_domains`
 
@@ -908,7 +920,7 @@ manifest는 JSON 객체여야 하며 내부 `packageId`, `workspaceId`, 사건·
 
 ### 3.18 작업공간 RLS 정책
 
-`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `licenses`, `license_domains`, `license_documents`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -1048,6 +1060,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 29 | `029_case_response_deliveries` | 승인 리비전 발송 스냅샷, 공급자 이벤트·수신 응답 불변 원장, 전이 trigger·RLS와 Outbox aggregate |
 | 30 | `030_work_provenance` | 작품 생성 주체·창작/공개 메타데이터, 추가 전용 리비전·RLS·Outbox 이벤트 |
 | 31 | `031_work_provenance_revision_guard` | 현재 작품 메타데이터와 다음 리비전 스냅샷 일치 강제 |
+| 32 | `032_license_templates` | 라이선스 템플릿·추가 전용 리비전, 계약 출처 FK·불변 trigger, RLS·Outbox aggregate |
 
 실행 방식:
 

@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.37 |
+| 문서 버전 | v0.38 |
 | 기준일 | 2026-08-02 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
@@ -22,11 +22,11 @@
 | --- | ---: |
 | 실행 애플리케이션 | 6개: Web, API, Worker, Scheduler, PDF Sandbox, Image Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
-| HTTP API | 66개: 작품 상세·메타데이터 리비전 2개 포함 |
-| 핵심 도메인 모델 | 13개: 기존 12개 + CaseResponseDelivery |
-| PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Capture·Evidence·Delivery·Deletion·Outbox·Inbox 27개 + 마이그레이션 이력 1개 |
-| 마이그레이션 | 31개 |
-| 기본 자동 테스트 | 235개 통과 |
+| HTTP API | 70개: 라이선스 템플릿 목록·생성·상세·리비전 4개 포함 |
+| 핵심 도메인 모델 | 14개: LicenseTemplate 포함 |
+| PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Capture·Evidence·Delivery·Deletion·Outbox·Inbox 29개 + 마이그레이션 이력 1개 |
+| 마이그레이션 | 32개 |
+| 기본 자동 테스트 | 238개 통과 |
 | PostgreSQL 통합 테스트 | 17개 통과 |
 
 ## 2. 구현 범위
@@ -57,7 +57,7 @@
 | Monitoring | 부분 구현 | Google Vision, 공개 파생본, 실행·공급자 요청 단위 ledger, 단가 스냅샷·추정 비용, 호출 조회·불변 청구 대조·확정 비용, 주기 scheduler, 허용 목록·유효 라이선스 도메인 자동 승인과 허용 목록 소급 승인 완료; 자동 청구 가져오기 예정 |
 | Case | 부분 구현 | 전환·타임라인, URL 캡처, 사용자 증거, 대응 문서 리비전·승인, 승인 스냅샷 멱등 발송·전달 결과·수신 응답 원장 완료; 자동 screenshot·실제 공급자 어댑터 예정 |
 | Evidence | 부분 구현 | 작품 생성 주체·창작/공개 시각·URL·리비전, 캡처·검증 첨부·승인 대응 문서·발송/수신 origin, HMAC·키 회전, 불변 PostgreSQL·RLS, JSON·CSV·한글 A4 PDF 완료; 원본 포함 확장 패키지 예정 |
-| Licensing | 부분 구현 | 구매자·기간·매체·지역·이용·금액·결제·크레딧 조건, 도메인, 발급·수락·취소, 유효성·탐지 연동과 리비전별 불변 PDF·재현 SHA 검증 완료; 새 조건 리비전·갱신·알림 예정 |
+| Licensing | 부분 구현 | 조건·도메인·기본 기간 템플릿과 추가 전용 리비전, 템플릿 출처 Draft, 발급·수락·취소, 유효성·탐지 연동과 불변 PDF·재현 SHA 검증 완료; 계약 조건 갱신·알림 예정 |
 | 인증 | 완료 | OIDC JWT 검증, Workspace Membership, RBAC와 운영 fail-closed |
 | 감사·알림 | 예정 | 감사 이벤트, 앱·이메일 알림 |
 
@@ -171,6 +171,10 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `GET` | `/v1/case-response-deliveries/{deliveryId}/inbound-responses` | 완료 | 발송별 외부 수신 응답 원장 |
 | `POST` | `/v1/case-response-deliveries/{deliveryId}/inbound-responses` | 완료 | 외부 응답의 사용자 기록·멱등 키 보존 |
 | `GET` | `/v1/licenses` | 완료 | 작업공간 전체 또는 작품별 라이선스 조회 |
+| `GET` | `/v1/license-templates` | 완료 | 작업공간 템플릿과 전체 리비전 목록 |
+| `POST` | `/v1/license-templates` | 완료 | 조건·도메인·기본 기간 템플릿 생성 |
+| `GET` | `/v1/license-templates/{templateId}` | 완료 | 템플릿 현재 값과 전체 리비전 상세 |
+| `PATCH` | `/v1/license-templates/{templateId}` | 완료 | 템플릿 변경을 새 불변 리비전으로 추가 |
 | `GET` | `/v1/licenses/{licenseId}` | 완료 | 라이선스 조건·상태·유효성 상세 조회 |
 | `POST` | `/v1/licenses` | 완료 | 구조화된 조건과 허용 도메인으로 Draft 생성 |
 | `PATCH` | `/v1/licenses/{licenseId}/status` | 완료 | 발급·수락·취소 상태 전이와 수행 주체 기록 |
@@ -266,7 +270,7 @@ flowchart LR
 | 검증 | 결과 | 포함 범위 |
 | --- | --- | --- |
 | `pnpm typecheck` | 통과 | 전체 9개 workspace 프로젝트 |
-| `pnpm test` | 235개 통과 | 기존 전체 범위와 작품 출처·추가 전용 메타데이터 리비전·증거 패키지 연결 |
+| `pnpm test` | 238개 통과 | 기존 전체 범위와 라이선스 템플릿 리비전·출처 기반 생성 |
 | `pnpm build` | 통과 | Next.js 프로덕션 빌드와 전체 TypeScript 빌드 |
 | `pnpm test:postgres` | 17개 통과 | 기존 전체 범위와 작품 출처 리비전 원자성·우회 변경 차단·Outbox·RLS |
 | API 스모크 테스트 | 통과 | 생성·활성화·탐지·실행 요약·판정·사건·상태 |

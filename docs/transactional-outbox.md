@@ -67,6 +67,8 @@ sequenceDiagram
 | `case.response.delivery.failed` | 호출 또는 제출 뒤 실패 | `caseId`, `responseId`, `failureCode`, `attempts` |
 | `case.response.inbound.recorded` | 발송에 연결된 외부 응답 기록 | `caseId`, `responseId`, `inboundResponseId`, `receivedAt` |
 | `license.created` | 구조화 라이선스 Draft 생성 | `workId`, `revisionNumber`, `status` |
+| `license.template.created` | 재사용 조건 템플릿 리비전 1 생성 | `revisionNumber` |
+| `license.template.revised` | 템플릿의 다음 불변 리비전 추가 | `revisionNumber`, `revisedBySubject` |
 | `license.status.changed` | 라이선스 발급·수락·취소 | `workId`, `fromStatus`, `toStatus` |
 | `license.document.created` | 라이선스 리비전의 불변 PDF 스냅샷 생성 | `licenseId`, `workId`, `licenseRevisionNumber`, `documentSha256` |
 | `license.document.downloaded` | 재현 SHA 검증을 통과한 PDF 다운로드 | `licenseId`, `downloadedBySubject`, `documentSha256` |

@@ -16,6 +16,9 @@ import type { WorkDependencies } from "./work.js";
 
 export interface CreateLicenseCommand extends CreateLicenseRequest {
   createdBySubject: string;
+  templateRevisionNumber?: number;
+  terms: LicenseTerms;
+  validUntil: string;
   workspaceId: string;
 }
 
@@ -58,11 +61,11 @@ export class License {
         "생성 주체",
         500,
       ),
-      domains: normalizeDomains(command.domains ?? []),
+      domains: normalizeLicenseDomains(command.domains ?? []),
       id: dependencies.ids.next(),
       revisionNumber: 1,
       status: "draft",
-      terms: normalizeTerms(command.terms),
+      terms: normalizeLicenseTerms(command.terms),
       updatedAt: now,
       validFrom,
       validUntil,
@@ -80,6 +83,19 @@ export class License {
 
     if (externalReference) {
       snapshot.externalReference = externalReference;
+    }
+    if (command.templateId) {
+      snapshot.templateId = requiredText(
+        command.templateId,
+        "라이선스 템플릿 식별자",
+        200,
+      );
+      if (!command.templateRevisionNumber) {
+        throw new DomainValidationError(
+          "라이선스 템플릿 리비전이 필요합니다.",
+        );
+      }
+      snapshot.templateRevisionNumber = command.templateRevisionNumber;
     }
 
     return new License(snapshot);
@@ -186,7 +202,7 @@ const ALLOWED_TRANSITIONS: Record<LicenseStatus, LicenseStatus[]> = {
   revoked: [],
 };
 
-function normalizeDomains(
+export function normalizeLicenseDomains(
   domains: LicenseDomainRule[],
 ): LicenseDomainRule[] {
   if (domains.length > 100) {
@@ -215,7 +231,7 @@ function normalizeDomains(
   );
 }
 
-function normalizeTerms(terms: LicenseTerms): LicenseTerms {
+export function normalizeLicenseTerms(terms: LicenseTerms): LicenseTerms {
   const amountMicros = terms.amountMicros.trim();
 
   if (!/^\d{1,100}$/u.test(amountMicros)) {

@@ -863,10 +863,58 @@ export interface CreateLicenseRequest {
   buyerName: string;
   domains?: LicenseDomainRule[];
   externalReference?: string;
-  terms: LicenseTerms;
+  templateId?: string;
+  terms?: LicenseTerms;
   validFrom: string;
-  validUntil: string;
+  validUntil?: string;
   workId: string;
+}
+
+export interface CreateLicenseTemplateRequest {
+  defaultValidityDays: number;
+  description?: string;
+  domains?: LicenseDomainRule[];
+  name: string;
+  terms: LicenseTerms;
+}
+
+export interface UpdateLicenseTemplateRequest {
+  defaultValidityDays?: number;
+  description?: null | string;
+  domains?: LicenseDomainRule[];
+  name?: string;
+  terms?: LicenseTerms;
+}
+
+export interface LicenseTemplateRevisionResponse {
+  changedAt: string;
+  changedBySubject: string;
+  defaultValidityDays: number;
+  description?: string;
+  domains: LicenseDomainRule[];
+  name: string;
+  revisionNumber: number;
+  terms: LicenseTerms;
+}
+
+export interface LicenseTemplateResponse {
+  createdAt: string;
+  createdBySubject: string;
+  currentRevisionNumber: number;
+  defaultValidityDays: number;
+  description?: string;
+  domains: LicenseDomainRule[];
+  id: string;
+  name: string;
+  revisions: LicenseTemplateRevisionResponse[];
+  terms: LicenseTerms;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface ListLicenseTemplatesResponse {
+  items: LicenseTemplateResponse[];
+  nextCursor: null | string;
 }
 
 export interface ChangeLicenseStatusRequest {
@@ -892,6 +940,8 @@ export interface LicenseResponse {
   revokedBySubject?: string;
   revocationReason?: string;
   status: LicenseStatus;
+  templateId?: string;
+  templateRevisionNumber?: number;
   terms: LicenseTerms;
   updatedAt: string;
   validFrom: string;

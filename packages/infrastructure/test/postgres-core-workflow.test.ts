@@ -12,6 +12,7 @@ import {
   EvidencePackageService,
   IdempotentEventConsumer,
   LicenseService,
+  LicenseTemplateService,
   LicenseDocumentService,
   type LicenseDocumentRenderInput,
   MeteredDetectionProvider,
@@ -417,10 +418,15 @@ describePostgres("PostgreSQL core rights workflow", () => {
       },
     };
     const works = new WorkService(repositories.works, dependencies);
+    const templates = new LicenseTemplateService(
+      repositories.licenseTemplates,
+      dependencies,
+    );
     const licenses = new LicenseService(
       repositories.licenses,
       repositories.works,
       dependencies,
+      repositories.licenseTemplates,
     );
     const allowlist = new MonitoringAllowlistService(
       repositories.monitoringAllowlist,
@@ -439,10 +445,9 @@ describePostgres("PostgreSQL core rights workflow", () => {
     });
 
     await works.changeStatus(workspaceId, work.id, "active");
-    const created = await licenses.create({
-      buyerEmail: "buyer@example.com",
-      buyerName: "PostgreSQL 구매자",
+    const template = await templates.create({
       createdBySubject: "artist-1",
+      defaultValidityDays: 45,
       domains: [
         {
           domain: "licensed.example",
@@ -464,8 +469,21 @@ describePostgres("PostgreSQL core rights workflow", () => {
         territories: ["KR"],
         usageType: "commercial",
       },
+      name: "PostgreSQL 웹 상업 템플릿",
+      workspaceId,
+    });
+    const revisedTemplate = await templates.revise(
+      workspaceId,
+      template.id,
+      { description: "PostgreSQL 템플릿 리비전" },
+      "template-editor",
+    );
+    const created = await licenses.create({
+      buyerEmail: "buyer@example.com",
+      buyerName: "PostgreSQL 구매자",
+      createdBySubject: "artist-1",
+      templateId: template.id,
       validFrom: "2026-07-01T00:00:00.000Z",
-      validUntil: "2026-09-01T00:00:00.000Z",
       workId: work.id,
       workspaceId,
     });
@@ -493,6 +511,8 @@ describePostgres("PostgreSQL core rights workflow", () => {
       acceptedBySubject: "buyer-1",
       effectivityStatus: "active",
       status: "accepted",
+      templateId: template.id,
+      templateRevisionNumber: 2,
       terms: {
         amountMicros: "99000000",
         currency: "KRW",
@@ -502,6 +522,92 @@ describePostgres("PostgreSQL core rights workflow", () => {
       reviewNote: `유효한 라이선스 자동 판정: ${created.id} (licensed.example)`,
       reviewStatus: "authorized",
     });
+    expect(revisedTemplate.revisions).toHaveLength(2);
+    const templateEvents = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspaceId, template.id],
+    );
+    expect(templateEvents.rows.map((row) => row.event_type)).toEqual([
+      "license.template.created",
+      "license.template.revised",
+    ]);
+    await expect(
+      pool.query(
+        "UPDATE license_template_revisions SET name = name WHERE template_id = $1",
+        [template.id],
+      ),
+    ).rejects.toThrow("license template revision is immutable");
+    await expect(
+      pool.query(
+        `UPDATE license_templates
+         SET name = 'tampered', current_revision_number = current_revision_number + 1
+         WHERE id = $1`,
+        [template.id],
+      ),
+    ).rejects.toThrow("revision snapshot is missing");
+    await expect(
+      pool.query(
+        "UPDATE licenses SET template_revision_number = 1 WHERE id = $1",
+        [created.id],
+      ),
+    ).rejects.toThrow("license template origin is immutable");
+    expect(
+      await repositories.licenseTemplates.findById(
+        "another-workspace",
+        template.id,
+      ),
+    ).toBeNull();
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (role.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$ BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON license_templates, license_template_revisions TO artist_guild_rls_test",
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hidden = await client.query(
+          "SELECT id FROM license_templates WHERE id = $1",
+          [template.id],
+        );
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspaceId],
+        );
+        const visible = await client.query(
+          "SELECT revision_number FROM license_template_revisions WHERE template_id = $1",
+          [template.id],
+        );
+        expect(hidden.rows).toEqual([]);
+        expect(visible.rows).toHaveLength(2);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
     await expect(
       licenses.get("another-workspace", created.id),
     ).rejects.toBeInstanceOf(Error);

@@ -10,6 +10,7 @@ export type OutboxAggregateType =
   | "evidence_package"
   | "license"
   | "license_document"
+  | "license_template"
   | "vault_file"
   | "work"
   | "workspace_deletion";
@@ -43,6 +44,8 @@ export type OutboxEventType =
   | "license.status.changed"
   | "license.document.created"
   | "license.document.downloaded"
+  | "license.template.created"
+  | "license.template.revised"
   | "vault.file.quarantined"
   | "vault.file.available"
   | "vault.file.rejected"
@@ -151,6 +154,7 @@ const OUTBOX_AGGREGATE_TYPES: ReadonlySet<string> = new Set([
   "evidence_package",
   "license",
   "license_document",
+  "license_template",
   "vault_file",
   "work",
   "workspace_deletion",
@@ -185,6 +189,8 @@ const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
   "license.status.changed",
   "license.document.created",
   "license.document.downloaded",
+  "license.template.created",
+  "license.template.revised",
   "vault.file.quarantined",
   "vault.file.available",
   "vault.file.rejected",
