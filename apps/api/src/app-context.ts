@@ -10,6 +10,7 @@ import {
   type EvidenceManifestIntegrityService,
   type EvidencePdfRenderer,
   LicenseDocumentService,
+  LicenseDetectionReclassificationService,
   type LicensePdfRenderer,
   LicenseService,
   LicenseTemplateService,
@@ -73,6 +74,7 @@ export interface AppContext {
   caseService: CaseService;
   evidencePackageService: EvidencePackageService;
   licenseDocumentService: LicenseDocumentService;
+  licenseDetectionReclassificationService: LicenseDetectionReclassificationService;
   licenseService: LicenseService;
   licenseTemplateService: LicenseTemplateService;
   notificationService: NotificationService;
@@ -255,6 +257,12 @@ export function createAppContext(
       options.licensePdfRenderer ?? new PdfLibLicenseRenderer(),
       dependencies,
     ),
+    licenseDetectionReclassificationService:
+      new LicenseDetectionReclassificationService(
+        repositories.licenses,
+        repositories.detections,
+        dependencies,
+      ),
     licenseService,
     licenseTemplateService: new LicenseTemplateService(
       repositories.licenseTemplates,

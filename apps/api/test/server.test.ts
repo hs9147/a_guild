@@ -691,6 +691,16 @@ describe("API server", () => {
       method: "PATCH",
       url: `/v1/licenses/${license.id}/status`,
     });
+    const reclassified = await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/licenses/${license.id}/reclassify`,
+    });
+    const reclassifiedDetections = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/detections?workId=${work.id}`,
+    });
     const authorized = await app.inject({
       body: {
         matchType: "partial",
@@ -771,6 +781,15 @@ describe("API server", () => {
       acceptedBySubject: "buyer-licensee",
       effectivityStatus: "active",
       status: "accepted",
+    });
+    expect(reclassified.json()).toEqual({ authorized: 1, scanned: 1 });
+    expect(reclassifiedDetections.json()).toMatchObject({
+      items: expect.arrayContaining([
+        expect.objectContaining({
+          id: beforeAcceptance.json<DetectionResponse>().id,
+          reviewStatus: "authorized",
+        }),
+      ]),
     });
     expect(authorized.json()).toMatchObject({
       reviewNote: `유효한 라이선스 자동 판정: ${license.id} (licensed.example)`,

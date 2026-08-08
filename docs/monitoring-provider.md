@@ -99,6 +99,8 @@ Google의 WebImage·WebPage score는 deprecated 상태이므로 값이 유한할
 
 수정 요청에서 `note: null`은 메모를, `workId: null`은 작품 범위를 해제해 작업공간 전체 규칙으로 바꾼다. 소급 판정 응답의 `scanned`는 현재 규칙에 일치해 조건부 승인을 시도한 `pending` 수이고 `authorized`는 저장 시점에도 `pending`이어서 실제 갱신된 수다. 저장소는 상태 조건 확인과 `detection.reviewed` Outbox 기록을 원자적으로 처리하므로 동시에 완료된 사용자 판정을 덮어쓰지 않는다. 규칙 수정·삭제만으로 기존 `authorized` 결과를 되돌리지는 않는다.
 
+라이선스도 `POST /v1/licenses/{licenseId}/reclassify`로 같은 원자적 소급 판정을 제공한다. 이 경로는 현재 시각이 아니라 각 탐지의 `detectedAt`을 계약 기간과 비교하고, 중도 취소 계약은 `revokedAt`을 종료 경계로 사용한다.
+
 ## 5. 인증과 설정
 
 Google 공식 인증 라이브러리의 Application Default Credentials를 사용한다. 로컬 개발, Google Cloud service account, Workload Identity Federation 등 실행 환경에 맞는 ADC를 배포 환경에서 구성한다. credential JSON이나 access token은 저장소와 일반 환경 설정 파일에 커밋하지 않는다. [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/provide-credentials-adc)

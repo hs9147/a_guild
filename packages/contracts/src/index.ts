@@ -973,6 +973,11 @@ export interface ListLicenseRenewalsResponse {
   nextCursor: null | string;
 }
 
+export interface ReclassifyLicenseDetectionsResponse {
+  authorized: number;
+  scanned: number;
+}
+
 export type LicenseRecordSnapshot = Omit<
   LicenseResponse,
   "renewalRootLicenseId"

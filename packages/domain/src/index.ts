@@ -64,6 +64,7 @@ export * from "./services/idempotent-event-consumer.js";
 export * from "./services/license-service.js";
 export * from "./services/license-template-service.js";
 export * from "./services/license-document-service.js";
+export * from "./services/license-detection-reclassification-service.js";
 export * from "./services/monitoring-authorization-service.js";
 export * from "./services/monitoring-service.js";
 export * from "./services/monitoring-allowlist-service.js";

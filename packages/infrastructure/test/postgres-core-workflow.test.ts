@@ -15,6 +15,7 @@ import {
   LicenseTemplateService,
   LicenseDocumentService,
   LicenseExpirationNotificationSchedulerService,
+  LicenseDetectionReclassificationService,
   type LicenseDocumentRenderInput,
   MeteredDetectionProvider,
   MonitoringAuthorizationService,
@@ -502,6 +503,23 @@ describePostgres("PostgreSQL core rights workflow", () => {
       { status: "accepted" },
       "buyer-1",
     );
+    const pendingHistorical = await new MonitoringService(
+      repositories.works,
+      repositories.detections,
+      dependencies,
+    ).record({
+      detectedAt: "2026-07-15T00:00:00.000Z",
+      matchType: "exact",
+      provider: "postgres-license-retro-provider",
+      sourceUrl: "https://retro.licensed.example/historical",
+      workId: work.id,
+      workspaceId,
+    });
+    const reclassified = await new LicenseDetectionReclassificationService(
+      repositories.licenses,
+      repositories.detections,
+      dependencies,
+    ).reclassify(workspaceId, created.id);
     const renewal = await licenses.renew({
       buyerEmail: null,
       createdBySubject: "artist-2",
@@ -530,6 +548,13 @@ describePostgres("PostgreSQL core rights workflow", () => {
         amountMicros: "99000000",
         currency: "KRW",
       },
+    });
+    expect(reclassified).toEqual({ authorized: 1, scanned: 1 });
+    await expect(
+      repositories.detections.findById(workspaceId, pendingHistorical.id),
+    ).resolves.toMatchObject({
+      reviewNote: `라이선스 소급 판정: ${created.id} (licensed.example)`,
+      reviewStatus: "authorized",
     });
     expect(renewal).toMatchObject({
       renewedFromLicenseId: created.id,

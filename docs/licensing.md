@@ -65,6 +65,7 @@ stateDiagram-v2
 | `POST` | `/v1/licenses` | 직접 조건 또는 템플릿으로 Draft 라이선스 생성 |
 | `GET` | `/v1/licenses/{licenseId}/renewals` | 루트부터 최신까지 갱신 체인 조회 |
 | `POST` | `/v1/licenses/{licenseId}/renewals` | 수락된 최신 계약에서 다음 불변 Draft 리비전 생성 |
+| `POST` | `/v1/licenses/{licenseId}/reclassify` | 계약 유효 시점의 일치하는 pending 탐지를 소급 승인 |
 | `PATCH` | `/v1/licenses/{licenseId}/status` | `issued`, `accepted`, `revoked` 전이 |
 | `GET` | `/v1/licenses/{licenseId}/documents` | 리비전별 불변 발급 문서 목록 |
 | `POST` | `/v1/licenses/{licenseId}/documents` | 현재 발급 가능 리비전의 PDF 스냅샷 생성 |
@@ -85,6 +86,8 @@ stateDiagram-v2
 3. 근거가 없으면 `pending` 유지
 
 라이선스 일치는 hostname exact 비교 또는 `includeSubdomains=true` 규칙의 실제 하위 도메인만 허용한다. `example.com.evil.test` 같은 단순 접미사 위장은 일치하지 않는다. 자동 판정은 `pending` 결과에만 적용하므로 사용자가 이미 내린 판정을 덮어쓰지 않는다. 취소·만료 뒤 새 탐지는 자동 승인하지 않지만 과거 승인 결과도 자동으로 되돌리지 않는다.
+
+소급 판정은 수락 이력이 있는 계약에 대해 탐지의 `detectedAt`이 `[validFrom, validUntil)` 안인지 확인한다. 계약이 중도 취소됐다면 종료 경계는 더 이른 `revokedAt`이다. 따라서 현재 만료·취소 상태여도 실제 유효 시점에 관측된 pending 탐지는 승인할 수 있지만, 취소 시각 이후 탐지와 다른 도메인, 이미 사용자가 판정한 탐지는 변경하지 않는다. 동시 요청은 저장 시점에도 pending인 행만 조건부 갱신하고 `detection.reviewed` Outbox 이벤트를 같은 트랜잭션에 기록한다.
 
 ## 5. 영속화와 이벤트
 
@@ -112,6 +115,5 @@ stateDiagram-v2
 
 ## 6. 다음 구현
 
-1. 만료·취소 도메인의 pending 탐지 소급 판정
-2. 구매자 수락용 제한 세션·전자서명 공급자 연동
-3. 장기 보존용 최초 PDF 바이트의 WORM 객체 저장
+1. 구매자 수락용 제한 세션·전자서명 공급자 연동
+2. 장기 보존용 최초 PDF 바이트의 WORM 객체 저장

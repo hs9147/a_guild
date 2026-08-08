@@ -10,6 +10,7 @@ import type {
   ListLicenseRenewalsResponse,
   ListLicensesResponse,
   ListLicenseTemplatesResponse,
+  ReclassifyLicenseDetectionsResponse,
   UpdateLicenseTemplateRequest,
 } from "@artist-guild/contracts";
 import type { FastifyInstance, FastifyReply } from "fastify";
@@ -239,6 +240,22 @@ export function registerLicenseRoutes(
         workspaceId,
       });
       return reply.code(201).send(renewal);
+    },
+  );
+
+  app.post<{ Params: { licenseId: string } }>(
+    "/v1/licenses/:licenseId/reclassify",
+    async (request): Promise<ReclassifyLicenseDetectionsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const { licenseId } = licenseParamsSchema.parse(request.params);
+      return context.licenseDetectionReclassificationService.reclassify(
+        workspaceId,
+        licenseId,
+      );
     },
   );
 
