@@ -42,6 +42,7 @@ export const WORK_PROVENANCE_MIGRATION_ID = "030_work_provenance";
 export const WORK_PROVENANCE_REVISION_GUARD_MIGRATION_ID =
   "031_work_provenance_revision_guard";
 export const LICENSE_TEMPLATES_MIGRATION_ID = "032_license_templates";
+export const NOTIFICATIONS_MIGRATION_ID = "033_notifications";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -2759,6 +2760,198 @@ ALTER TABLE outbox_events
       'case_response_delivery', 'vault_file', 'license',
       'license_document', 'license_template', 'evidence_package',
       'workspace_deletion'
+    )
+  );
+`;
+
+export const NOTIFICATIONS_SQL = `
+CREATE TABLE IF NOT EXISTS notification_preferences (
+  workspace_id text NOT NULL,
+  subject text NOT NULL CHECK (char_length(subject) BETWEEN 1 AND 500),
+  email text CHECK (
+    email IS NULL OR char_length(email) BETWEEN 3 AND 320
+  ),
+  license_expiry_in_app boolean NOT NULL DEFAULT true,
+  license_expiry_email boolean NOT NULL DEFAULT false,
+  license_expiry_lead_days integer NOT NULL DEFAULT 14 CHECK (
+    license_expiry_lead_days BETWEEN 1 AND 90
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, subject),
+  CHECK (NOT license_expiry_email OR email IS NOT NULL),
+  CHECK (updated_at >= created_at)
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  recipient_subject text NOT NULL CHECK (
+    char_length(recipient_subject) BETWEEN 1 AND 500
+  ),
+  type text NOT NULL CHECK (type IN ('license_expiring')),
+  license_id text NOT NULL,
+  title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 300),
+  body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 4000),
+  dedupe_key text NOT NULL CHECK (char_length(dedupe_key) BETWEEN 1 AND 700),
+  valid_until timestamptz NOT NULL,
+  occurred_at timestamptz NOT NULL,
+  read_at timestamptz,
+  created_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, dedupe_key),
+  FOREIGN KEY (workspace_id, license_id)
+    REFERENCES licenses (workspace_id, id)
+    ON DELETE CASCADE,
+  CHECK (read_at IS NULL OR read_at >= created_at)
+);
+
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  notification_id text NOT NULL,
+  channel text NOT NULL CHECK (channel IN ('in_app', 'email')),
+  recipient_address text CHECK (
+    recipient_address IS NULL OR char_length(recipient_address) BETWEEN 3 AND 320
+  ),
+  provider text CHECK (
+    provider IS NULL OR char_length(provider) BETWEEN 1 AND 100
+  ),
+  provider_message_id text CHECK (
+    provider_message_id IS NULL OR char_length(provider_message_id) BETWEEN 1 AND 500
+  ),
+  status text NOT NULL CHECK (status IN ('pending', 'sent', 'failed')),
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  available_at timestamptz NOT NULL,
+  claimed_by text,
+  claimed_until timestamptz,
+  sent_at timestamptz,
+  last_error text CHECK (
+    last_error IS NULL OR char_length(last_error) BETWEEN 1 AND 2000
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, notification_id, channel),
+  FOREIGN KEY (workspace_id, notification_id)
+    REFERENCES notifications (workspace_id, id)
+    ON DELETE CASCADE,
+  CHECK (
+    (channel = 'in_app' AND recipient_address IS NULL AND status = 'sent') OR
+    (channel = 'email' AND recipient_address IS NOT NULL)
+  ),
+  CHECK (
+    (status = 'sent' AND sent_at IS NOT NULL AND provider IS NOT NULL) OR
+    (status <> 'sent' AND sent_at IS NULL)
+  ),
+  CHECK (sent_at IS NULL OR sent_at >= created_at),
+  CHECK (
+    (claimed_by IS NULL AND claimed_until IS NULL) OR
+    (claimed_by IS NOT NULL AND claimed_until IS NOT NULL)
+  ),
+  CHECK (updated_at >= created_at)
+);
+
+CREATE INDEX IF NOT EXISTS notifications_recipient_occurred_idx
+  ON notifications (
+    workspace_id, recipient_subject, occurred_at DESC, id DESC
+  );
+CREATE INDEX IF NOT EXISTS notifications_license_expiry_idx
+  ON notifications (workspace_id, license_id, type, valid_until);
+CREATE INDEX IF NOT EXISTS notification_deliveries_due_idx
+  ON notification_deliveries (
+    workspace_id, status, available_at, created_at, id
+  ) WHERE channel = 'email' AND status IN ('pending', 'failed');
+
+ALTER TABLE notification_preferences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notification_preferences FORCE ROW LEVEL SECURITY;
+CREATE POLICY notification_preferences_workspace_isolation
+  ON notification_preferences
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notifications FORCE ROW LEVEL SECURITY;
+CREATE POLICY notifications_workspace_isolation
+  ON notifications
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+ALTER TABLE notification_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notification_deliveries FORCE ROW LEVEL SECURITY;
+CREATE POLICY notification_deliveries_workspace_isolation
+  ON notification_deliveries
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION enforce_notification_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.recipient_subject IS DISTINCT FROM NEW.recipient_subject OR
+     OLD.type IS DISTINCT FROM NEW.type OR
+     OLD.license_id IS DISTINCT FROM NEW.license_id OR
+     OLD.title IS DISTINCT FROM NEW.title OR
+     OLD.body IS DISTINCT FROM NEW.body OR
+     OLD.dedupe_key IS DISTINCT FROM NEW.dedupe_key OR
+     OLD.valid_until IS DISTINCT FROM NEW.valid_until OR
+     OLD.occurred_at IS DISTINCT FROM NEW.occurred_at OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'notification content is immutable';
+  END IF;
+  IF OLD.read_at IS NOT NULL AND OLD.read_at IS DISTINCT FROM NEW.read_at THEN
+    RAISE EXCEPTION 'notification read timestamp is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER notification_transition
+BEFORE UPDATE ON notifications
+FOR EACH ROW EXECUTE FUNCTION enforce_notification_transition();
+
+CREATE OR REPLACE FUNCTION enforce_notification_delivery_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.notification_id IS DISTINCT FROM NEW.notification_id OR
+     OLD.channel IS DISTINCT FROM NEW.channel OR
+     OLD.recipient_address IS DISTINCT FROM NEW.recipient_address OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'notification delivery identity is immutable';
+  END IF;
+  IF NEW.attempts < OLD.attempts THEN
+    RAISE EXCEPTION 'notification delivery attempts cannot decrease';
+  END IF;
+  IF OLD.status = 'sent' AND (
+     OLD.provider IS DISTINCT FROM NEW.provider OR
+     OLD.provider_message_id IS DISTINCT FROM NEW.provider_message_id OR
+     OLD.status IS DISTINCT FROM NEW.status OR
+     OLD.attempts IS DISTINCT FROM NEW.attempts OR
+     OLD.available_at IS DISTINCT FROM NEW.available_at OR
+     OLD.claimed_by IS DISTINCT FROM NEW.claimed_by OR
+     OLD.claimed_until IS DISTINCT FROM NEW.claimed_until OR
+     OLD.sent_at IS DISTINCT FROM NEW.sent_at OR
+     OLD.last_error IS DISTINCT FROM NEW.last_error OR
+     OLD.updated_at IS DISTINCT FROM NEW.updated_at
+  ) THEN
+    RAISE EXCEPTION 'sent notification delivery is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER notification_delivery_transition
+BEFORE UPDATE ON notification_deliveries
+FOR EACH ROW EXECUTE FUNCTION enforce_notification_delivery_transition();
+
+ALTER TABLE outbox_events
+  DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events
+  ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+    aggregate_type IN (
+      'work', 'detection', 'case', 'case_capture',
+      'case_evidence_attachment', 'case_response',
+      'case_response_delivery', 'vault_file', 'license',
+      'license_document', 'license_template', 'notification',
+      'evidence_package', 'workspace_deletion'
     )
   );
 `;

@@ -14,13 +14,18 @@ import type {
   LicenseTemplateResponse,
   MonitoringAllowlistEntryResponse,
   MonitoringRunResponse,
+  NotificationResponse,
   ReclassifyMonitoringAllowlistEntryResponse,
   RightsCaseResponse,
   WorkResponse,
   WorkspaceDeletionRequestResponse,
   WorkspaceResponse,
 } from "@artist-guild/contracts";
-import { InMemoryMonitoringRunQueryRepository } from "@artist-guild/infrastructure";
+import {
+  InMemoryMonitoringRunQueryRepository,
+  InMemoryNotificationRepository,
+} from "@artist-guild/infrastructure";
+import { Notification } from "@artist-guild/domain";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createAppContext } from "../src/app-context.js";
@@ -47,6 +52,100 @@ describe("API server", () => {
       service: "artist-guild-api",
       status: "ok",
     });
+  });
+
+  it("manages personal notification preferences and in-app read state", async () => {
+    const repository = new InMemoryNotificationRepository();
+    let sequence = 0;
+    const notification = Notification.createLicenseExpiration(
+      {
+        buyerName: "API 구매자",
+        licenseId: "license-notification-api",
+        licenseRevisionNumber: 1,
+        preference: {
+          licenseExpiryEmail: false,
+          licenseExpiryInApp: true,
+          licenseExpiryLeadDays: 14,
+          subject: "artist-notification",
+          workspaceId: "workspace-notification",
+        },
+        recipientSubject: "artist-notification",
+        validUntil: "2026-09-01T00:00:00.000Z",
+        workTitle: "API 알림 작품",
+        workspaceId: "workspace-notification",
+      },
+      {
+        clock: { now: () => new Date("2026-08-08T00:00:00.000Z") },
+        ids: { next: () => `api-notification-${++sequence}` },
+      },
+    );
+    await repository.create(notification);
+    const app = createServer({
+      context: createAppContext({ notificationRepository: repository }),
+    });
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "artist-notification",
+      "x-workspace-id": "workspace-notification",
+    };
+
+    const defaults = await app.inject({
+      headers,
+      method: "GET",
+      url: "/v1/notification-preferences/me",
+    });
+    const updated = await app.inject({
+      body: {
+        email: "artist@example.com",
+        licenseExpiryEmail: true,
+        licenseExpiryLeadDays: 30,
+      },
+      headers,
+      method: "PUT",
+      url: "/v1/notification-preferences/me",
+    });
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: "/v1/notifications?limit=20",
+    });
+    const listedNotification = listed.json<{
+      items: NotificationResponse[];
+    }>().items[0]!;
+    const read = await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/notifications/${listedNotification.id}/read`,
+    });
+    const hidden = await app.inject({
+      headers: {
+        ...headers,
+        "x-development-subject": "another-artist",
+      },
+      method: "GET",
+      url: "/v1/notifications",
+    });
+
+    expect(defaults.statusCode).toBe(200);
+    expect(defaults.json()).toMatchObject({
+      licenseExpiryEmail: false,
+      licenseExpiryInApp: true,
+      licenseExpiryLeadDays: 14,
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({
+      email: "artist@example.com",
+      licenseExpiryEmail: true,
+      licenseExpiryLeadDays: 30,
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listedNotification).toMatchObject({
+      licenseId: "license-notification-api",
+      recipientSubject: "artist-notification",
+    });
+    expect(read.statusCode).toBe(200);
+    expect(read.json()).toHaveProperty("readAt");
+    expect(hidden.json()).toEqual({ items: [], nextCursor: null });
   });
 
   it("creates and lists works inside a workspace", async () => {

@@ -13,6 +13,7 @@ import {
   type LicensePdfRenderer,
   LicenseService,
   LicenseTemplateService,
+  NotificationService,
   MonitoringAuthorizationService,
   MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
@@ -23,6 +24,7 @@ import {
   WorkspaceService,
   VaultService,
   type MonitoringRunQueryRepository,
+  type NotificationRepository,
   type VaultObjectStore,
   type VaultServiceOptions,
   WorkspaceDeletionService,
@@ -46,6 +48,7 @@ import {
   InMemoryMonitoringProviderBillingRepository,
   InMemoryMonitoringProviderCallRepository,
   InMemoryMonitoringRunQueryRepository,
+  InMemoryNotificationRepository,
   InMemoryWorkRepository,
   InMemoryWorkspaceRepository,
   InMemoryWorkspaceDeletionRepository,
@@ -72,6 +75,7 @@ export interface AppContext {
   licenseDocumentService: LicenseDocumentService;
   licenseService: LicenseService;
   licenseTemplateService: LicenseTemplateService;
+  notificationService: NotificationService;
   monitoringAllowlistReclassificationService: MonitoringAllowlistReclassificationService;
   monitoringAllowlistService: MonitoringAllowlistService;
   monitoringProviderBillingService: MonitoringProviderBillingService;
@@ -93,6 +97,7 @@ export interface AppContextOptions {
   evidencePdfRenderer?: EvidencePdfRenderer;
   licensePdfRenderer?: LicensePdfRenderer;
   monitoringRunQueryRepository?: MonitoringRunQueryRepository;
+  notificationRepository?: NotificationRepository;
   repositories?: RepositorySet;
   vaultObjectStore?: VaultObjectStore;
   vaultOptions?: VaultServiceOptions;
@@ -126,6 +131,7 @@ export function createAppContext(
     monitoringProviderCalls:
       new InMemoryMonitoringProviderCallRepository(),
     monitoringRuns: new InMemoryMonitoringRunQueryRepository(),
+    notifications: new InMemoryNotificationRepository(),
     works: new InMemoryWorkRepository(),
     workspaces: inMemoryWorkspaces,
     workspaceDeletions: new InMemoryWorkspaceDeletionRepository(
@@ -277,6 +283,10 @@ export function createAppContext(
       repositories.detections,
       dependencies,
       monitoringAuthorizationService,
+    ),
+    notificationService: new NotificationService(
+      options.notificationRepository ?? repositories.notifications,
+      dependencies,
     ),
     workspaceAccess: new WorkspaceAccess(
       workspaceService,

@@ -252,6 +252,14 @@ export class PostgresWorkspaceDeletionRepository
     await withWorkspaceTransaction(this.pool, snapshot.workspaceId, async (client) => {
       const values: [string, string[]] = [snapshot.workspaceId, heldWorkIds];
       await client.query(
+        `DELETE FROM notifications WHERE workspace_id = $1`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
+        `DELETE FROM notification_preferences WHERE workspace_id = $1`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
         `DELETE FROM rights_cases WHERE workspace_id = $1 AND NOT (work_id = ANY($2::text[]))`,
         values,
       );

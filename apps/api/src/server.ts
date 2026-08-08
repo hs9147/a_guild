@@ -18,6 +18,7 @@ import { registerHealthRoutes } from "./modules/health/routes.js";
 import { registerIdentityRoutes } from "./modules/identity/routes.js";
 import { registerLicenseRoutes } from "./modules/licenses/routes.js";
 import { registerMonitoringRoutes } from "./modules/monitoring/routes.js";
+import { registerNotificationRoutes } from "./modules/notifications/routes.js";
 import { registerVaultRoutes } from "./modules/vault/routes.js";
 import { registerWorkRoutes } from "./modules/works/routes.js";
 
@@ -38,6 +39,7 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
   registerLicenseRoutes(app, context);
   registerWorkRoutes(app, context);
   registerMonitoringRoutes(app, context);
+  registerNotificationRoutes(app, context);
   registerCaseRoutes(app, context);
   registerCaptureRoutes(app, context);
   registerCaseEvidenceRoutes(app, context);

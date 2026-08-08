@@ -1044,3 +1044,65 @@ export interface ListEvidencePackagesResponse {
   items: EvidencePackageSummaryResponse[];
   nextCursor: null | string;
 }
+
+export type NotificationType = "license_expiring";
+
+export type NotificationDeliveryChannel = "email" | "in_app";
+
+export type NotificationDeliveryStatus =
+  | "failed"
+  | "pending"
+  | "sent";
+
+export interface NotificationDeliveryResponse {
+  attempts: number;
+  channel: NotificationDeliveryChannel;
+  createdAt: string;
+  id: string;
+  lastError?: string;
+  notificationId: string;
+  provider?: string;
+  providerMessageId?: string;
+  recipientAddress?: string;
+  sentAt?: string;
+  status: NotificationDeliveryStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface NotificationResponse {
+  body: string;
+  createdAt: string;
+  dedupeKey: string;
+  deliveries: NotificationDeliveryResponse[];
+  id: string;
+  licenseId: string;
+  occurredAt: string;
+  readAt?: string;
+  recipientSubject: string;
+  title: string;
+  type: NotificationType;
+  validUntil: string;
+  workspaceId: string;
+}
+
+export interface ListNotificationsResponse {
+  items: NotificationResponse[];
+  nextCursor: null | string;
+}
+
+export interface NotificationPreferenceResponse {
+  email?: string;
+  licenseExpiryEmail: boolean;
+  licenseExpiryInApp: boolean;
+  licenseExpiryLeadDays: number;
+  subject: string;
+  workspaceId: string;
+}
+
+export interface UpdateNotificationPreferenceRequest {
+  email?: null | string;
+  licenseExpiryEmail?: boolean;
+  licenseExpiryInApp?: boolean;
+  licenseExpiryLeadDays?: number;
+}

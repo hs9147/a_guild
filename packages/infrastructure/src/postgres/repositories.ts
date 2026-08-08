@@ -14,6 +14,7 @@ import type {
   MonitoringProviderCallRepository,
   MonitoringRunQueryRepository,
   MonitoringRunRepository,
+  NotificationRepository,
   WorkRepository,
   WorkspaceRepository,
   WorkspaceDeletionRepository,
@@ -35,6 +36,7 @@ import { PostgresMonitoringAllowlistRepository } from "./postgres-monitoring-all
 import { PostgresMonitoringProviderBillingRepository } from "./postgres-monitoring-provider-billing-repository.js";
 import { PostgresMonitoringProviderCallRepository } from "./postgres-monitoring-provider-call-repository.js";
 import { PostgresMonitoringRunRepository } from "./postgres-monitoring-run-repository.js";
+import { PostgresNotificationRepository } from "./postgres-notification-repository.js";
 import { PostgresWorkRepository } from "./postgres-work-repository.js";
 import { PostgresWorkspaceRepository } from "./postgres-workspace-repository.js";
 import { PostgresWorkspaceDeletionRepository } from "./postgres-workspace-deletion-repository.js";
@@ -55,6 +57,7 @@ export interface RepositorySet {
   monitoringProviderBilling: MonitoringProviderBillingRepository;
   monitoringProviderCalls: MonitoringProviderCallRepository;
   monitoringRuns: MonitoringRunRepository & MonitoringRunQueryRepository;
+  notifications: NotificationRepository;
   works: WorkRepository;
   workspaces: WorkspaceRepository;
   workspaceDeletions: WorkspaceDeletionRepository;
@@ -81,6 +84,7 @@ export function createPostgresRepositories(pool: Pool): RepositorySet {
     monitoringProviderCalls:
       new PostgresMonitoringProviderCallRepository(pool),
     monitoringRuns: new PostgresMonitoringRunRepository(pool),
+    notifications: new PostgresNotificationRepository(pool),
     works: new PostgresWorkRepository(pool),
     workspaces: new PostgresWorkspaceRepository(pool),
     workspaceDeletions: new PostgresWorkspaceDeletionRepository(pool),

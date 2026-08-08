@@ -2,11 +2,11 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.15 |
-| 기준일 | 2026-08-02 |
+| 문서 버전 | v1.16 |
+| 기준일 | 2026-08-08 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
-| 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스·발급 문서, 증거 패키지, Outbox, Inbox, RLS |
+| 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스·발급 문서·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
 
 ## 1. 스키마 요약
 
@@ -35,6 +35,9 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `license_template_revisions` | 템플릿 추가 전용 이력 | 리비전별 전체 조건과 변경 주체·시각 |
 | `license_domains` | 라이선스 허용 사용처 | 라이선스별 정규화 도메인과 하위 도메인 정책 |
 | `license_documents` | 불변 라이선스 발급본 | 라이선스·작품 스냅샷, 렌더러 버전과 PDF SHA-256 |
+| `notification_preferences` | 사용자 알림 설정 | 작업공간·주체별 이메일, 만료 채널과 1~90일 사전 기간 |
+| `notifications` | 인앱 알림 원장 | 수신 주체, 라이선스·만료 시각, 멱등 키, 제목·본문과 읽음 시각 |
+| `notification_deliveries` | 채널 전달 원장 | 인앱·이메일 상태, 수신 주소, claim·시도·오류·공급자 message ID |
 | `detections` | 탐지 결과 | 발견 URL, 공급자 정보, 판정, 반복 발견 정보 |
 | `rights_cases` | 권리 사건 | 연결 작품·탐지, 사건 상태, 대상 URL |
 | `case_timeline_events` | 사건 변경 이력 | 생성·상태 변경 이벤트와 메모 |
@@ -54,6 +57,7 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 ```mermaid
 erDiagram
     WORKSPACES ||--o{ WORKSPACE_MEMBERSHIPS : "workspace_id"
+    WORKSPACES ||--o{ NOTIFICATION_PREFERENCES : "workspace_id"
     WORKSPACES ||--o{ WORKSPACE_DELETION_REQUESTS : "logical workspace scope"
     WORKSPACE_DELETION_REQUESTS ||--o{ WORKSPACE_DELETION_OBJECTS : "workspace_id + request_id"
     WORKSPACES ||--o{ WORKS : "logical tenant scope"
@@ -63,6 +67,8 @@ erDiagram
     WORKS ||--o{ LICENSES : "workspace_id + work_id"
     LICENSES ||--o{ LICENSE_DOMAINS : "workspace_id + license_id"
     LICENSES ||--o{ LICENSE_DOCUMENTS : "workspace_id + license_id"
+    LICENSES ||--o{ NOTIFICATIONS : "workspace_id + license_id"
+    NOTIFICATIONS ||--|{ NOTIFICATION_DELIVERIES : "workspace_id + notification_id"
     WORKS ||--o{ LICENSE_DOCUMENTS : "workspace_id + work_id"
     WORKS ||--o{ MONITORING_RUNS : "workspace_id + work_id"
     MONITORING_RUNS ||--o{ MONITORING_PROVIDER_CALLS : "workspace_id + monitoring_run_id"
@@ -176,6 +182,39 @@ erDiagram
         text renderer_version
         text document_sha256
         timestamptz created_at
+    }
+
+    NOTIFICATION_PREFERENCES {
+        text workspace_id PK
+        text subject PK
+        text email
+        boolean license_expiry_in_app
+        boolean license_expiry_email
+        integer license_expiry_lead_days
+        timestamptz updated_at
+    }
+
+    NOTIFICATIONS {
+        text id PK
+        text workspace_id
+        text recipient_subject
+        text type
+        text license_id FK
+        text dedupe_key
+        timestamptz valid_until
+        timestamptz read_at
+    }
+
+    NOTIFICATION_DELIVERIES {
+        text id PK
+        text workspace_id
+        text notification_id FK
+        text channel
+        text status
+        integer attempts
+        timestamptz available_at
+        timestamptz claimed_until
+        text provider_message_id
     }
 
     VAULT_FILES {
@@ -659,6 +698,14 @@ erDiagram
 
 `(workspace_id, license_id, license_revision_number)` 유일 제약으로 재시도와 동시 요청을 멱등 처리한다. 라이선스·작품 복합 외래 키와 JSONB 내부 ID·작업공간·리비전 CHECK가 다른 자료의 혼입을 막으며 snapshot 상태는 `issued|accepted`만 허용한다. 모든 UPDATE를 거부하는 trigger, `ENABLE/FORCE RLS`와 리비전별 최신 조회 인덱스를 적용한다. 다운로드 시 저장 스냅샷을 재렌더해 `document_sha256`과 비교한다.
 
+### 3.7.4 알림 설정·원장·전달
+
+`notification_preferences`는 `(workspace_id, subject)`를 기본 키로 사용한다. 설정이 없으면 애플리케이션이 인앱 활성, 이메일 비활성, 14일 전 기본값을 적용한다. 이메일 채널이 활성화된 행에는 이메일 주소가 반드시 있어야 하며 사전 기간은 1~90일이다.
+
+`notifications`는 수신 주체, `license_expiring` 유형, 연결 라이선스, 제목·본문, 만료 시각, 생성·발생·읽음 시각을 저장한다. `(workspace_id, dedupe_key)` 유일 제약과 `(workspace_id, license_id, type, valid_until)` 조회 인덱스가 반복 scheduler 실행을 멱등 처리한다. 라이선스 복합 외래 키는 다른 작업공간 연결을 차단하고 라이선스 삭제 시 알림도 cascade한다. 읽음 시각 외의 내용은 trigger가 변경을 거부하며 이미 기록한 읽음 시각도 다시 바꿀 수 없다.
+
+`notification_deliveries`는 알림당 채널 하나를 `(workspace_id, notification_id, channel)`로 고정한다. 인앱은 생성 시 `sent`이며 이메일은 `pending|failed`에서 due 시각과 만료 lease를 만족할 때 `FOR UPDATE SKIP LOCKED`로 claim한다. 시도 횟수는 감소할 수 없고 `sent`에는 공급자·발송 시각이 필요하며 완료된 delivery의 모든 변경을 trigger가 차단한다. 세 테이블 모두 `ENABLE/FORCE RLS`를 적용한다. 작업공간 삭제 완료는 보존 라이선스 여부와 무관하게 알림·전달·개인 설정을 제거한다.
+
 ### 3.8 `rights_cases`
 
 | 컬럼 | 형식 | Null | 설명 |
@@ -1061,6 +1108,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 30 | `030_work_provenance` | 작품 생성 주체·창작/공개 메타데이터, 추가 전용 리비전·RLS·Outbox 이벤트 |
 | 31 | `031_work_provenance_revision_guard` | 현재 작품 메타데이터와 다음 리비전 스냅샷 일치 강제 |
 | 32 | `032_license_templates` | 라이선스 템플릿·추가 전용 리비전, 계약 출처 FK·불변 trigger, RLS·Outbox aggregate |
+| 33 | `033_notifications` | 사용자 알림 설정, 멱등 만료 알림·채널 전달 ledger, lease·불변 trigger·RLS와 Outbox aggregate |
 
 실행 방식:
 
@@ -1092,6 +1140,9 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - 라이선스 조건·기간·도메인은 상태 전이 저장으로 덮어쓰지 않음
 - 라이선스 리비전별 발급 문서 중복 저장과 발급 후 모든 행 변경 차단
 - 라이선스 문서의 행 연결 정보·JSON 스냅샷·SHA-256 형식 일치 강제
+- 같은 라이선스 리비전·종료 시각의 만료 알림 중복 생성 차단
+- 알림 내용·읽음 시각과 완료된 채널 전달 결과의 불변성
+- 이메일 전달 claim lease·시도 횟수·상태별 필드 일관성과 작업공간 RLS
 - 작업공간당 활성 삭제 요청 하나와 상태별 시도·실패·완료 필드 일관성 강제
 - 객체별 삭제/보존 결정과 시도 결과의 배타적 완전성 및 교차 작업공간 접근 차단
 - 동일 정규화 탐지 키와 동일 탐지 기반 사건의 중복 저장 방지
@@ -1128,6 +1179,8 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - 대응 문서 변경을 새 리비전으로 보존하고 승인된 정확한 리비전만 manifest 포함
 - Outbox claim 임대, 발행 완료와 지수 백오프 재시도
 - SQS 메시지 검증, 소비 claim과 완료 중복 건너뛰기
+- 사용자별 만료 알림 기본값·채널·1~90일 설정 검증
+- 만료 후보의 작업공간 멤버십 확인, 이메일 lease·지수 backoff 전달
 
 ### 아직 구현되지 않은 항목
 
@@ -1147,6 +1200,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - [시스템 아키텍처](./system-architecture.md)
 - [Transactional Outbox](./transactional-outbox.md)
 - [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
+- [라이선스 만료 예정 알림](./license-expiration-notifications.md)
 - [Vault 업로드·무결성](./vault-upload.md)
 - [서명 증거 manifest와 PDF 패키지](./evidence-packages.md)
 - [사건 공개 URL 캡처](./case-url-capture.md)

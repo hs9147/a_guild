@@ -14,6 +14,7 @@ import {
   LicenseService,
   LicenseTemplateService,
   LicenseDocumentService,
+  LicenseExpirationNotificationSchedulerService,
   type LicenseDocumentRenderInput,
   MeteredDetectionProvider,
   MonitoringAuthorizationService,
@@ -22,6 +23,8 @@ import {
   MonitoringProviderBillingService,
   MonitoringExecutionService,
   MonitoringService,
+  NotificationEmailDeliveryService,
+  NotificationService,
   type OutboxEvent,
   OutboxDispatcher,
   type OutboxAggregateType,
@@ -628,6 +631,237 @@ describePostgres("PostgreSQL core rights workflow", () => {
     });
 
     expect(pending.reviewStatus).toBe("pending");
+  });
+
+  it("persists, deduplicates, delivers, and isolates license expiry notifications", async () => {
+    const repositories = createPostgresRepositories(pool);
+    let now = new Date("2026-08-01T00:00:00.000Z");
+    let sequence = 0;
+    const prefix = `notification-${randomUUID()}`;
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => `${prefix}-${++sequence}` },
+    };
+    const workspace = await new WorkspaceService(
+      repositories.workspaces,
+      dependencies,
+    ).create({
+      name: "만료 알림 작업공간",
+      subject: "notification-artist",
+    });
+    const works = new WorkService(repositories.works, dependencies);
+    const work = await works.create(
+      {
+        title: "만료 예정 PostgreSQL 작품",
+        workspaceId: workspace.id,
+      },
+      "notification-artist",
+    );
+    const licenses = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      dependencies,
+    );
+    const license = await licenses.create({
+      buyerName: "만료 예정 구매자",
+      createdBySubject: "notification-artist",
+      terms: {
+        allowAiTraining: false,
+        allowMerchandise: false,
+        allowModification: false,
+        allowRedistribution: false,
+        allowSublicensing: false,
+        amountMicros: "1000000",
+        creditRequired: true,
+        currency: "KRW",
+        exclusive: false,
+        media: ["웹"],
+        paymentStatus: "paid",
+        territories: ["KR"],
+        usageType: "commercial",
+      },
+      validFrom: "2026-07-01T00:00:00.000Z",
+      validUntil: "2026-08-10T00:00:00.000Z",
+      workId: work.id,
+      workspaceId: workspace.id,
+    });
+    await licenses.changeStatus(
+      workspace.id,
+      license.id,
+      { status: "issued" },
+      "notification-artist",
+    );
+    await licenses.changeStatus(
+      workspace.id,
+      license.id,
+      { status: "accepted" },
+      "notification-buyer",
+    );
+    const notifications = new NotificationService(
+      repositories.notifications,
+      dependencies,
+    );
+    await notifications.updatePreference(
+      workspace.id,
+      "notification-artist",
+      {
+        email: "notification-artist@example.com",
+        licenseExpiryEmail: true,
+        licenseExpiryLeadDays: 14,
+      },
+    );
+    const scheduler = new LicenseExpirationNotificationSchedulerService(
+      repositories.notifications,
+      dependencies,
+      { batchSize: 100 },
+    );
+
+    const firstTick = await scheduler.tick();
+    const secondTick = await scheduler.tick();
+    const [created] = await notifications.list(
+      workspace.id,
+      "notification-artist",
+    );
+    expect(firstTick.created).toBeGreaterThanOrEqual(1);
+    expect(secondTick.created).toBe(0);
+    expect(created).toMatchObject({
+      licenseId: license.id,
+      recipientSubject: "notification-artist",
+      type: "license_expiring",
+      validUntil: "2026-08-10T00:00:00.000Z",
+    });
+    await expect(
+      notifications.list(workspace.id, "another-artist"),
+    ).resolves.toEqual([]);
+
+    now = new Date("2026-08-01T00:01:00.000Z");
+    const delivery = new NotificationEmailDeliveryService(
+      repositories.notifications,
+      {
+        providerId: "postgres-test-provider",
+        send: async () => ({
+          providerMessageId: "postgres-provider-message",
+          sentAt: now.toISOString(),
+        }),
+      },
+      dependencies,
+      { workerId: "postgres-notification-worker" },
+    );
+    await expect(delivery.dispatchBatch()).resolves.toMatchObject({
+      failed: 0,
+      sent: 1,
+    });
+    const delivered = (
+      await notifications.list(workspace.id, "notification-artist")
+    )[0]!;
+    expect(delivered.deliveries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          attempts: 1,
+          channel: "email",
+          provider: "postgres-test-provider",
+          status: "sent",
+        }),
+      ]),
+    );
+
+    now = new Date("2026-08-01T00:02:00.000Z");
+    let concurrentSequence = 0;
+    const concurrentNotifications = new NotificationService(
+      repositories.notifications,
+      {
+        clock: { now: () => new Date("2026-08-01T00:03:00.000Z") },
+        ids: { next: () => `${prefix}-concurrent-${++concurrentSequence}` },
+      },
+    );
+    const [read, concurrentRead] = await Promise.all([
+      notifications.markRead(
+        workspace.id,
+        delivered.id,
+        "notification-artist",
+      ),
+      concurrentNotifications.markRead(
+        workspace.id,
+        delivered.id,
+        "notification-artist",
+      ),
+    ]);
+    expect([
+      now.toISOString(),
+      "2026-08-01T00:03:00.000Z",
+    ]).toContain(read.readAt);
+    expect(concurrentRead.readAt).toBe(read.readAt);
+    const eventTypes = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspace.id, delivered.id],
+    );
+    expect(eventTypes.rows.map((row) => row.event_type)).toEqual([
+      "notification.created",
+      "notification.delivery.sent",
+      "notification.read",
+    ]);
+    await expect(
+      pool.query(
+        "UPDATE notifications SET title = 'tampered' WHERE id = $1",
+        [delivered.id],
+      ),
+    ).rejects.toThrow("notification content is immutable");
+    expect(
+      await repositories.notifications.findByIdForRecipient(
+        "another-workspace",
+        delivered.id,
+        "notification-artist",
+      ),
+    ).toBeNull();
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (role.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$ BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END $$
+      `);
+      await pool.query(
+        `GRANT SELECT ON notification_preferences, notifications,
+           notification_deliveries TO artist_guild_rls_test`,
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hidden = await client.query(
+          "SELECT id FROM notifications WHERE id = $1",
+          [delivered.id],
+        );
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspace.id],
+        );
+        const visible = await client.query(
+          "SELECT id FROM notifications WHERE id = $1",
+          [delivered.id],
+        );
+        expect(hidden.rows).toEqual([]);
+        expect(visible.rows).toEqual([{ id: delivered.id }]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
   });
 
   it("persists signed evidence manifests, download audits, immutability, and RLS", async () => {

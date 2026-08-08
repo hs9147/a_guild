@@ -9,6 +9,7 @@ import {
   MonitoringAuthorizationService,
   MonitoringExecutionService,
   MonitoringService,
+  NotificationEmailDeliveryService,
   OutboxDispatcher,
   VaultFormatValidationBackfill,
   VaultFormatValidationService,
@@ -23,6 +24,7 @@ import {
   ClamAvMalwareScanner,
   createPostgresPool,
   GoogleCloudVisionWebProvider,
+  HttpNotificationEmailProvider,
   JpegStructureValidator,
   PdfSandboxServiceValidator,
   PdfSandboxValidator,
@@ -35,6 +37,7 @@ import {
   PostgresMonitoringAllowlistRepository,
   PostgresMonitoringProviderCallRepository,
   PostgresMonitoringRunRepository,
+  PostgresNotificationRepository,
   PostgresOutboxRepository,
   PostgresVaultFileRepository,
   PostgresVaultFormatValidationBackfillRepository,
@@ -79,6 +82,7 @@ let pool: ReturnType<typeof createPostgresPool> | undefined;
 let inboxPollingTimer: NodeJS.Timeout | undefined;
 let jobPollingTimer: NodeJS.Timeout | undefined;
 let outboxPollingTimer: NodeJS.Timeout | undefined;
+let notificationEmailPollingTimer: NodeJS.Timeout | undefined;
 let vaultFormatBackfillPollingTimer:
   | NodeJS.Timeout
   | undefined;
@@ -111,6 +115,9 @@ const caseEvidenceFormatValidationService = pool
   : undefined;
 const monitoringExecutionService =
   createMonitoringExecutionService(pool);
+const notificationEmailDeliveryService = pool
+  ? createNotificationEmailDeliveryService(pool)
+  : undefined;
 runtime.register(
   "monitor.work.requested",
   monitoringExecutionService
@@ -208,6 +215,9 @@ process.stdout.write(
     pollIntervalMs,
     monitoringProvider:
       monitoringExecutionService?.providerId ?? "disabled",
+    notificationEmailEnabled: Boolean(
+      notificationEmailDeliveryService,
+    ),
     vaultFormatBackfillEnabled: Boolean(vaultFormatBackfill),
     vaultScanEnabled: Boolean(vaultScanService),
     vaultPublicationEnabled: Boolean(vaultPublicationService),
@@ -235,6 +245,10 @@ if (inboxConsumer) {
 
 if (jobConsumer) {
   scheduleJobPoll(jobConsumer, 0);
+}
+
+if (notificationEmailDeliveryService) {
+  scheduleNotificationEmailPoll(notificationEmailDeliveryService, 0);
 }
 
 if (vaultFormatBackfill) {
@@ -938,6 +952,54 @@ function createMonitoringExecutionService(
   );
 }
 
+function createNotificationEmailDeliveryService(
+  databasePool: ReturnType<typeof createPostgresPool>,
+): NotificationEmailDeliveryService | undefined {
+  const endpoint = process.env.NOTIFICATION_EMAIL_PROVIDER_URL?.trim();
+  if (!endpoint) return undefined;
+  const url = new URL(endpoint);
+  if (process.env.NODE_ENV === "production" && url.protocol !== "https:") {
+    throw new Error(
+      "운영 환경의 알림 이메일 공급자 URL은 HTTPS여야 합니다.",
+    );
+  }
+  return new NotificationEmailDeliveryService(
+    new PostgresNotificationRepository(databasePool),
+    new HttpNotificationEmailProvider(endpoint, {
+      ...(process.env.NOTIFICATION_EMAIL_PROVIDER_AUTH_TOKEN?.trim()
+        ? {
+            authToken:
+              process.env.NOTIFICATION_EMAIL_PROVIDER_AUTH_TOKEN.trim(),
+          }
+        : {}),
+      timeoutMs: positiveInteger(
+        process.env.NOTIFICATION_EMAIL_PROVIDER_TIMEOUT_MS,
+        10_000,
+      ),
+    }),
+    { clock: new SystemClock(), ids: new RandomIdGenerator() },
+    {
+      batchSize: positiveInteger(
+        process.env.NOTIFICATION_EMAIL_BATCH_SIZE,
+        50,
+      ),
+      leaseMs: positiveInteger(
+        process.env.NOTIFICATION_EMAIL_LEASE_DURATION_MS,
+        60_000,
+      ),
+      maxAttempts: positiveInteger(
+        process.env.NOTIFICATION_EMAIL_MAX_ATTEMPTS,
+        5,
+      ),
+      retryBaseDelayMs: positiveInteger(
+        process.env.NOTIFICATION_EMAIL_RETRY_BASE_DELAY_MS,
+        60_000,
+      ),
+      workerId: `${workerId}-notification-email`,
+    },
+  );
+}
+
 function createPdfFormatValidator():
   | PdfSandboxServiceValidator
   | PdfSandboxValidator {
@@ -1089,6 +1151,16 @@ function scheduleJobPoll(
   );
 }
 
+function scheduleNotificationEmailPoll(
+  service: NotificationEmailDeliveryService,
+  delayMs: number,
+): void {
+  notificationEmailPollingTimer = setTimeout(
+    () => void pollNotificationEmails(service),
+    delayMs,
+  );
+}
+
 function scheduleVaultFormatBackfillPoll(
   backfill: VaultFormatValidationBackfill,
   delayMs: number,
@@ -1161,6 +1233,33 @@ async function pollJobs(
   } finally {
     if (!shuttingDown) {
       scheduleJobPoll(consumer, pollIntervalMs);
+    }
+  }
+}
+
+async function pollNotificationEmails(
+  service: NotificationEmailDeliveryService,
+): Promise<void> {
+  try {
+    const result = await service.dispatchBatch();
+    if (result.claimed > 0) {
+      process.stdout.write(
+        `${JSON.stringify({
+          event: "notification_email_batch_dispatched",
+          ...result,
+        })}\n`,
+      );
+    }
+  } catch (error) {
+    process.stderr.write(
+      `${JSON.stringify({
+        error: error instanceof Error ? error.message : String(error),
+        event: "notification_email_poll_failed",
+      })}\n`,
+    );
+  } finally {
+    if (!shuttingDown) {
+      scheduleNotificationEmailPoll(service, pollIntervalMs);
     }
   }
 }
@@ -1264,6 +1363,10 @@ async function shutdown(signal: string): Promise<void> {
 
   if (outboxPollingTimer) {
     clearTimeout(outboxPollingTimer);
+  }
+
+  if (notificationEmailPollingTimer) {
+    clearTimeout(notificationEmailPollingTimer);
   }
 
   if (inboxPollingTimer) {

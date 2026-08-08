@@ -212,6 +212,24 @@ pnpm start:scheduler
 
 Worker는 동일 queue를 long polling하고 모든 이벤트·예약 작업을 `monitoring_runs` ledger로 멱등 처리한다.
 
+수락된 라이선스의 만료 예정 알림은 같은 Scheduler에서 별도로 활성화한다. 모니터링 scheduler를 사용하지 않으면 `JOB_QUEUE_URL` 없이 실행할 수 있다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+LICENSE_EXPIRY_NOTIFICATIONS_ENABLED=true \
+LICENSE_EXPIRY_NOTIFICATION_BATCH_SIZE=100 \
+pnpm start:scheduler
+```
+
+기본 인앱 알림은 14일 전이며 사용자는 API에서 1~90일과 이메일 채널을 설정한다. 외부 이메일 전달은 Worker에 HTTPS JSON 공급자를 명시한 경우에만 실행한다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+NOTIFICATION_EMAIL_PROVIDER_URL=https://mailer.example/v1/send \
+NOTIFICATION_EMAIL_PROVIDER_AUTH_TOKEN=replace-with-secret \
+pnpm start:worker
+```
+
 로컬 ClamAV는 loopback에만 노출되는 선택 profile로 실행할 수 있습니다.
 
 ```bash
@@ -397,9 +415,9 @@ deploy/
 
 1. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력
 2. 격리 브라우저 screenshot과 승인된 첨부 원본 단기 다운로드
-3. 라이선스 새 조건 리비전·갱신·만료 알림과 전자서명 연동
+3. 라이선스 새 조건 리비전·갱신과 전자서명 연동
 4. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
-5. 작품 출처·Vault·사건·라이선스 전체 내보내기와 감사·알림 UI
+5. 작품 출처·Vault·사건·라이선스 전체 내보내기와 감사·알림 UI·공급자 webhook
 
 ## 문서
 
@@ -418,6 +436,7 @@ deploy/
 - [모니터링 실행 이력과 운영 요약](./docs/monitoring-operations.md)
 - [구조화 라이선스와 탐지 승인](./docs/licensing.md)
 - [라이선스 불변 PDF 문서](./docs/license-documents.md)
+- [라이선스 만료 예정 알림](./docs/license-expiration-notifications.md)
 - [작업공간 보존 정책 기반 삭제](./docs/workspace-deletion.md)
 - [서명 증거 manifest와 PDF 패키지](./docs/evidence-packages.md)
 - [사건 공개 URL 캡처](./docs/case-url-capture.md)
