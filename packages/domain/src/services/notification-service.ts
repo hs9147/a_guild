@@ -13,12 +13,14 @@ import {
   updateNotificationPreference,
 } from "../model/notification.js";
 import type { WorkDependencies } from "../model/work.js";
+import type { LicenseRepository } from "../ports/license-repository.js";
 import type { NotificationRepository } from "../ports/notification-repository.js";
 
 export class NotificationService {
   constructor(
     private readonly repository: NotificationRepository,
     private readonly dependencies: WorkDependencies,
+    private readonly licenses: LicenseRepository,
   ) {}
 
   async getPreference(
@@ -53,7 +55,7 @@ export class NotificationService {
     return presentNotificationPreference(preference);
   }
 
-  list(
+  async list(
     workspaceId: string,
     subject: string,
     limit = 100,
@@ -61,7 +63,10 @@ export class NotificationService {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
       throw new DomainValidationError("알림 조회 개수가 올바르지 않습니다.");
     }
-    return this.repository.findAllForRecipient(workspaceId, subject, limit);
+    return this.withRenewalResolutions(
+      workspaceId,
+      await this.repository.findAllForRecipient(workspaceId, subject, limit),
+    );
   }
 
   async markRead(
@@ -78,13 +83,15 @@ export class NotificationService {
       throw new DomainNotFoundError("알림을 찾을 수 없습니다.");
     }
     const notification = Notification.restore(stored);
-    if (!notification.markRead(this.dependencies.clock.now())) return stored;
+    if (!notification.markRead(this.dependencies.clock.now())) {
+      return (await this.withRenewalResolutions(workspaceId, [stored]))[0]!;
+    }
     const snapshot = notification.snapshot();
     const readAt = snapshot.readAt;
     if (!readAt) {
       throw new Error("읽음 처리된 알림에 읽음 시각이 없습니다.");
     }
-    return this.repository.save(notification, [
+    const saved = await this.repository.save(notification, [
       createOutboxEvent(
         {
           aggregateId: snapshot.id,
@@ -100,5 +107,35 @@ export class NotificationService {
         this.dependencies,
       ),
     ]);
+    return (await this.withRenewalResolutions(workspaceId, [saved]))[0]!;
+  }
+
+  private async withRenewalResolutions(
+    workspaceId: string,
+    notifications: NotificationResponse[],
+  ): Promise<NotificationResponse[]> {
+    if (notifications.length === 0) return [];
+    const resolutions = await this.licenses.findRenewalResolutions(
+      workspaceId,
+      notifications.map((notification) => notification.licenseId),
+    );
+    const byLicense = new Map(
+      resolutions.map((resolution) => [resolution.licenseId, resolution]),
+    );
+    return notifications.map((notification) => {
+      const resolution = byLicense.get(notification.licenseId);
+      return {
+        ...structuredClone(notification),
+        ...(resolution
+          ? {
+              resolution: {
+                at: resolution.acceptedAt,
+                licenseId: resolution.resolvedByLicenseId,
+                type: "license_renewed" as const,
+              },
+            }
+          : {}),
+      };
+    });
   }
 }

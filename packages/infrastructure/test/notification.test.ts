@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
-import { InMemoryNotificationRepository } from "../src/index.js";
+import {
+  InMemoryLicenseRepository,
+  InMemoryNotificationRepository,
+} from "../src/index.js";
 
 import {
   DomainValidationError,
@@ -17,7 +20,11 @@ describe("license expiration notifications", () => {
       ids: { next: () => `notification-id-${++sequence}` },
     };
     const repository = new InMemoryNotificationRepository();
-    const notifications = new NotificationService(repository, dependencies);
+    const notifications = new NotificationService(
+      repository,
+      dependencies,
+      new InMemoryLicenseRepository(),
+    );
 
     await expect(
       notifications.getPreference("workspace-1", "artist-1"),
@@ -172,6 +179,7 @@ describe("license expiration notifications", () => {
     const [notification] = await new NotificationService(
       repository,
       dependencies,
+      new InMemoryLicenseRepository(),
     ).list("workspace-1", "artist-1");
     expect(notification?.deliveries[0]).toMatchObject({
       attempts: 2,

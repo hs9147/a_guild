@@ -1079,6 +1079,12 @@ export type NotificationDeliveryStatus =
   | "pending"
   | "sent";
 
+export interface NotificationResolutionResponse {
+  at: string;
+  licenseId: string;
+  type: "license_renewed";
+}
+
 export interface NotificationDeliveryResponse {
   attempts: number;
   channel: NotificationDeliveryChannel;
@@ -1105,6 +1111,7 @@ export interface NotificationResponse {
   occurredAt: string;
   readAt?: string;
   recipientSubject: string;
+  resolution?: NotificationResolutionResponse;
   title: string;
   type: NotificationType;
   validUntil: string;

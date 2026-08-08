@@ -1,6 +1,7 @@
 import type {
   License,
   LicenseRepository,
+  LicenseRenewalResolution,
   LicenseSnapshot,
   OutboxEvent,
 } from "@artist-guild/domain";
@@ -71,6 +72,12 @@ interface LicenseDomainRow extends QueryResultRow {
   domain: string;
   include_subdomains: boolean;
   license_id: string;
+}
+
+interface LicenseRenewalResolutionRow extends QueryResultRow {
+  accepted_at: Date | string;
+  license_id: string;
+  resolved_by_license_id: string;
 }
 
 const SELECT_COLUMNS = `
@@ -189,6 +196,36 @@ export class PostgresLicenseRepository implements LicenseRepository {
       return result.rows.map((row) =>
         mapLicense(row, domains.get(row.id) ?? []),
       );
+    });
+  }
+
+  async findRenewalResolutions(
+    workspaceId: string,
+    licenseIds: readonly string[],
+  ): Promise<LicenseRenewalResolution[]> {
+    if (licenseIds.length === 0) return [];
+    return withWorkspaceTransaction(this.pool, workspaceId, async (client) => {
+      const result = await client.query<LicenseRenewalResolutionRow>(
+        `SELECT DISTINCT ON (source.id)
+           source.id AS license_id,
+           successor.id AS resolved_by_license_id,
+           successor.accepted_at
+         FROM licenses AS source
+         INNER JOIN licenses AS successor
+           ON successor.workspace_id = source.workspace_id
+          AND successor.renewal_root_license_id = source.renewal_root_license_id
+          AND successor.revision_number > source.revision_number
+          AND successor.accepted_at IS NOT NULL
+         WHERE source.workspace_id = $1
+           AND source.id = ANY($2::text[])
+         ORDER BY source.id, successor.revision_number`,
+        [workspaceId, [...new Set(licenseIds)]],
+      );
+      return result.rows.map((row) => ({
+        acceptedAt: toIsoString(row.accepted_at),
+        licenseId: row.license_id,
+        resolvedByLicenseId: row.resolved_by_license_id,
+      }));
     });
   }
 

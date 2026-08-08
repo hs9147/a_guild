@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.40 |
+| 문서 버전 | v0.41 |
 | 기준일 | 2026-08-08 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
@@ -57,9 +57,9 @@
 | Monitoring | 부분 구현 | Google Vision, 공개 파생본, 실행·공급자 요청 단위 ledger, 단가 스냅샷·추정 비용, 호출 조회·불변 청구 대조·확정 비용, 주기 scheduler, 허용 목록·유효 라이선스 도메인 자동 승인과 허용 목록 소급 승인 완료; 자동 청구 가져오기 예정 |
 | Case | 부분 구현 | 전환·타임라인, URL 캡처, 사용자 증거, 대응 문서 리비전·승인, 승인 스냅샷 멱등 발송·전달 결과·수신 응답 원장 완료; 자동 screenshot·실제 공급자 어댑터 예정 |
 | Evidence | 부분 구현 | 작품 생성 주체·창작/공개 시각·URL·리비전, 캡처·검증 첨부·승인 대응 문서·발송/수신 origin, HMAC·키 회전, 불변 PostgreSQL·RLS, JSON·CSV·한글 A4 PDF 완료; 원본 포함 확장 패키지 예정 |
-| Licensing | 부분 구현 | 조건·도메인·기본 기간 템플릿과 추가 전용 리비전, 발급·수락·취소, Accepted 최신 계약의 불변 갱신 체인, 유효성·탐지 연동, 불변 PDF·재현 SHA와 만료 예정 알림 완료; 전자서명 예정 |
+| Licensing | 부분 구현 | 조건·도메인·기본 기간 템플릿과 추가 전용 리비전, 발급·수락·취소, Accepted 최신 계약의 불변 갱신 체인과 만료 알림 자동 해소, 유효성·탐지 연동, 불변 PDF·재현 SHA 완료; 전자서명 예정 |
 | 인증 | 완료 | OIDC JWT 검증, Workspace Membership, RBAC와 운영 fail-closed |
-| 감사·알림 | 부분 구현 | 사용자별 만료 알림 설정, 멱등 인앱 원장·읽음, HTTP 이메일 공급자·lease·backoff 전달과 Outbox 감사 이벤트 완료; 관리자 감사·알림 UI 예정 |
+| 감사·알림 | 부분 구현 | 사용자별 만료 알림 설정, 멱등 인앱 원장·읽음, HTTP 이메일 공급자·lease·backoff 전달, 갱신 수락 기반 파생 해소 상태와 Outbox 감사 이벤트 완료; 관리자 감사·알림 UI 예정 |
 
 ## 3. 구현된 흐름
 
@@ -186,7 +186,7 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `GET` | `/v1/license-documents/{documentId}/document.pdf` | 완료 | 동일 스냅샷 재렌더 SHA-256 검증과 감사 다운로드 |
 | `GET` | `/v1/notification-preferences/me` | 완료 | 내 알림 채널·이메일·사전 기간 또는 기본값 조회 |
 | `PUT` | `/v1/notification-preferences/me` | 완료 | 내 라이선스 만료 알림 설정 변경 |
-| `GET` | `/v1/notifications` | 완료 | 내 인앱 알림·이메일 전달 상태 최신순 조회 |
+| `GET` | `/v1/notifications` | 완료 | 내 인앱·이메일 전달과 수락된 갱신의 자동 해소 상태 조회 |
 | `POST` | `/v1/notifications/{notificationId}/read` | 완료 | 내 알림 읽음 시각 멱등 기록 |
 | `GET` | `/v1/cases/{caseId}/evidence-packages` | 완료 | 사건별 증거 패키지 목록과 무결성 정보 |
 | `POST` | `/v1/cases/{caseId}/evidence-packages` | 완료 | 현재 기록의 서명된 불변 manifest 생성 |
@@ -276,7 +276,7 @@ flowchart LR
 | 검증 | 결과 | 포함 범위 |
 | --- | --- | --- |
 | `pnpm typecheck` | 통과 | 전체 9개 workspace 프로젝트 |
-| `pnpm test` | 245개 통과 | 기존 전체 범위와 라이선스 갱신 체인·만료 알림·이메일 retry·공급자 보안 계약 |
+| `pnpm test` | 245개 통과 | 기존 전체 범위와 라이선스 갱신 체인·만료 알림 자동 해소·이메일 retry·공급자 보안 계약 |
 | `pnpm build` | 통과 | Next.js 프로덕션 빌드와 전체 TypeScript 빌드 |
 | `pnpm test:postgres` | 누적 DB·새 DB 각각 18개 통과 | 기존 전체 범위와 migration 034, 갱신 체인·만료 알림·불변성·Outbox·RLS |
 | API 스모크 테스트 | 통과 | 생성·활성화·탐지·실행 요약·판정·사건·상태 |
@@ -368,7 +368,7 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 
 1. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력
 2. 격리 브라우저 screenshot과 첨부 원본 승인 다운로드
-3. 라이선스 구매자 제한 세션·전자서명과 갱신 완료 알림 해소
+3. 라이선스 구매자 제한 세션·전자서명과 만료·취소 탐지 소급 판정
 4. 삭제 due worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 5. 전체 데이터 내보내기와 감사·알림 UI·공급자 webhook
 

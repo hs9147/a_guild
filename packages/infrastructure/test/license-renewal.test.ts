@@ -3,12 +3,15 @@ import {
   DomainConflictError,
   DomainValidationError,
   LicenseService,
+  Notification,
+  NotificationService,
   WorkService,
 } from "@artist-guild/domain";
 import { describe, expect, it } from "vitest";
 
 import {
   InMemoryLicenseRepository,
+  InMemoryNotificationRepository,
   InMemoryWorkRepository,
 } from "../src/index.js";
 
@@ -71,6 +74,36 @@ describe("license renewal workflow", () => {
       { status: "accepted" },
       "buyer-1",
     );
+    const notificationRepository = new InMemoryNotificationRepository();
+    const notificationService = new NotificationService(
+      notificationRepository,
+      dependencies,
+      licenseRepository,
+    );
+    await notificationRepository.create(
+      Notification.createLicenseExpiration(
+        {
+          buyerName: root.buyerName,
+          licenseId: root.id,
+          licenseRevisionNumber: root.revisionNumber,
+          preference: {
+            licenseExpiryEmail: false,
+            licenseExpiryInApp: true,
+            licenseExpiryLeadDays: 30,
+            subject: "artist-1",
+            workspaceId: work.workspaceId,
+          },
+          recipientSubject: "artist-1",
+          validUntil: root.validUntil,
+          workTitle: work.title,
+          workspaceId: work.workspaceId,
+        },
+        dependencies,
+      ),
+    );
+    expect(
+      (await notificationService.list(work.workspaceId, "artist-1"))[0],
+    ).not.toHaveProperty("resolution");
 
     const renewal = await licenses.renew({
       buyerEmail: null,
@@ -134,6 +167,15 @@ describe("license renewal workflow", () => {
       { status: "accepted" },
       "buyer-2",
     );
+    expect(
+      (await notificationService.list(work.workspaceId, "artist-1"))[0],
+    ).toMatchObject({
+      resolution: {
+        at: "2026-08-08T00:00:00.000Z",
+        licenseId: renewal.id,
+        type: "license_renewed",
+      },
+    });
     await expect(
       licenses.renew({
         createdBySubject: "artist-3",

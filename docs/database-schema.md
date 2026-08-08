@@ -706,6 +706,8 @@ erDiagram
 
 `notifications`는 수신 주체, `license_expiring` 유형, 연결 라이선스, 제목·본문, 만료 시각, 생성·발생·읽음 시각을 저장한다. `(workspace_id, dedupe_key)` 유일 제약과 `(workspace_id, license_id, type, valid_until)` 조회 인덱스가 반복 scheduler 실행을 멱등 처리한다. 라이선스 복합 외래 키는 다른 작업공간 연결을 차단하고 라이선스 삭제 시 알림도 cascade한다. 읽음 시각 외의 내용은 trigger가 변경을 거부하며 이미 기록한 읽음 시각도 다시 바꿀 수 없다.
 
+알림의 갱신 해소 정보는 별도 가변 컬럼이 아니다. 연결 라이선스와 같은 루트에서 더 높은 리비전의 최초 `accepted_at`을 조회해 `license_renewed` 응답으로 계산하므로 알림 원장과 전달 감사는 변경하지 않는다.
+
 `notification_deliveries`는 알림당 채널 하나를 `(workspace_id, notification_id, channel)`로 고정한다. 인앱은 생성 시 `sent`이며 이메일은 `pending|failed`에서 due 시각과 만료 lease를 만족할 때 `FOR UPDATE SKIP LOCKED`로 claim한다. 시도 횟수는 감소할 수 없고 `sent`에는 공급자·발송 시각이 필요하며 완료된 delivery의 모든 변경을 trigger가 차단한다. 세 테이블 모두 `ENABLE/FORCE RLS`를 적용한다. 작업공간 삭제 완료는 보존 라이선스 여부와 무관하게 알림·전달·개인 설정을 제거한다.
 
 ### 3.8 `rights_cases`

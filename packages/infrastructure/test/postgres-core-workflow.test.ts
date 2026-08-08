@@ -761,6 +761,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     const notifications = new NotificationService(
       repositories.notifications,
       dependencies,
+      repositories.licenses,
     );
     await notifications.updatePreference(
       workspace.id,
@@ -834,6 +835,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
         clock: { now: () => new Date("2026-08-01T00:03:00.000Z") },
         ids: { next: () => `${prefix}-concurrent-${++concurrentSequence}` },
       },
+      repositories.licenses,
     );
     const [read, concurrentRead] = await Promise.all([
       notifications.markRead(
@@ -852,6 +854,35 @@ describePostgres("PostgreSQL core rights workflow", () => {
       "2026-08-01T00:03:00.000Z",
     ]).toContain(read.readAt);
     expect(concurrentRead.readAt).toBe(read.readAt);
+    const renewal = await licenses.renew({
+      createdBySubject: "notification-artist",
+      licenseId: license.id,
+      workspaceId: workspace.id,
+    });
+    await licenses.changeStatus(
+      workspace.id,
+      renewal.id,
+      { status: "issued" },
+      "notification-artist",
+    );
+    await licenses.changeStatus(
+      workspace.id,
+      renewal.id,
+      { status: "accepted" },
+      "notification-buyer",
+    );
+    const [resolved] = await notifications.list(
+      workspace.id,
+      "notification-artist",
+    );
+    expect(resolved).toMatchObject({
+      id: delivered.id,
+      resolution: {
+        at: now.toISOString(),
+        licenseId: renewal.id,
+        type: "license_renewed",
+      },
+    });
     const eventTypes = await pool.query<{ event_type: string }>(
       `SELECT event_type FROM outbox_events
        WHERE workspace_id = $1 AND aggregate_id = $2

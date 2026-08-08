@@ -287,6 +287,7 @@ export function createAppContext(
     notificationService: new NotificationService(
       options.notificationRepository ?? repositories.notifications,
       dependencies,
+      repositories.licenses,
     ),
     workspaceAccess: new WorkspaceAccess(
       workspaceService,
