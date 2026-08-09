@@ -39,6 +39,7 @@
 - 호출 시점 단가 버전·통화 스냅샷과 상태별 추정 비용
 - 추가 전용 청구 정정 리비전과 최신값 기준 운영자 확정 비용
 - 정규화 청구 export의 원본·canonical hash, 불변 행과 보수적 request-ID 대조 추천
+- 단일 target 청구 export 예약 HTTPS fetch와 checksum·KMS 원문 보관
 - 구조화 라이선스의 발급·수락·취소와 유효 도메인 기반 탐지 승인
 - 추가 전용 리비전 라이선스 템플릿과 템플릿 출처를 고정한 Draft 생성
 - Accepted 최신 계약에서 기존 행을 보존하는 비중첩 라이선스 갱신 체인
@@ -221,6 +222,35 @@ pnpm start:scheduler
 ```
 
 Worker는 동일 queue를 long polling하고 모든 이벤트·예약 작업을 `monitoring_runs` ledger로 멱등 처리한다.
+
+청구 export 자동 fetch는 Scheduler에서 별도로 활성화한다. 한 Scheduler 설정은 한 작업공간·공급자 adapter를 담당하며, 운영에서는 HTTPS와 Bearer token을 강제한다. adapter는 요청된 기간의 정규화 행과 실제 원문 byte를 base64로 반환하고, Scheduler는 원문 SHA-256을 직접 계산해 기존 멱등 import를 호출한 뒤 checksum·서버 암호화가 적용된 전용 S3 bucket에 결정적 key로 보관한다. PUT이 완료된 객체는 import와 연결된 불변 source 원장에 기록되어 작업공간 삭제 inventory의 근거가 된다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+MONITORING_BILLING_FETCH_ENABLED=true \
+MONITORING_BILLING_FETCH_WORKSPACE_ID=00000000-0000-4000-8000-000000000001 \
+MONITORING_BILLING_FETCH_PROVIDER_ID=provider-billing-v1 \
+MONITORING_BILLING_FETCH_PROVIDER_URL=https://billing-adapter.example/v1/export \
+MONITORING_BILLING_FETCH_AUTH_TOKEN=replace-with-secret \
+MONITORING_BILLING_SOURCE_BUCKET=dev-artist-guild-billing-sources \
+MONITORING_BILLING_SOURCE_KMS_KEY_ID=alias/dev-artist-guild-billing \
+pnpm start:scheduler
+```
+
+adapter 성공 응답은 다음 JSON 경계를 따른다. `periodStartedAt`·`periodEndedAt`은 요청과 정확히 같아야 하고 `rows`는 수동 import와 동일한 최대 1,000행 계약이다.
+
+```json
+{
+  "periodStartedAt": "2026-08-08T00:00:00.000Z",
+  "periodEndedAt": "2026-08-08T23:59:59.999Z",
+  "source": {
+    "reference": "invoice-2026-08.csv",
+    "contentType": "text/csv",
+    "contentBase64": "aW52b2ljZSxsaW5lCg=="
+  },
+  "rows": []
+}
+```
 
 수락된 라이선스의 만료 예정 알림은 같은 Scheduler에서 별도로 활성화한다. 모니터링 scheduler를 사용하지 않으면 `JOB_QUEUE_URL` 없이 실행할 수 있다.
 
@@ -449,7 +479,7 @@ deploy/
 
 ## 다음 구현 순서
 
-1. 공급자별 자격 증명·예약 주기를 가진 청구 export 자동 fetch adapter와 source 원문 보관
+1. 다중 작업공간·공급자 청구 fetch 설정 원장, secret reference와 분산 claim·실패 실행 이력
 2. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
 3. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 4. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집

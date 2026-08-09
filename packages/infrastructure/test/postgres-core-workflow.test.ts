@@ -56,6 +56,7 @@ import {
   createPostgresRepositories,
   HmacEvidenceManifestIntegrity,
   InMemoryVaultObjectStore,
+  monitoringProviderBillingSourceObjectKey,
   NodeLicenseAcceptanceSecurity,
   PngStructureValidator,
   PostgresInboxRepository,
@@ -2395,6 +2396,108 @@ describePostgres("PostgreSQL core rights workflow", () => {
       title: "삭제 대상 작품",
       workspaceId: workspace.id,
     });
+    const deletionRunRepository =
+      new PostgresMonitoringRunRepository(pool);
+    const deletionRun = await deletionRunRepository.claim({
+      id: `deletion-run-${randomUUID()}`,
+      idempotencyKey: "deletion-billing-run",
+      provider: "deletion-billing-provider",
+      reclaimBefore: "2026-08-01T02:55:00.000Z",
+      startedAt: now.toISOString(),
+      trigger: "manual",
+      workId: deletableWork.id,
+      workspaceId: workspace.id,
+    });
+    if (!deletionRun.acquired) {
+      throw new Error("삭제 검증용 모니터링 실행을 획득하지 못했습니다.");
+    }
+    const deletionCallRepository =
+      new PostgresMonitoringProviderCallRepository(pool);
+    const deletionCallId = `deletion-call-${randomUUID()}`;
+    await deletionCallRepository.start({
+      id: deletionCallId,
+      monitoringRunId: deletionRun.run.id,
+      provider: "deletion-billing-provider",
+      requestedUnits: 1,
+      startedAt: now.toISOString(),
+      status: "started",
+      unitType: "billing-deletion-test",
+      updatedAt: now.toISOString(),
+      workId: deletableWork.id,
+      workspaceId: workspace.id,
+    });
+    await deletionCallRepository.finish(
+      workspace.id,
+      deletionCallId,
+      {
+        finishedAt: now.toISOString(),
+        providerRequestId: "deletion-provider-request-1",
+        status: "succeeded",
+        updatedAt: now.toISOString(),
+      },
+    );
+    const deletionBillingImportService =
+      new MonitoringProviderBillingImportService(
+        repositories.monitoringProviderCalls,
+        repositories.monitoringProviderBilling,
+        repositories.monitoringProviderBillingImports,
+        dependencies,
+      );
+    const deletionBillingImport =
+      await deletionBillingImportService.importExport(
+        workspace.id,
+        "deletion-owner",
+        {
+          periodEndedAt: "2026-08-01T23:59:59.999Z",
+          periodStartedAt: "2026-08-01T00:00:00.000Z",
+          provider: "deletion-billing-provider",
+          rows: [
+            {
+              amountMicros: "1000",
+              billableUnits: 1,
+              currency: "KRW",
+              providerReference: "deletion-invoice-line-1",
+              providerRequestId: "deletion-provider-request-1",
+            },
+          ],
+          sourceReference: "deletion-invoice.csv",
+          sourceSha256: "c".repeat(64),
+        },
+      );
+    const deletionBillingSourceKey =
+      monitoringProviderBillingSourceObjectKey({
+        provider: deletionBillingImport.record.provider,
+        sha256: deletionBillingImport.record.sourceSha256,
+        workspaceId: workspace.id,
+      });
+    await repositories.monitoringProviderBillingSources.save({
+      archivedAt: "2026-08-09T00:00:00.000Z",
+      contentType: "text/csv",
+      importId: deletionBillingImport.record.id,
+      objectKey: deletionBillingSourceKey,
+      sha256: deletionBillingImport.record.sourceSha256,
+      sizeBytes: 10,
+      workspaceId: workspace.id,
+    });
+    await deletionBillingImportService.importExport(
+      workspace.id,
+      "deletion-owner",
+      {
+        periodEndedAt: "2026-08-02T23:59:59.999Z",
+        periodStartedAt: "2026-08-02T00:00:00.000Z",
+        provider: "manual-billing-provider",
+        rows: [
+          {
+            amountMicros: "2000",
+            billableUnits: 2,
+            currency: "KRW",
+            providerReference: "manual-invoice-line-1",
+          },
+        ],
+        sourceReference: "manual-invoice.csv",
+        sourceSha256: "d".repeat(64),
+      },
+    );
     const vaultStore = new InMemoryVaultObjectStore();
     const vault = new VaultService(
       repositories.works,
@@ -2459,6 +2562,11 @@ describePostgres("PostgreSQL core rights workflow", () => {
       repositories.workspaces,
       repositories.workspaceDeletions,
       {
+        monitoring_billing_source: {
+          deleteObject: async (objectKey) => {
+            deletedObjectKeys.push(objectKey);
+          },
+        },
         vault_source: {
           deleteObject: async (objectKey) => {
             deletedObjectKeys.push(objectKey);
@@ -2497,7 +2605,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
 
     expect(scheduled).toMatchObject({
       inventory: {
-        deletableObjects: 1,
+        deletableObjects: 2,
         deletableWorks: 1,
         retainedObjects: 1,
         retainedWorks: 1,
@@ -2508,7 +2616,16 @@ describePostgres("PostgreSQL core rights workflow", () => {
       status: "scheduled",
     });
     expect(completed.status).toBe("completed");
-    expect(deletedObjectKeys).toEqual([files[0]!.objectKey]);
+    expect(deletedObjectKeys).toEqual([
+      deletionBillingSourceKey,
+      files[0]!.objectKey,
+    ]);
+    await expect(
+      repositories.monitoringProviderBillingImports.findAll({
+        limit: 10,
+        workspaceId: workspace.id,
+      }),
+    ).resolves.toEqual([]);
     expect(remainingWorks.map((work) => work.id)).toEqual([retainedWork.id]);
     expect(workspaceAfter).toMatchObject({ status: "deleted" });
     expect(
@@ -3068,6 +3185,28 @@ describePostgres("PostgreSQL core rights workflow", () => {
         sourceSha256: "c".repeat(64),
       },
     );
+    const billingSourceRecord = {
+      archivedAt: "2026-07-26T00:00:00.000Z",
+      contentType: "text/csv",
+      importId: billingImport.record.id,
+      objectKey: monitoringProviderBillingSourceObjectKey({
+        provider: billingImport.record.provider,
+        sha256: billingImport.record.sourceSha256,
+        workspaceId,
+      }),
+      sha256: billingImport.record.sourceSha256,
+      sizeBytes: 128,
+      workspaceId,
+    };
+    const billingSource =
+      await repositories.monitoringProviderBillingSources.save(
+        billingSourceRecord,
+      );
+    const retriedBillingSource =
+      await repositories.monitoringProviderBillingSources.save({
+        ...billingSourceRecord,
+        archivedAt: "2026-07-26T00:01:00.000Z",
+      });
 
     expect(billingImport).toMatchObject({
       created: true,
@@ -3090,6 +3229,14 @@ describePostgres("PostgreSQL core rights workflow", () => {
     expect(retriedBillingImport).toMatchObject({
       created: false,
       record: { id: billingImport.record.id },
+    });
+    expect(billingSource).toEqual({
+      created: true,
+      record: billingSourceRecord,
+    });
+    expect(retriedBillingSource).toEqual({
+      created: false,
+      record: billingSourceRecord,
     });
 
     const billingRecord = await billingService.reconcile(
@@ -3204,9 +3351,89 @@ describePostgres("PostgreSQL core rights workflow", () => {
       await immutableBillingClient.query(
         "ROLLBACK TO SAVEPOINT immutable_billing_import",
       );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_source",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_sources
+            SET content_type = $1
+            WHERE workspace_id = $2 AND import_id = $3
+          `,
+          ["application/json", workspaceId, billingImport.record.id],
+        ),
+      ).rejects.toThrow("provider billing source records are immutable");
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_source",
+      );
       await immutableBillingClient.query("COMMIT");
     } finally {
       immutableBillingClient.release();
+    }
+    const billingSourceRlsRole = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (billingSourceRlsRole.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END
+        $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON monitoring_provider_billing_sources TO artist_guild_rls_test",
+      );
+      const billingSourceRlsClient = await pool.connect();
+      try {
+        await billingSourceRlsClient.query("BEGIN");
+        await billingSourceRlsClient.query(
+          "SET LOCAL ROLE artist_guild_rls_test",
+        );
+        await billingSourceRlsClient.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hiddenBillingSource = await billingSourceRlsClient.query(
+          `
+            SELECT import_id
+            FROM monitoring_provider_billing_sources
+            WHERE import_id = $1
+          `,
+          [billingImport.record.id],
+        );
+        await billingSourceRlsClient.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspaceId],
+        );
+        const visibleBillingSource =
+          await billingSourceRlsClient.query<{ import_id: string }>(
+            `
+              SELECT import_id
+              FROM monitoring_provider_billing_sources
+              WHERE import_id = $1
+            `,
+            [billingImport.record.id],
+          );
+        expect(hiddenBillingSource.rows).toEqual([]);
+        expect(visibleBillingSource.rows).toEqual([
+          { import_id: billingImport.record.id },
+        ]);
+        await billingSourceRlsClient.query("COMMIT");
+      } catch (error) {
+        await billingSourceRlsClient.query("ROLLBACK");
+        throw error;
+      } finally {
+        billingSourceRlsClient.release();
+      }
     }
     const reconciledProviderCalls = await billingService.list({
       from: "2026-07-26T00:00:00.000Z",

@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-08 |
+| 기준일 | 2026-08-09 |
 | 대상 | Workspace·삭제 원장, Membership, 작품 출처·리비전, Vault, 탐지, 사건, 캡처, 사용자 증거 첨부, 대응 문서·발송·수신, 라이선스 템플릿·갱신·발급 문서·구매자 수락 증적·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
 | 드라이버 | node-postgres |
 | 로컬 버전 | PostgreSQL 17 |
@@ -112,6 +112,7 @@ flowchart LR
 36. `036_monitoring_provider_billing_corrections`: 외부 공급자 요청 ID와 추가 전용 청구 정정 리비전·연속 체인·불변 trigger
 37. `037_case_capture_types`: HTTP·browser capture type, renderer·dimensions shape 제약, 유형 인덱스와 불변 trigger
 38. `038_monitoring_provider_billing_imports`: 청구 export·행 원장, exact request-ID 매칭 FK, count 검증·불변 trigger와 RLS
+39. `039_workspace_deletion_billing_sources`: 자동 fetch 원문 객체 원장·불변성·RLS, 삭제 저장소 종류와 import-before-call 정리 경계
 
 ## 로컬 실행
 

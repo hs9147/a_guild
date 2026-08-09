@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.5 |
+| 문서 버전 | v1.6 |
 | 기준일 | 2026-08-09 |
 | 원장 | PostgreSQL `monitoring_runs` |
 | 접근 권한 | Workspace `read` |
@@ -77,7 +77,7 @@ curl \
 
 ## 4. 저장소와 성능
 
-PostgreSQL 조회는 항상 `workspace_id` 조건과 RLS 안에서 수행한다. `017_monitoring_run_history` 마이그레이션은 최근 실행 정렬을 위한 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가한다. `018_monitoring_provider_calls`는 실행별 공급자 요청 시도와 요청 단위를 별도 원장에 저장하고, `019_monitoring_provider_pricing`은 호출 시점 단가 스냅샷을 추가한다. `020_monitoring_provider_billing`은 최초 청구 대조와 수행 주체를 보존한다. `036_monitoring_provider_billing_corrections`는 공급자 요청 식별자와 추가 전용 정정 리비전·불변 trigger를 추가한다. `038_monitoring_provider_billing_imports`는 export·행 원장, exact match FK, row count deferred 검증, 불변 trigger와 RLS를 추가한다. 인메모리 조회 어댑터도 같은 의미를 사용한다.
+PostgreSQL 조회는 항상 `workspace_id` 조건과 RLS 안에서 수행한다. `017_monitoring_run_history` 마이그레이션은 최근 실행 정렬을 위한 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가한다. `018_monitoring_provider_calls`는 실행별 공급자 요청 시도와 요청 단위를 별도 원장에 저장하고, `019_monitoring_provider_pricing`은 호출 시점 단가 스냅샷을 추가한다. `020_monitoring_provider_billing`은 최초 청구 대조와 수행 주체를 보존한다. `036_monitoring_provider_billing_corrections`는 공급자 요청 식별자와 추가 전용 정정 리비전·불변 trigger를 추가한다. `038_monitoring_provider_billing_imports`는 export·행 원장, exact match FK, row count deferred 검증, 불변 trigger와 RLS를 추가한다. `039_workspace_deletion_billing_sources`는 실제 보관을 마친 원문 객체의 불변 원장과 RLS를 추가한다. 인메모리 조회 어댑터도 같은 의미를 사용한다.
 
 ## 5. 공급자 요청 단위
 
@@ -125,10 +125,20 @@ Owner·Admin은 공급자별 adapter가 정규화한 최대 1,000행의 export�
 
 추천은 청구 확정 기록을 자동 생성하지 않는다. 사용자는 원본 export와 호출을 검토한 뒤 기존 `PUT /provider-calls/{callId}/billing` 경계에서 확정한다. import 시점에 이미 최신 대조가 있으면 그 불변 billing record ID도 행에 고정해 중복 검토를 돕는다. import·행은 UPDATE할 수 없고 summary count와 실제 행 수·상태 수는 deferred constraint trigger가 커밋 전에 대조한다.
 
+### 7.1 예약 fetch와 원문 보관
+
+`MONITORING_BILLING_FETCH_ENABLED=true`인 Scheduler는 UTC epoch 기준의 결정적 주기 경계에서 직전 조회 기간을 한 번 요청한다. 같은 프로세스 안에서 완료한 기간은 건너뛰고, 실패한 기간은 기본 15분 뒤 재시도한다. 재시작이나 다중 실행으로 같은 원문을 다시 받더라도 서버가 실제 원문 byte로 계산한 SHA-256과 기존 `(workspace, provider, sourceSha256)` 유일성으로 import가 멱등 처리된다.
+
+HTTP JSON adapter에는 작업공간 ID와 요청 기간만 POST한다. 성공 응답은 요청과 동일한 기간, 수동 import와 같은 최대 1,000개의 정규화 행, `source.reference`, `source.contentType`, `source.contentBase64`를 반환해야 한다. Scheduler는 JSON 응답·디코딩 원문·timeout 상한을 각각 적용하고 공급자 오류 본문을 기록하지 않는다. 운영 모드에서는 HTTPS endpoint와 Bearer token이 없으면 시작하지 않는다.
+
+원문은 import가 성공한 뒤 `monitoring-billing-sources/{workspace}/{provider}/{sourceSha256}.source` 결정적 key로 전용 S3 bucket에 저장한다. S3 PUT은 full-object SHA-256 checksum과 SSE-S3 또는 지정 KMS key를 사용하고 선택적으로 bucket owner를 고정한다. 객체 저장이 실패하면 tick을 실패로 남겨 재시도하며, 이미 생성된 import는 다음 시도에서 멱등 반환된 뒤 같은 key의 원문 보관을 다시 수행한다. PUT이 끝나면 `monitoring_provider_billing_sources`에 import·hash·객체 key·형식·크기·보관 시각을 불변 기록한다. 원장 저장 실패도 같은 결정적 key PUT과 원장 쓰기를 재시도한다. 작업공간 삭제 inventory는 이 원장에 실제 존재하는 객체만 `monitoring_billing_source` 저장소에서 먼저 지우고, 완료 트랜잭션은 import를 공급자 호출보다 먼저 정리한다. 내부 객체 key는 API나 Scheduler 로그에 노출하지 않는다.
+
+현재 한 Scheduler 배포 설정은 한 작업공간·공급자 target만 담당한다. 여러 target을 한 프로세스에서 관리하는 설정 원장, 분산 scheduler claim, 영속 실패 실행 이력은 다음 운영 확장 범위다.
+
 ## 8. 남은 운영 과제
 
 - cursor 기반 페이지네이션
-- 공급자별 자격 증명·예약 주기를 가진 자동 fetch adapter와 source object 원문 보관
+- 다중 작업공간·공급자 fetch 설정 원장, secret reference와 분산 claim·실패 실행 이력
 - 청구 기간·세금·할인·환율 근거
 - 시간 구간별 latency percentile과 공급자 health
 - 장기 원장 보존·파티셔닝 정책

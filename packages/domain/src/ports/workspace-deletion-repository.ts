@@ -13,6 +13,7 @@ import type {
 export type WorkspaceDeletionObjectStoreKind =
   | "case_capture"
   | "case_evidence"
+  | "monitoring_billing_source"
   | "vault_public"
   | "vault_source";
 

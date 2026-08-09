@@ -55,6 +55,7 @@ import {
   InMemoryMonitoringAllowlistRepository,
   InMemoryMonitoringProviderBillingRepository,
   InMemoryMonitoringProviderBillingImportRepository,
+  InMemoryMonitoringProviderBillingSourceRepository,
   InMemoryMonitoringProviderCallRepository,
   InMemoryMonitoringRunQueryRepository,
   InMemoryNotificationRepository,
@@ -153,6 +154,8 @@ export function createAppContext(
     monitoringProviderBillingImports:
       options.monitoringProviderBillingImportRepository ??
       new InMemoryMonitoringProviderBillingImportRepository(),
+    monitoringProviderBillingSources:
+      new InMemoryMonitoringProviderBillingSourceRepository(),
     monitoringProviderCalls:
       options.monitoringProviderCallRepository ??
       new InMemoryMonitoringProviderCallRepository(),

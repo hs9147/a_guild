@@ -199,7 +199,7 @@ stateDiagram-v2
 ## 다음 연결 지점
 
 1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
-2. 공급자별 청구 export 자동 fetch adapter와 비용·health 지표
+2. 다중 target 청구 fetch 설정·분산 claim과 비용·health 지표
 3. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
 4. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집
 5. 실제 이메일·플랫폼 발송 어댑터와 webhook 서명 검증

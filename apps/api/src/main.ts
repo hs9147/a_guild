@@ -6,6 +6,7 @@ import {
   PdfLibLicenseRenderer,
   S3VaultObjectStore,
   S3CaseCaptureObjectStore,
+  S3MonitoringProviderBillingSourceStore,
   runPostgresMigrations,
 } from "@artist-guild/infrastructure";
 
@@ -21,6 +22,8 @@ const vaultBucket = process.env.VAULT_SOURCE_BUCKET?.trim();
 const caseEvidenceBucket = process.env.CASE_EVIDENCE_BUCKET?.trim();
 const caseCaptureBucket = process.env.CASE_CAPTURE_BUCKET?.trim();
 const vaultPublicBucket = process.env.VAULT_PUBLIC_BUCKET?.trim();
+const monitoringBillingSourceBucket =
+  process.env.MONITORING_BILLING_SOURCE_BUCKET?.trim();
 const hasS3VaultConfiguration = Boolean(
   vaultBucket ||
     process.env.VAULT_S3_ENDPOINT ||
@@ -32,6 +35,12 @@ const hasS3CaseEvidenceConfiguration = Boolean(
     process.env.CASE_EVIDENCE_S3_ENDPOINT ||
     process.env.CASE_EVIDENCE_KMS_KEY_ID ||
     process.env.CASE_EVIDENCE_EXPECTED_BUCKET_OWNER,
+);
+const hasMonitoringBillingSourceConfiguration = Boolean(
+  monitoringBillingSourceBucket ||
+    process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT ||
+    process.env.MONITORING_BILLING_SOURCE_KMS_KEY_ID ||
+    process.env.MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER,
 );
 const evidenceSigningSecret =
   process.env.EVIDENCE_SIGNING_SECRET?.trim();
@@ -61,6 +70,15 @@ if (hasS3CaseEvidenceConfiguration && !caseEvidenceBucket) {
 if (!caseEvidenceBucket && process.env.NODE_ENV === "production") {
   throw new Error(
     "운영 환경에는 CASE_EVIDENCE_BUCKET 설정이 필요합니다.",
+  );
+}
+
+if (
+  hasMonitoringBillingSourceConfiguration &&
+  !monitoringBillingSourceBucket
+) {
+  throw new Error(
+    "S3 청구 원문 설정에는 MONITORING_BILLING_SOURCE_BUCKET이 필요합니다.",
   );
 }
 
@@ -181,6 +199,36 @@ const context = createAppContext({
               ? { forcePathStyle: true }
               : {}),
           }),
+        }
+      : {}),
+    ...(monitoringBillingSourceBucket
+      ? {
+          monitoring_billing_source:
+            new S3MonitoringProviderBillingSourceStore(
+              monitoringBillingSourceBucket,
+              {
+                ...(process.env.AWS_REGION
+                  ? { region: process.env.AWS_REGION }
+                  : {}),
+                ...(process.env.MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER
+                  ? {
+                      expectedBucketOwner:
+                        process.env
+                          .MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER,
+                    }
+                  : {}),
+                ...(process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT
+                  ? {
+                      endpoint:
+                        process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT,
+                    }
+                  : {}),
+                ...(process.env.MONITORING_BILLING_SOURCE_S3_FORCE_PATH_STYLE ===
+                "true"
+                  ? { forcePathStyle: true }
+                  : {}),
+              },
+            ),
         }
       : {}),
   },

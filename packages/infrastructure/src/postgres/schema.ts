@@ -52,6 +52,8 @@ export const CASE_CAPTURE_TYPES_MIGRATION_ID =
   "037_case_capture_types";
 export const MONITORING_PROVIDER_BILLING_IMPORTS_MIGRATION_ID =
   "038_monitoring_provider_billing_imports";
+export const WORKSPACE_DELETION_BILLING_SOURCES_MIGRATION_ID =
+  "039_workspace_deletion_billing_sources";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -3566,4 +3568,66 @@ CREATE CONSTRAINT TRIGGER monitoring_provider_billing_import_row_counts_guard
 AFTER INSERT OR DELETE ON monitoring_provider_billing_import_rows
 DEFERRABLE INITIALLY DEFERRED
 FOR EACH ROW EXECUTE FUNCTION verify_monitoring_provider_billing_import_counts();
+`;
+
+export const WORKSPACE_DELETION_BILLING_SOURCES_SQL = `
+ALTER TABLE monitoring_provider_billing_imports
+  ADD CONSTRAINT monitoring_provider_billing_import_source_identity_unique
+    UNIQUE (workspace_id, id, source_sha256);
+
+CREATE TABLE monitoring_provider_billing_sources (
+  workspace_id text NOT NULL,
+  import_id text NOT NULL,
+  sha256 text NOT NULL CHECK (sha256 ~ '^[a-f0-9]{64}$'),
+  object_key text NOT NULL UNIQUE CHECK (
+    char_length(object_key) BETWEEN 1 AND 2000
+  ),
+  content_type text NOT NULL CHECK (
+    char_length(content_type) BETWEEN 1 AND 200
+  ),
+  size_bytes bigint NOT NULL CHECK (
+    size_bytes BETWEEN 1 AND 104857600
+  ),
+  archived_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, import_id),
+  FOREIGN KEY (workspace_id, import_id, sha256)
+    REFERENCES monitoring_provider_billing_imports (
+      workspace_id, id, source_sha256
+    )
+    ON DELETE CASCADE
+);
+
+ALTER TABLE monitoring_provider_billing_sources ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_sources FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_sources_workspace_isolation
+  ON monitoring_provider_billing_sources
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+CREATE FUNCTION prevent_monitoring_provider_billing_source_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'provider billing source records are immutable';
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_sources_immutable
+BEFORE UPDATE ON monitoring_provider_billing_sources
+FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_source_update();
+
+ALTER TABLE workspace_deletion_objects
+  DROP CONSTRAINT workspace_deletion_objects_store_kind_check;
+ALTER TABLE workspace_deletion_objects
+  ADD CONSTRAINT workspace_deletion_objects_store_kind_check CHECK (
+    store_kind IN (
+      'vault_source',
+      'vault_public',
+      'case_capture',
+      'case_evidence',
+      'monitoring_billing_source'
+    )
+  );
 `;

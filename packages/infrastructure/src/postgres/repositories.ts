@@ -13,6 +13,7 @@ import type {
   MonitoringAllowlistRepository,
   MonitoringProviderBillingRepository,
   MonitoringProviderBillingImportRepository,
+  MonitoringProviderBillingSourceRepository,
   MonitoringProviderCallRepository,
   MonitoringRunQueryRepository,
   MonitoringRunRepository,
@@ -38,6 +39,7 @@ import { PostgresLicenseDocumentRepository } from "./postgres-license-document-r
 import { PostgresMonitoringAllowlistRepository } from "./postgres-monitoring-allowlist-repository.js";
 import { PostgresMonitoringProviderBillingRepository } from "./postgres-monitoring-provider-billing-repository.js";
 import { PostgresMonitoringProviderBillingImportRepository } from "./postgres-monitoring-provider-billing-import-repository.js";
+import { PostgresMonitoringProviderBillingSourceRepository } from "./postgres-monitoring-provider-billing-source-repository.js";
 import { PostgresMonitoringProviderCallRepository } from "./postgres-monitoring-provider-call-repository.js";
 import { PostgresMonitoringRunRepository } from "./postgres-monitoring-run-repository.js";
 import { PostgresNotificationRepository } from "./postgres-notification-repository.js";
@@ -61,6 +63,7 @@ export interface RepositorySet {
   monitoringAllowlist: MonitoringAllowlistRepository;
   monitoringProviderBilling: MonitoringProviderBillingRepository;
   monitoringProviderBillingImports: MonitoringProviderBillingImportRepository;
+  monitoringProviderBillingSources: MonitoringProviderBillingSourceRepository;
   monitoringProviderCalls: MonitoringProviderCallRepository;
   monitoringRuns: MonitoringRunRepository & MonitoringRunQueryRepository;
   notifications: NotificationRepository;
@@ -91,6 +94,8 @@ export function createPostgresRepositories(pool: Pool): RepositorySet {
       new PostgresMonitoringProviderBillingRepository(pool),
     monitoringProviderBillingImports:
       new PostgresMonitoringProviderBillingImportRepository(pool),
+    monitoringProviderBillingSources:
+      new PostgresMonitoringProviderBillingSourceRepository(pool),
     monitoringProviderCalls:
       new PostgresMonitoringProviderCallRepository(pool),
     monitoringRuns: new PostgresMonitoringRunRepository(pool),

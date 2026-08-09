@@ -164,6 +164,7 @@ flowchart TB
         Source[("원본 저장소")]
         Public[("공개용 파생본 저장소")]
         Evidence[("증거·문서 저장소")]
+        BillingSource[("청구 원문 저장소")]
         Cache[("선택적 캐시")]
     end
 
@@ -172,6 +173,7 @@ flowchart TB
         DetectAPI["이미지 탐지 API"]
         Notify["이메일·알림"]
         Billing["결제대행사"]
+        BillingAdapter["청구 export adapter"]
     end
 
     Web --> CDN
@@ -187,6 +189,8 @@ flowchart TB
 
     Scheduler --> DB
     Scheduler --> Queue
+    Scheduler --> BillingAdapter
+    Scheduler --> BillingSource
     Queue --> Worker
     Worker --> DB
     Worker --> Source
@@ -209,7 +213,7 @@ flowchart TB
 | --- | --- | --- |
 | 웹 애플리케이션 | 온보딩, 작품, 탐지, 사건, 라이선스 UI | 브라우저 세션만 |
 | API 애플리케이션 | 인증·인가, 업무 규칙, 트랜잭션, 업로드 권한 | 없음 |
-| 스케줄러 | 모니터링·만료·삭제 작업 생성 | 없음 |
+| 스케줄러 | 모니터링·만료 작업 생성, 선택적 청구 export fetch·원문 보관 | 기간 내 완료·실패를 메모리에서 제한 |
 | 비동기 워커 | Vault·사건 첨부 검사, 파생본, 탐지, 캡처, PDF, 알림 | 작업 중 임시 데이터 |
 | PDF streaming ingress | Worker의 PDF stream을 internal parser로 전달 | 없음 |
 | PDF parser sandbox | non-root·read-only·무외부통신 경계에서 제한 PDF.js 파싱 | `/tmp` 16 MiB |
@@ -222,6 +226,7 @@ flowchart TB
 | 원본 저장소 | 비공개 원본과 버전 | 영속 |
 | 공개용 저장소 | 탐지용 축소본·워터마크본 | 영속 또는 재생성 가능 |
 | 증거 저장소 | 캡처, 사용자 첨부 불변본, manifest, PDF와 내보내기 | 정책 기반 영속 |
+| 청구 원문 저장소 | 공급자 export 원문을 hash 결정적 key·checksum·암호화로 보존 | 정책 기반 영속 |
 | 캐시 | 속도 제한, 짧은 조회 캐시 | 선택적·재생성 가능 |
 
 ---
@@ -537,7 +542,7 @@ DetectionProvider
 
 현재 `google-cloud-vision-web-v1` adapter가 Google ADC OAuth와 `WEB_DETECTION` REST 요청을 구현한다. Worker는 활성 작품의 최신 `available` 파일을 고르고 Public Derivative bucket에서 `image/webp`만 읽는다. 공급자 요청에는 원본 key·SHA-256, 파일명, 작품·작업공간 메타데이터를 포함하지 않는다.
 
-`vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 요청 원장은 시도 상태·내부 요청 단위·선택적 외부 요청 ID와 단가 스냅샷을 보존하고 상태별 추정 비용을 집계한다. Google Vision은 내부 호출 ID를 공식 audit correlation header로 받는다. Owner·Admin은 최초 청구 결과와 잘못된 값을 바로잡는 추가 전용 정정 리비전을 기록한다. 정규화 청구 export는 원본·canonical hash와 행을 불변 저장하고 같은 작업공간·공급자의 request ID가 정확히 1:1일 때만 검토용 대조 payload를 추천한다. 중복·다중·누락은 자동 확정하지 않으며 요약은 추정치와 최신 운영자 확정액을 분리한다. 공급자 자격 증명과 예약 주기를 가진 자동 fetch adapter는 후속 범위다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
+`vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 요청 원장은 시도 상태·내부 요청 단위·선택적 외부 요청 ID와 단가 스냅샷을 보존하고 상태별 추정 비용을 집계한다. Google Vision은 내부 호출 ID를 공식 audit correlation header로 받는다. Owner·Admin은 최초 청구 결과와 잘못된 값을 바로잡는 추가 전용 정정 리비전을 기록한다. 정규화 청구 export는 원본·canonical hash와 행을 불변 저장하고 같은 작업공간·공급자의 request ID가 정확히 1:1일 때만 검토용 대조 payload를 추천한다. 중복·다중·누락은 자동 확정하지 않으며 요약은 추정치와 최신 운영자 확정액을 분리한다. 선택적으로 Scheduler가 단일 작업공간·공급자 HTTPS JSON adapter를 결정적 기간으로 호출하고 응답에 포함된 실제 원문의 SHA-256을 서버에서 계산해 checksum·암호화 S3 key로 보관한다. 다중 target 설정 원장과 분산 claim은 후속 범위다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)와 [모니터링 실행 이력과 운영 요약](./monitoring-operations.md)을 참고한다.
 
 정규화된 탐지 hostname은 작업공간 전체·작품별 허용 목록과 해당 작품의 수락·유효 라이선스 도메인에 차례로 대조한다. exact 규칙과 명시적 하위 도메인 포함 규칙만 사용하며, 일치한 `pending` 결과는 자동 `authorized`로 전환한다. 허용 규칙을 수정한 뒤 사용자가 소급 판정을 요청할 수 있으며 이때도 저장 시점의 `pending`만 조건부 승인하고 Outbox 이벤트를 원자적으로 기록한다. 사용자가 이미 검토한 상태는 자동·소급 판정이 덮어쓰지 않으며 규칙 축소·삭제, 라이선스 만료·취소도 과거 승인을 자동 취소하지 않는다.
 
