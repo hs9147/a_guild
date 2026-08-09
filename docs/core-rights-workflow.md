@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-02 |
+| 기준일 | 2026-08-09 |
 | 구현 범위 | 작품 활성화 → 공개 파생본 탐지·정규화·검토 → 사건 전환·진행 → 불변 증거 패키지 |
 | 저장 방식 | PostgreSQL 또는 개발용 인메모리 저장소 |
 
@@ -44,6 +44,9 @@ sequenceDiagram
     API->>Repo: 첨부 버전·격리 상태 저장
     Capture->>Capture: 악성·형식 검사와 불변 복사
     Capture->>Repo: available 또는 rejected 종결
+    User->>API: 검증 첨부 원본 다운로드 승인 요청
+    API->>Repo: available 메타데이터 조회
+    API->>Capture: 전체 객체 무결성 재검증·단기 GET 승인
     User->>API: 대응 초안 작성·편집·승인
     Case->>Repo: 불변 리비전과 승인 이력 저장
     User->>API: 증거 패키지 생성
@@ -114,6 +117,7 @@ sequenceDiagram
 - 저장된 실제 바이트의 크기·Content-Type·SHA-256·magic bytes를 검사하고 ClamAV와 제한 형식 검사를 순차 수행한다.
 - 검증 완료 바이트만 SHA-256 기반 불변 key로 승격하며 내부 key는 공개 응답과 manifest에서 제거한다.
 - `available` 첨부만 새 증거 패키지에 `user_submitted` origin으로 포함한다.
+- 읽기 권한 사용자의 원본 요청도 전체 객체 SHA-256·크기·Content-Type을 다시 확인한 뒤 기본 5분, 최대 15분의 승인 URL로만 제공한다.
 
 ### 대응 문서와 승인
 
@@ -171,6 +175,8 @@ stateDiagram-v2
 | `GET`, `POST` | `/v1/cases/{caseId}/captures` | URL 캡처 버전 조회·비동기 요청 |
 | `GET`, `POST` | `/v1/cases/{caseId}/evidence-attachments` | 사용자 증거 버전 조회·업로드 생성 |
 | `POST` | `/v1/case-evidence/uploads/{attachmentId}/complete` | 실바이트 검증과 격리 전이 |
+| `POST` | `/v1/case-evidence/attachments/{attachmentId}/download` | available 원본 무결성 재검증과 단기 다운로드 승인 |
+| `GET` | `/v1/case-evidence/attachments/{attachmentId}/content` | 개발 모드 만료 토큰 원본 스트리밍 |
 | `GET`, `POST` | `/v1/cases/{caseId}/responses` | 대응 문서 목록·초안 생성 |
 | `GET`, `PATCH` | `/v1/case-responses/{responseId}` | 대응 문서 조회·새 리비전 추가 |
 | `POST` | `/v1/case-responses/{responseId}/approve` | 현재 리비전 명시 승인 |
@@ -189,8 +195,8 @@ stateDiagram-v2
 
 1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
 2. 공급자별 청구서·사용량 export 자동 가져오기와 비용·health 지표
-3. 격리 브라우저 screenshot과 첨부 원본 승인 다운로드
+3. 격리 브라우저 screenshot
 4. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
+5. 실제 이메일·플랫폼 발송 어댑터와 webhook 서명 검증
 
 작품 생성 출처와 메타데이터 이력은 [작품 창작 출처와 메타데이터 리비전](./work-provenance.md)을 따른다.
-5. 실제 이메일·플랫폼 발송 어댑터와 webhook 서명 검증

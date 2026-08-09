@@ -1,20 +1,26 @@
 import type {
   CaseEvidenceAttachmentResponse,
   CreateCaseEvidenceAttachmentRequest,
+  CreateCaseEvidenceAttachmentDownloadResponse,
   CreateCaseEvidenceAttachmentResponse,
 } from "@artist-guild/contracts";
 
 import {
   DomainConflictError,
+  DomainForbiddenError,
   DomainNotFoundError,
   DomainValidationError,
 } from "../errors.js";
 import { createOutboxEvent } from "../events/outbox-event.js";
-import { CaseEvidenceAttachment } from "../model/case-evidence-attachment.js";
+import {
+  CaseEvidenceAttachment,
+  type CaseEvidenceAttachmentSnapshot,
+} from "../model/case-evidence-attachment.js";
 import type { RightsCaseDependencies } from "../model/rights-case.js";
 import type { CaseEvidenceAttachmentRepository } from "../ports/case-evidence-attachment-repository.js";
 import type { CaseRepository } from "../ports/case-repository.js";
 import {
+  VaultDownloadAuthorizationError,
   VaultObjectNotFoundError,
   type VaultObjectStore,
 } from "../ports/vault-object-store.js";
@@ -22,9 +28,23 @@ import { detectVaultContentType } from "./vault-file-signature.js";
 
 export interface CaseEvidenceAttachmentServiceOptions {
   allowedContentTypes?: readonly string[];
+  downloadTtlMs?: number;
   maxFileSizeBytes?: number;
   uploadTtlMs?: number;
 }
+
+export interface OpenCaseEvidenceAttachmentDownload {
+  attachment: CaseEvidenceAttachmentResponse;
+  body: AsyncIterable<Uint8Array>;
+}
+
+type AvailableCaseEvidenceAttachmentSnapshot =
+  CaseEvidenceAttachmentSnapshot & {
+    actualSizeBytes: number;
+    evidenceObjectKey: string;
+    sha256: string;
+    status: "available";
+  };
 
 const DEFAULT_TYPES = [
   "application/pdf",
@@ -36,6 +56,7 @@ const DEFAULT_TYPES = [
 export class CaseEvidenceAttachmentService {
   readonly maxFileSizeBytes: number;
   private readonly allowedContentTypes: ReadonlySet<string>;
+  private readonly downloadTtlMs: number;
   private readonly uploadTtlMs: number;
 
   constructor(
@@ -46,10 +67,20 @@ export class CaseEvidenceAttachmentService {
     options: CaseEvidenceAttachmentServiceOptions = {},
   ) {
     this.maxFileSizeBytes = options.maxFileSizeBytes ?? 25 * 1024 * 1024;
+    this.downloadTtlMs = options.downloadTtlMs ?? 5 * 60_000;
     this.uploadTtlMs = options.uploadTtlMs ?? 15 * 60_000;
     this.allowedContentTypes = new Set(
       options.allowedContentTypes ?? DEFAULT_TYPES,
     );
+    if (
+      !Number.isSafeInteger(this.downloadTtlMs) ||
+      this.downloadTtlMs < 1 ||
+      this.downloadTtlMs > 15 * 60_000
+    ) {
+      throw new DomainValidationError(
+        "사건 증거 다운로드 만료 시간은 1~900000밀리초여야 합니다.",
+      );
+    }
   }
 
   async createUpload(
@@ -200,6 +231,90 @@ export class CaseEvidenceAttachmentService {
     );
   }
 
+  async createDownload(
+    workspaceId: string,
+    attachmentId: string,
+  ): Promise<CreateCaseEvidenceAttachmentDownloadResponse> {
+    const snapshot = await this.requireAvailableAttachment(
+      workspaceId,
+      attachmentId,
+    );
+    await this.verifyEvidenceObject(snapshot);
+    if (!this.objects.createDownloadTarget) {
+      throw new DomainConflictError(
+        "사건 증거 다운로드 대상을 생성할 수 없는 저장소입니다.",
+      );
+    }
+    const expiresAt = new Date(
+      this.dependencies.clock.now().getTime() + this.downloadTtlMs,
+    ).toISOString();
+
+    try {
+      const target = await this.objects.createDownloadTarget({
+        contentType: snapshot.contentType,
+        expiresAt,
+        fileId: snapshot.id,
+        fileName: snapshot.fileName,
+        objectKey: snapshot.evidenceObjectKey,
+      });
+      return {
+        attachment: CaseEvidenceAttachment.restore(snapshot).response(),
+        target,
+      };
+    } catch (error) {
+      if (error instanceof VaultObjectNotFoundError) {
+        throw new DomainConflictError(
+          "검증된 사건 증거 객체를 찾을 수 없습니다.",
+        );
+      }
+      throw error;
+    }
+  }
+
+  async openDownload(
+    workspaceId: string,
+    attachmentId: string,
+    token: string,
+  ): Promise<OpenCaseEvidenceAttachmentDownload> {
+    const snapshot = await this.requireAvailableAttachment(
+      workspaceId,
+      attachmentId,
+    );
+
+    if (!this.objects.readDownloadTarget) {
+      throw new DomainConflictError(
+        "이 저장소의 사건 증거는 발급된 외부 다운로드 URL을 사용해야 합니다.",
+      );
+    }
+
+    let body: AsyncIterable<Uint8Array>;
+    try {
+      body = await this.objects.readDownloadTarget({
+        fileId: snapshot.id,
+        now: this.dependencies.clock.now().toISOString(),
+        objectKey: snapshot.evidenceObjectKey,
+        token,
+      });
+    } catch (error) {
+      if (error instanceof VaultDownloadAuthorizationError) {
+        throw new DomainForbiddenError(
+          "사건 증거 다운로드 승인이 만료되었거나 올바르지 않습니다.",
+        );
+      }
+      if (error instanceof VaultObjectNotFoundError) {
+        throw new DomainConflictError(
+          "검증된 사건 증거 객체를 찾을 수 없습니다.",
+        );
+      }
+      throw error;
+    }
+    await this.verifyEvidenceObject(snapshot);
+    return {
+      attachment: CaseEvidenceAttachment.restore(snapshot).response(),
+      body,
+    };
+  }
+
   async putDevelopmentObject(
     workspaceId: string,
     attachmentId: string,
@@ -254,5 +369,60 @@ export class CaseEvidenceAttachmentService {
       this.dependencies,
     );
     await this.attachments.save(attachment, [event]);
+  }
+
+  private async requireAvailableAttachment(
+    workspaceId: string,
+    attachmentId: string,
+  ): Promise<AvailableCaseEvidenceAttachmentSnapshot> {
+    const snapshot = await this.attachments.findById(
+      workspaceId,
+      attachmentId,
+    );
+    if (!snapshot) {
+      throw new DomainNotFoundError("사건 증거 첨부를 찾을 수 없습니다.");
+    }
+    if (
+      snapshot.status !== "available" ||
+      !snapshot.evidenceObjectKey ||
+      !snapshot.sha256 ||
+      snapshot.actualSizeBytes === undefined
+    ) {
+      throw new DomainConflictError(
+        "검증 완료되어 사용 가능한 사건 증거만 다운로드할 수 있습니다.",
+      );
+    }
+    return snapshot as AvailableCaseEvidenceAttachmentSnapshot;
+  }
+
+  private async verifyEvidenceObject(
+    snapshot: AvailableCaseEvidenceAttachmentSnapshot,
+  ): Promise<void> {
+    let inspection;
+    try {
+      inspection = await this.objects.inspectAndHash(
+        snapshot.evidenceObjectKey,
+      );
+    } catch (error) {
+      if (error instanceof VaultObjectNotFoundError) {
+        throw new DomainConflictError(
+          "검증된 사건 증거 객체를 찾을 수 없습니다.",
+        );
+      }
+      throw error;
+    }
+    const actualContentType = inspection.contentType
+      .split(";", 1)[0]
+      ?.trim()
+      .toLowerCase();
+    if (
+      inspection.sha256 !== snapshot.sha256 ||
+      inspection.sizeBytes !== snapshot.actualSizeBytes ||
+      actualContentType !== snapshot.contentType
+    ) {
+      throw new DomainConflictError(
+        "검증된 사건 증거 객체의 무결성이 저장된 메타데이터와 일치하지 않습니다.",
+      );
+    }
   }
 }

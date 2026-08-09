@@ -1,9 +1,11 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import type {
+  CreateVaultDownloadTargetInput,
   CreateVaultUploadTargetInput,
   CopyVaultObjectInput,
   PutVaultObjectInput,
+  ReadVaultDownloadTargetInput,
   StoreVaultObjectInput,
   VaultObjectInspection,
   VaultObjectStore,
@@ -11,9 +13,13 @@ import type {
 } from "@artist-guild/domain";
 import {
   VAULT_SIGNATURE_SAMPLE_SIZE,
+  VaultDownloadAuthorizationError,
   VaultObjectNotFoundError,
 } from "@artist-guild/domain";
-import type { VaultUploadTargetResponse } from "@artist-guild/contracts";
+import type {
+  VaultDownloadTargetResponse,
+  VaultUploadTargetResponse,
+} from "@artist-guild/contracts";
 
 interface StoredObject {
   body: Uint8Array;
@@ -21,17 +27,74 @@ interface StoredObject {
 }
 
 export interface InMemoryVaultObjectStoreOptions {
+  downloadUrlPrefix?: string;
   uploadUrlPrefix?: string;
 }
 
 export class InMemoryVaultObjectStore implements VaultObjectStore {
+  private readonly downloadGrants = new Map<
+    string,
+    {
+      expiresAt: string;
+      fileId: string;
+      objectKey: string;
+    }
+  >();
   private readonly objects = new Map<string, StoredObject>();
+  private readonly downloadUrlPrefix: string;
   private readonly uploadUrlPrefix: string;
 
   constructor(options: InMemoryVaultObjectStoreOptions = {}) {
+    this.downloadUrlPrefix =
+      options.downloadUrlPrefix?.replace(/\/$/u, "") ||
+      "/v1/case-evidence/attachments";
     this.uploadUrlPrefix =
       options.uploadUrlPrefix?.replace(/\/$/u, "") ||
       "/v1/vault/uploads";
+  }
+
+  async createDownloadTarget(
+    input: CreateVaultDownloadTargetInput,
+  ): Promise<VaultDownloadTargetResponse> {
+    if (!this.objects.has(input.objectKey)) {
+      throw new VaultObjectNotFoundError(
+        "인메모리 Vault 객체를 찾을 수 없습니다.",
+      );
+    }
+
+    const token = randomUUID();
+    this.downloadGrants.set(token, {
+      expiresAt: input.expiresAt,
+      fileId: input.fileId,
+      objectKey: input.objectKey,
+    });
+
+    return {
+      expiresAt: input.expiresAt,
+      headers: {},
+      method: "GET",
+      url: `${this.downloadUrlPrefix}/${encodeURIComponent(input.fileId)}/content?token=${encodeURIComponent(token)}`,
+    };
+  }
+
+  async readDownloadTarget(
+    input: ReadVaultDownloadTargetInput,
+  ): Promise<AsyncIterable<Uint8Array>> {
+    const grant = this.downloadGrants.get(input.token);
+    if (
+      !grant ||
+      grant.fileId !== input.fileId ||
+      grant.objectKey !== input.objectKey ||
+      new Date(input.now).getTime() >= new Date(grant.expiresAt).getTime()
+    ) {
+      if (grant) {
+        this.downloadGrants.delete(input.token);
+      }
+      throw new VaultDownloadAuthorizationError(
+        "다운로드 승인이 만료되었거나 올바르지 않습니다.",
+      );
+    }
+    return this.readObject(input.objectKey);
   }
 
   async createUploadTarget(

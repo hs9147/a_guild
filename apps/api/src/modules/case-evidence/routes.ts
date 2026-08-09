@@ -1,5 +1,8 @@
+import { Readable } from "node:stream";
+
 import type {
   CaseEvidenceAttachmentResponse,
+  CreateCaseEvidenceAttachmentDownloadResponse,
   CreateCaseEvidenceAttachmentRequest,
   CreateCaseEvidenceAttachmentResponse,
   ListCaseEvidenceAttachmentsResponse,
@@ -15,6 +18,9 @@ const caseParamsSchema = z.object({
 });
 const attachmentParamsSchema = z.object({
   attachmentId: z.string().min(1).max(200),
+});
+const downloadQuerySchema = z.object({
+  token: z.string().min(1).max(500),
 });
 const createAttachmentSchema = z.object({
   clientSha256: z.string().regex(/^[a-fA-F0-9]{64}$/u),
@@ -134,4 +140,70 @@ export function registerCaseEvidenceRoutes(
       );
     },
   );
+
+  app.post<{ Params: { attachmentId: string } }>(
+    "/v1/case-evidence/attachments/:attachmentId/download",
+    async (
+      request,
+    ): Promise<CreateCaseEvidenceAttachmentDownloadResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { attachmentId } = attachmentParamsSchema.parse(
+        request.params,
+      );
+      return context.caseEvidenceAttachmentService.createDownload(
+        workspaceId,
+        attachmentId,
+      );
+    },
+  );
+
+  app.get<{
+    Params: { attachmentId: string };
+    Querystring: { token: string };
+  }>(
+    "/v1/case-evidence/attachments/:attachmentId/content",
+    async (request, reply) => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { attachmentId } = attachmentParamsSchema.parse(
+        request.params,
+      );
+      const { token } = downloadQuerySchema.parse(request.query);
+      const download =
+        await context.caseEvidenceAttachmentService.openDownload(
+          workspaceId,
+          attachmentId,
+          token,
+        );
+
+      return reply
+        .header("cache-control", "private, no-store")
+        .header(
+          "content-disposition",
+          contentDisposition(download.attachment.fileName),
+        )
+        .header("content-type", download.attachment.contentType)
+        .header("x-content-type-options", "nosniff")
+        .send(Readable.from(download.body));
+    },
+  );
+}
+
+function contentDisposition(fileName: string): string {
+  const fallback =
+    fileName.replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 255) ||
+    "evidence";
+  const encoded = encodeURIComponent(fileName).replace(
+    /[!'()*]/gu,
+    (character) =>
+      `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }

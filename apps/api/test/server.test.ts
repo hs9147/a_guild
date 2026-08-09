@@ -7,6 +7,7 @@ import type {
   CaseResponseInboundResponse,
   CreateLicenseAcceptanceSessionResponse,
   CreateCaseEvidenceAttachmentResponse,
+  CreateCaseEvidenceAttachmentDownloadResponse,
   CreateVaultUploadResponse,
   DetectionResponse,
   EvidencePackageResponse,
@@ -33,7 +34,10 @@ import {
 import { Notification } from "@artist-guild/domain";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { createAppContext } from "../src/app-context.js";
+import {
+  createAppContext,
+  type AppContext,
+} from "../src/app-context.js";
 import { createServer } from "../src/server.js";
 
 const apps: ReturnType<typeof createServer>[] = [];
@@ -1916,6 +1920,16 @@ describe("API server", () => {
       url: `/v1/cases/${rightsCase.id}/evidence-attachments`,
     });
     const upload = created.json<CreateCaseEvidenceAttachmentResponse>();
+    const unavailableDownload = await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/case-evidence/attachments/${upload.attachment.id}/download`,
+    });
+    const unavailableContent = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/case-evidence/attachments/${upload.attachment.id}/content?token=not-approved`,
+    });
     const stored = await app.inject({
       headers: {
         ...headers,
@@ -1952,6 +1966,88 @@ describe("API server", () => {
       items: [expect.objectContaining({ id: upload.attachment.id })],
       nextCursor: null,
     });
+    expect(unavailableDownload.statusCode).toBe(409);
+    expect(unavailableContent.statusCode).toBe(409);
+  });
+
+  it("serves an approved case evidence download with attachment-safe headers", async () => {
+    const context = createAppContext();
+    const bytes = Buffer.from("approved-evidence-bytes");
+    const attachment = {
+      actualSizeBytes: bytes.byteLength,
+      caseId: "case-download-api",
+      clientSha256: createHash("sha256").update(bytes).digest("hex"),
+      contentType: "image/png",
+      createdAt: "2026-08-09T00:00:00.000Z",
+      createdBySubject: "attachment-artist",
+      evidenceStoredAt: "2026-08-09T00:01:00.000Z",
+      expectedSizeBytes: bytes.byteLength,
+      expiresAt: "2026-08-09T00:15:00.000Z",
+      fileName: "제출 증거.png",
+      id: "attachment-download-api",
+      origin: "user_submitted" as const,
+      sha256: createHash("sha256").update(bytes).digest("hex"),
+      status: "available" as const,
+      updatedAt: "2026-08-09T00:01:00.000Z",
+      versionNumber: 1,
+      workspaceId: "workspace-case-download",
+    };
+    context.caseEvidenceAttachmentService = {
+      createDownload: async () => ({
+        attachment,
+        target: {
+          expiresAt: "2026-08-09T00:06:00.000Z",
+          headers: {},
+          method: "GET",
+          url: `/v1/case-evidence/attachments/${attachment.id}/content?token=approved-token`,
+        },
+      }),
+      maxFileSizeBytes: 25 * 1024 * 1024,
+      openDownload: async (
+        _workspaceId: string,
+        _attachmentId: string,
+        token: string,
+      ) => {
+        expect(token).toBe("approved-token");
+        return {
+          attachment,
+          body: (async function* () {
+            yield bytes;
+          })(),
+        };
+      },
+    } as unknown as AppContext["caseEvidenceAttachmentService"];
+    const app = createServer({ context });
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "attachment-artist",
+      "x-workspace-id": attachment.workspaceId,
+    };
+
+    const approved = await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/case-evidence/attachments/${attachment.id}/download`,
+    });
+    const content = await app.inject({
+      headers,
+      method: "GET",
+      url: approved.json<CreateCaseEvidenceAttachmentDownloadResponse>()
+        .target.url,
+    });
+
+    expect(approved.statusCode).toBe(200);
+    expect(approved.json()).not.toHaveProperty("objectKey");
+    expect(content.statusCode).toBe(200);
+    expect(content.rawPayload).toEqual(bytes);
+    expect(content.headers).toMatchObject({
+      "cache-control": "private, no-store",
+      "content-type": "image/png",
+      "x-content-type-options": "nosniff",
+    });
+    expect(content.headers["content-disposition"]).toContain(
+      "filename*=UTF-8''",
+    );
   });
 
   it("creates, revises, approves, and lists case response drafts", async () => {

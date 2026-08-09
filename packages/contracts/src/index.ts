@@ -260,6 +260,13 @@ export interface VaultUploadTargetResponse {
   url: string;
 }
 
+export interface VaultDownloadTargetResponse {
+  expiresAt: string;
+  headers: Record<string, string>;
+  method: "GET";
+  url: string;
+}
+
 export interface CreateVaultUploadResponse {
   file: VaultFileResponse;
   target: VaultUploadTargetResponse;
@@ -453,6 +460,11 @@ export interface CaseEvidenceAttachmentResponse {
 export interface CreateCaseEvidenceAttachmentResponse {
   attachment: CaseEvidenceAttachmentResponse;
   target: VaultUploadTargetResponse;
+}
+
+export interface CreateCaseEvidenceAttachmentDownloadResponse {
+  attachment: CaseEvidenceAttachmentResponse;
+  target: VaultDownloadTargetResponse;
 }
 
 export interface ListCaseEvidenceAttachmentsResponse {

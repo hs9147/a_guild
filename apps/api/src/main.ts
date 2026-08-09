@@ -217,6 +217,10 @@ const context = createAppContext({
           },
         ),
         caseEvidenceOptions: {
+          downloadTtlMs: positiveInteger(
+            process.env.CASE_EVIDENCE_DOWNLOAD_TTL_MS,
+            5 * 60_000,
+          ),
           maxFileSizeBytes: positiveInteger(
             process.env.CASE_EVIDENCE_MAX_FILE_SIZE_BYTES,
             25 * 1024 * 1024,
