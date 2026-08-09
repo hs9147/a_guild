@@ -12,6 +12,7 @@ import type {
   LicenseTemplateRepository,
   MonitoringAllowlistRepository,
   MonitoringProviderBillingRepository,
+  MonitoringProviderBillingImportRepository,
   MonitoringProviderCallRepository,
   MonitoringRunQueryRepository,
   MonitoringRunRepository,
@@ -36,6 +37,7 @@ import { PostgresLicenseTemplateRepository } from "./postgres-license-template-r
 import { PostgresLicenseDocumentRepository } from "./postgres-license-document-repository.js";
 import { PostgresMonitoringAllowlistRepository } from "./postgres-monitoring-allowlist-repository.js";
 import { PostgresMonitoringProviderBillingRepository } from "./postgres-monitoring-provider-billing-repository.js";
+import { PostgresMonitoringProviderBillingImportRepository } from "./postgres-monitoring-provider-billing-import-repository.js";
 import { PostgresMonitoringProviderCallRepository } from "./postgres-monitoring-provider-call-repository.js";
 import { PostgresMonitoringRunRepository } from "./postgres-monitoring-run-repository.js";
 import { PostgresNotificationRepository } from "./postgres-notification-repository.js";
@@ -58,6 +60,7 @@ export interface RepositorySet {
   licenseTemplates: LicenseTemplateRepository;
   monitoringAllowlist: MonitoringAllowlistRepository;
   monitoringProviderBilling: MonitoringProviderBillingRepository;
+  monitoringProviderBillingImports: MonitoringProviderBillingImportRepository;
   monitoringProviderCalls: MonitoringProviderCallRepository;
   monitoringRuns: MonitoringRunRepository & MonitoringRunQueryRepository;
   notifications: NotificationRepository;
@@ -86,6 +89,8 @@ export function createPostgresRepositories(pool: Pool): RepositorySet {
       new PostgresMonitoringAllowlistRepository(pool),
     monitoringProviderBilling:
       new PostgresMonitoringProviderBillingRepository(pool),
+    monitoringProviderBillingImports:
+      new PostgresMonitoringProviderBillingImportRepository(pool),
     monitoringProviderCalls:
       new PostgresMonitoringProviderCallRepository(pool),
     monitoringRuns: new PostgresMonitoringRunRepository(pool),

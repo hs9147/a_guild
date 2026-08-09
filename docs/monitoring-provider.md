@@ -167,6 +167,6 @@ Vision API는 이미지 파일은 20MB까지 허용하지만 JSON 요청 객체�
 
 - 최초 탐지와 주기별 재탐지는 모두 실행 ledger를 사용한다. 다음 실행 시각은 별도 컬럼이 아니라 최근 실행과 설정 주기로 계산한다.
 - 공급자 호출 성공 뒤 ledger 완료 전에 Worker가 중단되면 lease 만료 뒤 호출이 반복될 수 있다. Detection URL은 병합되지만 이 짧은 장애 구간의 공급자 비용까지 exactly-once로 만들지는 않는다.
-- 실행 이력, 요청 단위 원장, 호출 시점 단가 기반 상태별 추정 비용과 Owner·Admin의 호출별 청구 대조·정정 이력을 제공한다. `requestedUnits`와 추정 `amountMicros`는 내부 논리 요청량·설정 단가 추정치다. 공급자가 공식 외부 요청 ID를 제공하는 adapter는 이를 호출 원장에 보존할 수 있다. Google Vision REST는 안정된 응답 request ID를 문서화하지 않아 현재 adapter는 내부 상관 ID만 감사 header로 보내며, 청구서 export 자동 가져오기·자동 검증은 아직 제공하지 않는다.
+- 실행 이력, 요청 단위 원장, 호출 시점 단가 기반 상태별 추정 비용과 Owner·Admin의 호출별 청구 대조·정정 이력을 제공한다. `requestedUnits`와 추정 `amountMicros`는 내부 논리 요청량·설정 단가 추정치다. 공급자가 공식 외부 요청 ID를 제공하는 adapter는 이를 호출 원장에 보존할 수 있다. 정규화 청구 export의 원본·canonical hash와 행을 불변 저장하고 exact 1:1 request ID만 검토용 대조 payload로 추천한다. Google Vision REST는 안정된 응답 request ID를 문서화하지 않아 현재 adapter는 내부 상관 ID만 감사 header로 보내며, 공급자별 예약 fetch와 source 원문 보관은 아직 제공하지 않는다.
 - 허용 목록과 구조화 라이선스 도메인 자동 승인은 적용한다. 대규모 소급 작업의 cursor·batch 처리, 승인 취소 정책과 라이선스 변경에 따른 명시적 소급 판정은 아직 없다.
 - 실제 계정의 탐지 품질·비용 검증은 credential과 과금 승인이 필요한 운영 PoC다.

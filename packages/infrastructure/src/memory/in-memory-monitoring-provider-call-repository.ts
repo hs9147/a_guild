@@ -50,6 +50,27 @@ export class InMemoryMonitoringProviderCallRepository
       : null;
   }
 
+  async findByProviderRequestIds(
+    workspaceId: string,
+    provider: string,
+    providerRequestIds: readonly string[],
+  ): Promise<MonitoringProviderCallRecord[]> {
+    const ids = new Set(providerRequestIds);
+    return [...this.calls.values()]
+      .filter(
+        (call) =>
+          call.workspaceId === workspaceId &&
+          call.provider === provider &&
+          Boolean(call.providerRequestId && ids.has(call.providerRequestId)),
+      )
+      .sort(
+        (left, right) =>
+          left.startedAt.localeCompare(right.startedAt) ||
+          left.id.localeCompare(right.id),
+      )
+      .map((call) => structuredClone(call));
+  }
+
   async finish(
     workspaceId: string,
     callId: string,

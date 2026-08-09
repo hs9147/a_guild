@@ -260,6 +260,20 @@ class MemoryCallRepository
     );
   }
 
+  async findByProviderRequestIds(
+    workspaceId: string,
+    provider: string,
+    providerRequestIds: readonly string[],
+  ): Promise<MonitoringProviderCallRecord[]> {
+    const ids = new Set(providerRequestIds);
+    return this.calls.filter(
+      (call) =>
+        call.workspaceId === workspaceId &&
+        call.provider === provider &&
+        Boolean(call.providerRequestId && ids.has(call.providerRequestId)),
+    );
+  }
+
   async finish(
     _workspaceId: string,
     _callId: string,

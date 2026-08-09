@@ -120,6 +120,33 @@ export class PostgresMonitoringProviderCallRepository
     );
   }
 
+  async findByProviderRequestIds(
+    workspaceId: string,
+    provider: string,
+    providerRequestIds: readonly string[],
+  ): Promise<MonitoringProviderCallRecord[]> {
+    if (providerRequestIds.length === 0) return [];
+
+    return withWorkspaceTransaction(
+      this.pool,
+      workspaceId,
+      async (client) => {
+        const result = await client.query<MonitoringProviderCallRow>(
+          `
+            SELECT ${SELECT_COLUMNS}
+            FROM monitoring_provider_calls
+            WHERE workspace_id = $1
+              AND provider = $2
+              AND provider_request_id = ANY($3::text[])
+            ORDER BY started_at ASC, id ASC
+          `,
+          [workspaceId, provider, providerRequestIds],
+        );
+        return result.rows.map(mapProviderCall);
+      },
+    );
+  }
+
   async start(call: MonitoringProviderCallRecord): Promise<void> {
     await withWorkspaceTransaction(
       this.pool,

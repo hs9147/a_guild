@@ -1630,6 +1630,59 @@ describe("API server", () => {
       "x-development-subject": "billing-owner",
       "x-workspace-id": "workspace-billing-api",
     };
+    const billingImport = await app.inject({
+      body: {
+        periodEndedAt: "2026-08-08T23:59:59.000Z",
+        periodStartedAt: "2026-08-08T00:00:00.000Z",
+        provider: "provider-a",
+        rows: [
+          {
+            amountMicros: "1000",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-api-line-1",
+            providerRequestId: "external-request-1",
+          },
+        ],
+        sourceReference: "invoice-api.csv",
+        sourceSha256: "b".repeat(64),
+      },
+      headers,
+      method: "POST",
+      url: "/v1/monitoring/billing-imports",
+    });
+    const repeatedImport = await app.inject({
+      body: {
+        periodEndedAt: "2026-08-08T23:59:59.000Z",
+        periodStartedAt: "2026-08-08T00:00:00.000Z",
+        provider: "provider-a",
+        rows: [
+          {
+            amountMicros: "1000",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-api-line-1",
+            providerRequestId: "external-request-1",
+          },
+        ],
+        sourceReference: "invoice-api.csv",
+        sourceSha256: "b".repeat(64),
+      },
+      headers,
+      method: "POST",
+      url: "/v1/monitoring/billing-imports",
+    });
+    const importedId = billingImport.json().import.id as string;
+    const listedImports = await app.inject({
+      headers,
+      method: "GET",
+      url: "/v1/monitoring/billing-imports?provider=provider-a",
+    });
+    const importRows = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/monitoring/billing-imports/${importedId}/rows`,
+    });
     const reconciled = await app.inject({
       body: {
         amountMicros: "1000",
@@ -1701,6 +1754,40 @@ describe("API server", () => {
         "&providerRequestId=external-request-1",
     });
 
+    expect(billingImport.statusCode).toBe(201);
+    expect(billingImport.json()).toMatchObject({
+      created: true,
+      import: {
+        matchedRowCount: 1,
+        rowCount: 1,
+      },
+      rows: [
+        {
+          matchReason: "exact_request_id",
+          matchStatus: "matched",
+          matchedCallId: "api-provider-call-1",
+          recommendedReconciliation: {
+            amountMicros: "1000",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-api-line-1",
+            status: "billed",
+          },
+        },
+      ],
+    });
+    expect(repeatedImport.statusCode).toBe(200);
+    expect(repeatedImport.json()).toMatchObject({
+      created: false,
+      import: { id: importedId },
+    });
+    expect(listedImports.json()).toMatchObject({
+      items: [{ id: importedId }],
+      nextCursor: null,
+    });
+    expect(importRows.json()).toMatchObject({
+      items: [{ importId: importedId, matchedCallId: "api-provider-call-1" }],
+    });
     expect(reconciled.statusCode).toBe(200);
     expect(reconciled.json()).toMatchObject({ revisionNumber: 1 });
     expect(corrected.statusCode).toBe(200);

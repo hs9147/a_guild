@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.47 |
+| 문서 버전 | v0.48 |
 | 기준일 | 2026-08-09 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
@@ -16,7 +16,7 @@
 
 `DATABASE_URL`을 설정하면 PostgreSQL에 작품 생성 주체·사용자 창작/공개 시각·공개 URL과 추가 전용 메타데이터 리비전, Vault·라이선스 갱신 체인·발급 문서·구매자 클릭랩 증적·알림 설정·인앱/이메일 전달 원장·캡처·사용자 증거 첨부·대응 문서 리비전·발송/수신·증거 패키지·작업공간 삭제 원장이 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. 작품 출처 이력은 JSON·CSV·PDF 증거 패키지에 포함된다. 라이선스 PDF는 발급 시점의 라이선스·작품 스냅샷, 렌더러 버전과 SHA-256을 고정하고 다운로드마다 동일 출력인지 검증한다. 구매자 제한 세션은 원문 토큰 대신 해시를 저장하고 정확한 `issued` 스냅샷·동의 버전·서명자·시각·요청 환경의 증적 해시와 라이선스 수락을 원자 저장한다. 작업공간 삭제는 Owner 확인과 7일 유예, 계약·증거 보존 예외를 적용하고 저장소별 객체 삭제를 재시작 가능한 원장으로 처리한다. 사건 대응은 초안과 승인 리비전을 보존하고, 승인 리비전만 멱등 발송 경계에 전달하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 기록한다. 검증 완료 사건 첨부는 다운로드 직전 전체 객체 무결성을 다시 확인하고 기본 5분 승인 URL로만 원본을 제공한다. browser screenshot은 SSRF 검증을 통과한 HTML만 JavaScript·service worker·network가 차단된 non-root Chromium container에서 PNG로 렌더링한다. 알림 이메일은 HTTPS JSON 공급자를 명시적으로 설정한 경우에만 Worker가 전달한다. 사건에서는 이 기록까지 HMAC 서명된 불변 manifest와 JSON·CSV·A4 PDF로 내려받는다. 대응 연락 실제 공급자 어댑터와 외부 전자서명 공급자 연동은 아직 구현되지 않았다.
 
-모니터링 공급자 호출은 adapter가 보고한 외부 요청 ID를 성공·실패 원장에 보존할 수 있고, Google Vision에는 내부 호출 ID를 감사 상관 header로 전달한다. 최초 청구 대조는 리비전 1로 고정하며 잘못된 값은 멱등 키·정정 사유·수행자·직전 레코드를 가진 추가 전용 리비전으로만 바로잡는다. 호출 목록과 비용 요약은 최신 리비전만 현재값으로 사용하고 전체 과거값은 별도 이력 API로 조회한다.
+모니터링 공급자 호출은 adapter가 보고한 외부 요청 ID를 성공·실패 원장에 보존할 수 있고, Google Vision에는 내부 호출 ID를 감사 상관 header로 전달한다. 최초 청구 대조는 리비전 1로 고정하며 잘못된 값은 멱등 키·정정 사유·수행자·직전 레코드를 가진 추가 전용 리비전으로만 바로잡는다. 정규화 청구 export는 원본·canonical hash와 행별 exact request-ID 매칭 판단을 불변 저장하고 1:1인 경우만 검토용 `billed` payload를 추천한다. 호출 목록과 비용 요약은 최신 리비전만 현재값으로 사용하고 전체 과거값은 별도 이력 API로 조회한다.
 
 ### 1.1 구현 규모
 
@@ -24,12 +24,12 @@
 | --- | ---: |
 | 실행 애플리케이션 | 7개: Web, API, Worker, Scheduler, PDF Sandbox, Image Sandbox, Browser Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
-| HTTP API | 88개: 사건 첨부 승인·바이너리 다운로드 2개 포함 |
+| HTTP API | 91개: 청구 export 가져오기·목록·행 조회 3개 포함 |
 | 도메인 모델 모듈 | 20개: LicenseAcceptanceSession 포함 |
-| PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Notification·Capture·Evidence·Delivery·Deletion·Outbox·Inbox 33개 + 마이그레이션 이력 1개 |
-| 마이그레이션 | 37개 |
-| 기본 자동 테스트 | 262개 통과 |
-| PostgreSQL 통합 테스트 | 누적 DB·새 DB 각각 19개 통과 |
+| PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Notification·Capture·Evidence·Billing·Delivery·Deletion·Outbox·Inbox 35개 + 마이그레이션 이력 1개 |
+| 마이그레이션 | 38개 |
+| 기본 자동 테스트 | 264개 통과 |
+| PostgreSQL 통합 테스트 | migration 036 기준 누적 DB·새 DB 각각 19개 통과; 037·038 재검증 대기 |
 
 ## 2. 구현 범위
 
@@ -57,7 +57,7 @@
 | Data lifecycle | 부분 구현 | Owner 확인, 7일 유예, 계약·증거 보존 예외, 저장소별 멱등 객체 삭제, 비보존 행·Membership 정리와 실패 재개 완료; 자동 due worker·백업 만료 증명 예정 |
 | 비동기 이벤트 | 부분 구현 | 원자 저장, SQS·DLQ, 완료 중복 제거와 Vault handler; 추가 업무 handler 예정 |
 | Vault | 부분 구현 | 서명 PUT, 해시·ClamAV·6개 형식 제한 파서, 불변 source와 JPEG·PNG·WebP·TIFF·PDF·지원 PSD 파생본 완료 |
-| Monitoring | 부분 구현 | Google Vision, 공개 파생본, 실행·공급자 요청 단위 ledger, 단가 스냅샷·추정 비용, 호출 조회·불변 청구 대조·확정 비용, 주기 scheduler, 허용 목록·유효 라이선스 도메인 자동 승인과 허용 목록 소급 승인 완료; 자동 청구 가져오기 예정 |
+| Monitoring | 부분 구현 | Google Vision, 공개 파생본, 실행·공급자 요청 단위 ledger, 단가 스냅샷·추정 비용, 불변 청구 대조·정정, 정규화 export hash·행·exact request-ID 추천, 주기 scheduler, 허용 목록·유효 라이선스 도메인 승인 완료; 공급자별 자동 fetch adapter 예정 |
 | Case | 부분 구현 | 전환·타임라인, HTTP snapshot·격리 browser screenshot, 사용자 증거 검증·단기 승인 다운로드, 대응 문서 리비전·승인, 승인 스냅샷 멱등 발송·전달 결과·수신 응답 원장 완료; 실제 공급자 어댑터 예정 |
 | Evidence | 부분 구현 | 작품 생성 주체·창작/공개 시각·URL·리비전, 캡처·검증 첨부·원본 단기 승인·대응 문서·발송/수신 origin, HMAC·키 회전, 불변 PostgreSQL·RLS, JSON·CSV·한글 A4 PDF 완료; 원본 포함 확장 패키지 예정 |
 | Licensing | 부분 구현 | 조건·도메인·기본 기간 템플릿과 추가 전용 리비전, 발급·수락·취소, 해시 토큰 구매자 제한 세션·버전 고정 클릭랩 증적, 불변 갱신 체인·만료 알림 자동 해소, 유효 시점 pending 탐지 소급 판정, 불변 PDF·재현 SHA 완료; 외부 전자서명 공급자 예정 |
@@ -156,6 +156,9 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `PUT` | `/v1/monitoring/provider-calls/{callId}/billing` | 완료 | Owner·Admin 불변 청구 대조 |
 | `GET` | `/v1/monitoring/provider-calls/{callId}/billing` | 완료 | 최신순 청구 대조·정정 감사 이력 |
 | `POST` | `/v1/monitoring/provider-calls/{callId}/billing/corrections` | 완료 | `Idempotency-Key` 기반 추가 전용 정정 리비전 |
+| `POST` | `/v1/monitoring/billing-imports` | 완료 | Owner·Admin의 정규화 export hash·행과 보수적 exact 매칭 추천 저장 |
+| `GET` | `/v1/monitoring/billing-imports` | 완료 | 공급자별 최근 export import 원장 조회 |
+| `GET` | `/v1/monitoring/billing-imports/{importId}/rows` | 완료 | 행별 exact·중복·다중·미매칭 판단과 추천 조회 |
 | `GET` | `/v1/cases` | 완료 | 사건과 타임라인 목록 |
 | `GET` | `/v1/cases/{caseId}` | 완료 | 작업공간 격리된 단일 사건·전체 타임라인 상세 |
 | `POST` | `/v1/cases` | 완료 | 의심 탐지를 사건으로 전환 |
@@ -294,9 +297,9 @@ flowchart LR
 | 검증 | 결과 | 포함 범위 |
 | --- | --- | --- |
 | `pnpm typecheck` | 통과 | 전체 10개 workspace 프로젝트 |
-| `pnpm test` | 262개 통과 | 기존 전체 범위와 격리 browser screenshot 계약·network/JavaScript 차단·PNG 검증, 사건 첨부 무결성 재검증·만료 승인 다운로드·공급자 요청 상관 ID·청구 정정 이력·구매자 제한 수락·라이선스 갱신·알림 해소·탐지 소급 판정·이메일 retry |
+| `pnpm test` | 264개 통과 | 기존 전체 범위와 청구 export hash 멱등성·exact/중복/다중 request-ID 추천, 격리 browser screenshot 계약·network/JavaScript 차단·PNG 검증, 사건 첨부 무결성 재검증·만료 승인 다운로드·청구 정정 이력·구매자 제한 수락·알림 해소·탐지 소급 판정 |
 | `pnpm build` | 통과 | Next.js 프로덕션 빌드와 전체 TypeScript 빌드 |
-| `pnpm test:postgres` | migration 036까지 누적 DB·새 DB 각각 19개 통과 | migration 037 browser capture shape·불변성 시나리오 추가, 현재 Docker engine 장애로 DB 재실행 대기 |
+| `pnpm test:postgres` | migration 036까지 누적 DB·새 DB 각각 19개 통과 | migration 037 browser capture와 038 billing import·count·불변성 시나리오 추가, 현재 Docker engine 장애로 DB 재실행 대기 |
 | Browser sandbox E2E | 통과 | 실제 Chromium의 인증 HTML POST → 1440×1129 PNG, renderer·dimensions·signature 응답 계약 |
 | API 스모크 테스트 | 통과 | 생성·활성화·탐지·실행 요약·판정·사건·상태 |
 | 재시작 영속성 | 통과 | API 재시작 후 작품·탐지·사건·타임라인 재조회 |
@@ -388,7 +391,7 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 
 다음 구현 공백을 우선순위대로 정리한다.
 
-1. 공급자별 청구서·사용량 export 자동 가져오기와 요청 ID 기반 대조 추천
+1. 공급자별 자격 증명·예약 주기를 가진 청구 export 자동 fetch adapter와 source 원문 보관
 2. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
 3. 삭제 due worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 4. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집

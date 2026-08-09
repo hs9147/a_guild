@@ -28,6 +28,11 @@ export interface MonitoringProviderCallRepository {
     workspaceId: string,
     callId: string,
   ): Promise<MonitoringProviderCallRecord | null>;
+  findByProviderRequestIds(
+    workspaceId: string,
+    provider: string,
+    providerRequestIds: readonly string[],
+  ): Promise<MonitoringProviderCallRecord[]>;
   finish(
     workspaceId: string,
     callId: string,

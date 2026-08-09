@@ -38,6 +38,7 @@
 - adapter 제공 외부 요청 ID와 Google 감사 상관 ID 보존
 - 호출 시점 단가 버전·통화 스냅샷과 상태별 추정 비용
 - 추가 전용 청구 정정 리비전과 최신값 기준 운영자 확정 비용
+- 정규화 청구 export의 원본·canonical hash, 불변 행과 보수적 request-ID 대조 추천
 - 구조화 라이선스의 발급·수락·취소와 유효 도메인 기반 탐지 승인
 - 추가 전용 리비전 라이선스 템플릿과 템플릿 출처를 고정한 Draft 생성
 - Accepted 최신 계약에서 기존 행을 보존하는 비중첩 라이선스 갱신 체인
@@ -65,7 +66,7 @@
 - 공통 API 계약
 - 타입 검사, 단위·통합 테스트와 프로덕션 빌드
 
-`DATABASE_URL`을 설정하면 작품·탐지·사건·URL 캡처·사용자 증거 첨부·대응 발송/수신·라이선스·라이선스 문서·구매자 수락 증적·증거 패키지와 Outbox·Inbox 상태가 PostgreSQL에 보존됩니다. 설정하지 않으면 API는 인메모리 저장소로 실행되며 재시작 시 초기화됩니다. Worker에 `OUTBOX_QUEUE_URL`을 추가하면 SQS publisher가, `INBOX_QUEUE_URL`을 추가하면 멱등 consumer가 활성화됩니다. URL 캡처 Worker는 비공개 `CASE_CAPTURE_BUCKET`을, 사용자 증거 처리는 비공개 `CASE_EVIDENCE_BUCKET`과 ClamAV를 추가로 요구합니다. 외부 대응 발송 공급자는 기본 비활성화 상태이며 운영 어댑터를 App Context에 명시적으로 주입해야 합니다.
+`DATABASE_URL`을 설정하면 작품·탐지·사건·URL 캡처·사용자 증거 첨부·대응 발송/수신·라이선스·라이선스 문서·구매자 수락 증적·청구 export·매칭 행·증거 패키지와 Outbox·Inbox 상태가 PostgreSQL에 보존됩니다. 설정하지 않으면 API는 인메모리 저장소로 실행되며 재시작 시 초기화됩니다. Worker에 `OUTBOX_QUEUE_URL`을 추가하면 SQS publisher가, `INBOX_QUEUE_URL`을 추가하면 멱등 consumer가 활성화됩니다. URL 캡처 Worker는 비공개 `CASE_CAPTURE_BUCKET`을, 사용자 증거 처리는 비공개 `CASE_EVIDENCE_BUCKET`과 ClamAV를 추가로 요구합니다. 외부 대응 발송 공급자는 기본 비활성화 상태이며 운영 어댑터를 App Context에 명시적으로 주입해야 합니다.
 
 OIDC 변수가 없으면 비운영 환경에서만 로컬 개발 모드로 실행됩니다. `NODE_ENV=production`에서는 OIDC 설정이 없으면 API가 시작되지 않습니다.
 
@@ -448,7 +449,7 @@ deploy/
 
 ## 다음 구현 순서
 
-1. 공급자별 청구서·사용량 export 자동 가져오기와 요청 ID 기반 대조 추천
+1. 공급자별 자격 증명·예약 주기를 가진 청구 export 자동 fetch adapter와 source 원문 보관
 2. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
 3. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 4. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집

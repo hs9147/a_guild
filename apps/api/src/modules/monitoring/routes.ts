@@ -2,10 +2,14 @@ import type {
   CorrectMonitoringProviderCallBillingRequest,
   CreateMonitoringAllowlistEntryRequest,
   DetectionResponse,
+  ImportMonitoringProviderBillingExportRequest,
+  ImportMonitoringProviderBillingExportResponse,
   ListDetectionsResponse,
   ListMonitoringAllowlistEntriesResponse,
   ListMonitoringProviderCallsResponse,
   ListMonitoringProviderBillingRecordsResponse,
+  ListMonitoringProviderBillingImportsResponse,
+  ListMonitoringProviderBillingImportRowsResponse,
   ListMonitoringRunsResponse,
   MonitoringAllowlistEntryResponse,
   MonitoringRunStatus,
@@ -126,6 +130,37 @@ const correctMonitoringProviderCallBillingSchema =
 const idempotencyHeadersSchema = z.object({
   "idempotency-key": z.string().min(1).max(200),
 });
+const importMonitoringProviderBillingExportSchema = z.object({
+  periodEndedAt: z.iso.datetime(),
+  periodStartedAt: z.iso.datetime(),
+  provider: z.string().min(1).max(100),
+  rows: z
+    .array(
+      z.object({
+        amountMicros: z
+          .string()
+          .regex(/^(?:0|[1-9][0-9]*)$/u)
+          .max(30),
+        billableUnits: z.number().int().min(0),
+        currency: z.string().regex(/^[A-Za-z]{3}$/u),
+        providerReference: z.string().min(1).max(500),
+        providerRequestId: z.string().min(1).max(500).optional(),
+        usageEndedAt: z.iso.datetime().optional(),
+        usageStartedAt: z.iso.datetime().optional(),
+      }),
+    )
+    .min(1)
+    .max(1_000),
+  sourceReference: z.string().min(1).max(500),
+  sourceSha256: z.string().regex(/^[A-Fa-f0-9]{64}$/u),
+});
+const listMonitoringProviderBillingImportsSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  provider: z.string().min(1).max(100).optional(),
+});
+const monitoringProviderBillingImportParamsSchema = z.object({
+  importId: z.string().min(1).max(200),
+});
 const summarizeMonitoringRunsSchema = listMonitoringRunsSchema.omit({
   limit: true,
   status: true,
@@ -135,6 +170,81 @@ export function registerMonitoringRoutes(
   app: FastifyInstance,
   context: AppContext,
 ): void {
+  app.post<{
+    Body: ImportMonitoringProviderBillingExportRequest;
+  }>(
+    "/v1/monitoring/billing-imports",
+    async (
+      request,
+      reply,
+    ): Promise<ImportMonitoringProviderBillingExportResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "manage_billing",
+        );
+      const input = importMonitoringProviderBillingExportSchema.parse(
+        request.body,
+      ) as ImportMonitoringProviderBillingExportRequest;
+      const saved =
+        await context.monitoringProviderBillingImportService.importExport(
+          workspaceId,
+          subject,
+          input,
+        );
+      reply.code(saved.created ? 201 : 200);
+      return {
+        created: saved.created,
+        import: saved.record,
+        rows: saved.rows,
+      };
+    },
+  );
+
+  app.get<{
+    Querystring: { limit?: number | string; provider?: string };
+  }>(
+    "/v1/monitoring/billing-imports",
+    async (
+      request,
+    ): Promise<ListMonitoringProviderBillingImportsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const query = listMonitoringProviderBillingImportsSchema.parse(
+        request.query,
+      );
+      const items = await context.monitoringProviderBillingImportService.list({
+        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+        ...(query.provider ? { provider: query.provider } : {}),
+        workspaceId,
+      });
+      return { items, nextCursor: null };
+    },
+  );
+
+  app.get<{ Params: { importId: string } }>(
+    "/v1/monitoring/billing-imports/:importId/rows",
+    async (
+      request,
+    ): Promise<ListMonitoringProviderBillingImportRowsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { importId } =
+        monitoringProviderBillingImportParamsSchema.parse(request.params);
+      const items = await context.monitoringProviderBillingImportService.rows(
+        workspaceId,
+        importId,
+      );
+      return { items };
+    },
+  );
+
   app.get<{
     Querystring: {
       from?: string;

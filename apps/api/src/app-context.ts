@@ -21,12 +21,14 @@ import {
   MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
   MonitoringProviderBillingService,
+  MonitoringProviderBillingImportService,
   MonitoringRunQueryService,
   MonitoringService,
   WorkService,
   WorkspaceService,
   VaultService,
   type MonitoringRunQueryRepository,
+  type MonitoringProviderBillingImportRepository,
   type MonitoringProviderBillingRepository,
   type MonitoringProviderCallRepository,
   type NotificationRepository,
@@ -52,6 +54,7 @@ import {
   InMemoryLicenseDocumentRepository,
   InMemoryMonitoringAllowlistRepository,
   InMemoryMonitoringProviderBillingRepository,
+  InMemoryMonitoringProviderBillingImportRepository,
   InMemoryMonitoringProviderCallRepository,
   InMemoryMonitoringRunQueryRepository,
   InMemoryNotificationRepository,
@@ -88,6 +91,7 @@ export interface AppContext {
   monitoringAllowlistReclassificationService: MonitoringAllowlistReclassificationService;
   monitoringAllowlistService: MonitoringAllowlistService;
   monitoringProviderBillingService: MonitoringProviderBillingService;
+  monitoringProviderBillingImportService: MonitoringProviderBillingImportService;
   monitoringRunQueryService: MonitoringRunQueryService;
   monitoringService: MonitoringService;
   workspaceAccess: WorkspaceAccess;
@@ -107,6 +111,8 @@ export interface AppContextOptions {
   licensePdfRenderer?: LicensePdfRenderer;
   licenseAcceptanceSecurity?: LicenseAcceptanceSecurity;
   monitoringRunQueryRepository?: MonitoringRunQueryRepository;
+  monitoringProviderBillingImportRepository?:
+    MonitoringProviderBillingImportRepository;
   monitoringProviderBillingRepository?: MonitoringProviderBillingRepository;
   monitoringProviderCallRepository?: MonitoringProviderCallRepository;
   notificationRepository?: NotificationRepository;
@@ -144,6 +150,9 @@ export function createAppContext(
     monitoringProviderBilling:
       options.monitoringProviderBillingRepository ??
       new InMemoryMonitoringProviderBillingRepository(),
+    monitoringProviderBillingImports:
+      options.monitoringProviderBillingImportRepository ??
+      new InMemoryMonitoringProviderBillingImportRepository(),
     monitoringProviderCalls:
       options.monitoringProviderCallRepository ??
       new InMemoryMonitoringProviderCallRepository(),
@@ -302,6 +311,13 @@ export function createAppContext(
       new MonitoringProviderBillingService(
         repositories.monitoringProviderCalls,
         repositories.monitoringProviderBilling,
+        dependencies,
+      ),
+    monitoringProviderBillingImportService:
+      new MonitoringProviderBillingImportService(
+        repositories.monitoringProviderCalls,
+        repositories.monitoringProviderBilling,
+        repositories.monitoringProviderBillingImports,
         dependencies,
       ),
     monitoringRunQueryService: new MonitoringRunQueryService(

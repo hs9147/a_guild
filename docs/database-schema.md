@@ -29,6 +29,8 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `monitoring_runs` | 탐지 실행 ledger | 공급자·트리거·멱등 키, 실행 결과와 재시도 횟수 |
 | `monitoring_provider_calls` | 공급자 요청 단위 원장 | 실행별 요청 상태·외부 요청 ID·논리 단위·단가 스냅샷·시작과 종료 시각 |
 | `monitoring_provider_billing_records` | 공급자 청구 대조 원장 | 호출별 추가 전용 대조·정정 리비전, 확정 단위·금액·근거·수행 주체 |
+| `monitoring_provider_billing_imports` | 공급자 청구 export 원장 | 원본·정규화 SHA-256, 기간, 행별 매칭 집계와 가져오기 주체 |
+| `monitoring_provider_billing_import_rows` | 청구 export 불변 행 | request ID·금액·통화, exact/중복/다중 매칭 판단과 추천 대상 호출 |
 | `monitoring_allowlist_entries` | 정상 사용 허용 규칙 | 작업공간·작품 범위 도메인과 하위 도메인 정책 |
 | `licenses` | 라이선스 계약 스냅샷 | 구매자·기간·상태·구조화 조건·수행 주체 |
 | `license_templates` | 재사용 라이선스 조건 | 현재 이름·조건·도메인·기본 이용 기간과 생성 출처 |
@@ -74,7 +76,9 @@ erDiagram
     WORKS ||--o{ LICENSE_DOCUMENTS : "workspace_id + work_id"
     WORKS ||--o{ MONITORING_RUNS : "workspace_id + work_id"
     MONITORING_RUNS ||--o{ MONITORING_PROVIDER_CALLS : "workspace_id + monitoring_run_id"
-    MONITORING_PROVIDER_CALLS ||--o| MONITORING_PROVIDER_BILLING_RECORDS : "workspace_id + call_id"
+    MONITORING_PROVIDER_CALLS ||--o{ MONITORING_PROVIDER_BILLING_RECORDS : "workspace_id + call_id"
+    MONITORING_PROVIDER_BILLING_IMPORTS ||--|{ MONITORING_PROVIDER_BILLING_IMPORT_ROWS : "workspace_id + import_id"
+    MONITORING_PROVIDER_CALLS ||--o{ MONITORING_PROVIDER_BILLING_IMPORT_ROWS : "exact matched_call_id"
     WORKS ||--o{ DETECTIONS : "workspace_id + work_id"
     WORKS ||--o{ RIGHTS_CASES : "workspace_id + work_id"
     DETECTIONS ||--o| RIGHTS_CASES : "workspace_id + detection_id"
@@ -288,6 +292,43 @@ erDiagram
         text status
         timestamptz started_at
         timestamptz finished_at
+    }
+
+    MONITORING_PROVIDER_BILLING_RECORDS {
+        text id PK
+        text workspace_id
+        text monitoring_provider_call_id FK
+        integer revision_number
+        text status
+        numeric amount_micros
+        text currency
+        text created_by_subject
+    }
+
+    MONITORING_PROVIDER_BILLING_IMPORTS {
+        text id PK
+        text workspace_id
+        text provider
+        text source_sha256
+        text normalized_sha256
+        integer row_count
+        integer matched_row_count
+        integer ambiguous_row_count
+        integer unmatched_row_count
+        timestamptz imported_at
+    }
+
+    MONITORING_PROVIDER_BILLING_IMPORT_ROWS {
+        text id PK
+        text workspace_id
+        text import_id FK
+        integer row_number
+        text provider_request_id
+        numeric amount_micros
+        text currency
+        text match_status
+        text match_reason
+        text matched_call_id FK
     }
 
     MONITORING_ALLOWLIST_ENTRIES {
@@ -644,6 +685,12 @@ erDiagram
 | `created_at` | `timestamptz` | 불가 | 생성 시각 |
 
 `(workspace_id, monitoring_provider_call_id, revision_number)`가 호출별 리비전을 유일하게 유지한다. 최초 행은 리비전 1이고 supersession·정정·멱등 값이 없어야 한다. 이후 행은 직전 최신 행을 `supersedes_billing_record_id`로 참조하고 정정 사유와 멱등 키를 반드시 보존한다. insert guard trigger가 건너뛴 번호나 과거 행을 가리키는 체인을 거부하며 UPDATE trigger는 모든 대조 행 변경을 차단한다. `billed`는 통화·금액이 필요하고 `not_billed`는 단위 0이며 통화·금액이 없어야 한다. 최신 리비전 인덱스, 공급자 호출·이전 대조 복합 외래 키와 작업공간 RLS를 적용한다.
+
+### 3.6.3 `monitoring_provider_billing_imports`, `monitoring_provider_billing_import_rows`
+
+import 원장은 공급자·원본 참조, 원본 SHA-256, 서버 정규화 SHA-256, 청구 기간, 전체·matched·ambiguous·unmatched 행 수와 가져오기 주체·시각을 저장한다. `(workspace_id, provider, source_sha256)`가 같은 원본의 멱등 가져오기를 보장하며 네 집계값은 합계 CHECK와 deferred constraint trigger로 실제 행 수·상태 수에 대조된다.
+
+행 원장은 1부터 증가하는 `row_number`, 선택적 `provider_request_id`, 공급자 참조, 과금 단위·`numeric(30,0)` 마이크로 금액·ISO 통화, 선택적 사용 기간과 매칭 상태·사유·후보 수를 보존한다. exact 1:1만 `matched_call_id` 복합 외래 키를 가지며 import 시점에 이미 대조된 호출은 `existing_billing_record_id`도 고정한다. export 내부 request ID 중복, 호출 원장의 다중 request ID, ID 누락과 미매칭은 각각 별도 사유로 남고 추천 확정은 수행하지 않는다. 두 테이블의 UPDATE는 trigger가 거부하며 RLS와 최근 import·상태·request ID 인덱스를 적용한다.
 
 ### 3.7 `monitoring_allowlist_entries`
 
@@ -1029,7 +1076,7 @@ manifest는 JSON 객체여야 하며 내부 `packageId`, `workspaceId`, 사건·
 
 ### 3.18 작업공간 RLS 정책
 
-`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `license_acceptance_sessions`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_provider_billing_imports`, `monitoring_provider_billing_import_rows`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `license_acceptance_sessions`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -1179,6 +1226,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 35 | `035_license_acceptance_sessions` | 구매자 제한 토큰 해시·발급본·클릭랩 증적, 터미널 불변 trigger·RLS·활성 세션 유일성 |
 | 36 | `036_monitoring_provider_billing_corrections` | 외부 요청 ID, 추가 전용 청구 정정 리비전·연속 체인·불변 trigger |
 | 37 | `037_case_capture_types` | HTTP·browser capture type, renderer·dimensions shape 제약, 유형 조회 인덱스와 불변 trigger |
+| 38 | `038_monitoring_provider_billing_imports` | 청구 export·행 원장, exact request-ID 매칭 FK, count 검증·불변 trigger와 RLS |
 
 실행 방식:
 

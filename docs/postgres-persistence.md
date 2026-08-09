@@ -111,6 +111,7 @@ flowchart LR
 35. `035_license_acceptance_sessions`: 제한 토큰 해시, 발급본·클릭랩 증적, 활성 세션 유일성·전이 trigger·RLS
 36. `036_monitoring_provider_billing_corrections`: 외부 공급자 요청 ID와 추가 전용 청구 정정 리비전·연속 체인·불변 trigger
 37. `037_case_capture_types`: HTTP·browser capture type, renderer·dimensions shape 제약, 유형 인덱스와 불변 trigger
+38. `038_monitoring_provider_billing_imports`: 청구 export·행 원장, exact request-ID 매칭 FK, count 검증·불변 trigger와 RLS
 
 ## 로컬 실행
 

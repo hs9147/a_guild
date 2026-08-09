@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.4 |
-| 기준일 | 2026-08-08 |
+| 문서 버전 | v1.5 |
+| 기준일 | 2026-08-09 |
 | 원장 | PostgreSQL `monitoring_runs` |
 | 접근 권한 | Workspace `read` |
 
@@ -21,8 +21,11 @@
 | `PUT` | `/v1/monitoring/provider-calls/{callId}/billing` | 호출의 청구 여부·확정 금액 대조 |
 | `GET` | `/v1/monitoring/provider-calls/{callId}/billing` | 최신순 청구 대조·정정 리비전 조회 |
 | `POST` | `/v1/monitoring/provider-calls/{callId}/billing/corrections` | 기존 결과를 보존하는 청구 정정 리비전 추가 |
+| `POST` | `/v1/monitoring/billing-imports` | 정규화 청구 export의 hash·행과 request ID 매칭 추천 저장 |
+| `GET` | `/v1/monitoring/billing-imports` | 최근 청구 export 가져오기 원장 조회 |
+| `GET` | `/v1/monitoring/billing-imports/{importId}/rows` | 행별 exact·중복·다중·미매칭 판단과 추천 조회 |
 
-모든 API는 `x-workspace-id`가 필요하다. OIDC 모드에서 조회는 Workspace Membership의 `read` 권한이 필요하므로 Viewer 이상 역할이 사용할 수 있다. 최초 청구 대조와 정정 기록은 별도 `manage_billing` 권한이 있는 Owner와 Admin만 가능하다. 정정 `POST`는 최대 200자의 `Idempotency-Key` header가 필수다. PostgreSQL 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 추가 적용한다.
+모든 API는 `x-workspace-id`가 필요하다. OIDC 모드에서 조회는 Workspace Membership의 `read` 권한이 필요하므로 Viewer 이상 역할이 사용할 수 있다. 최초 청구 대조·정정과 export 가져오기는 별도 `manage_billing` 권한이 있는 Owner와 Admin만 가능하다. 정정 `POST`는 최대 200자의 `Idempotency-Key` header가 필수다. PostgreSQL 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 추가 적용한다.
 
 공통 query:
 
@@ -74,7 +77,7 @@ curl \
 
 ## 4. 저장소와 성능
 
-PostgreSQL 조회는 항상 `workspace_id` 조건과 RLS 안에서 수행한다. `017_monitoring_run_history` 마이그레이션은 최근 실행 정렬을 위한 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가한다. `018_monitoring_provider_calls`는 실행별 공급자 요청 시도와 요청 단위를 별도 원장에 저장하고, `019_monitoring_provider_pricing`은 호출 시점 단가 스냅샷을 추가한다. `020_monitoring_provider_billing`은 최초 청구 대조와 수행 주체를 보존한다. `036_monitoring_provider_billing_corrections`는 공급자 요청 식별자와 추가 전용 정정 리비전·불변 trigger를 추가한다. 인메모리 조회 어댑터도 같은 실행 필터·정렬 의미를 사용한다.
+PostgreSQL 조회는 항상 `workspace_id` 조건과 RLS 안에서 수행한다. `017_monitoring_run_history` 마이그레이션은 최근 실행 정렬을 위한 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가한다. `018_monitoring_provider_calls`는 실행별 공급자 요청 시도와 요청 단위를 별도 원장에 저장하고, `019_monitoring_provider_pricing`은 호출 시점 단가 스냅샷을 추가한다. `020_monitoring_provider_billing`은 최초 청구 대조와 수행 주체를 보존한다. `036_monitoring_provider_billing_corrections`는 공급자 요청 식별자와 추가 전용 정정 리비전·불변 trigger를 추가한다. `038_monitoring_provider_billing_imports`는 export·행 원장, exact match FK, row count deferred 검증, 불변 trigger와 RLS를 추가한다. 인메모리 조회 어댑터도 같은 의미를 사용한다.
 
 ## 5. 공급자 요청 단위
 
@@ -109,10 +112,23 @@ Owner 또는 Admin은 공급자 호출을 다음 두 상태 중 하나로 대조
 
 요약과 호출 목록은 호출별 최신 리비전만 현재값으로 사용한다. `billing.statusCounts`는 `billed`, `notBilled`, `unreconciled` 호출 수를 제공하고 `confirmedCosts`는 최신 상태가 `billed`인 레코드만 통화별로 합산한다. 조회 기간 기준은 호출 시작 시각이다. 전체 과거값은 청구 이력 API에서 최신 리비전부터 확인한다. 이 값은 권한 있는 운영자가 입력한 확정값이지 공급자 시스템에서 자동 검증한 값은 아니다.
 
-## 7. 남은 운영 과제
+## 7. 청구 export 가져오기와 추천
+
+Owner·Admin은 공급자별 adapter가 정규화한 최대 1,000행의 export를 가져올 수 있다. 요청은 공급자·청구 기간·원본 참조·원본 SHA-256과 각 행의 공급자 request ID, 공급자 참조, 과금 단위, ISO 통화, 마이크로 금액, 선택적 사용 기간을 포함한다. 서버는 공급자·기간·행을 다시 정규화한 canonical JSON SHA-256을 별도로 계산하며 파일명 같은 원본 참조 라벨은 canonical 내용에서 제외한다. `(workspace, provider, sourceSha256)`가 같은 재전송은 최초 원본 참조를 포함한 기존 import와 행을 반환하고, 같은 원본 hash에 다른 정규화 내용이 들어오면 `409`다.
+
+매칭은 같은 작업공간·공급자의 `providerRequestId` exact 비교만 사용한다.
+
+- export와 호출이 각각 정확히 한 건이면 `matched/exact_request_id`와 기존 호출 ID, `billed` 추천 payload를 제공한다.
+- export 안에 같은 request ID가 여러 행이면 `ambiguous/duplicate_export_request_id`다.
+- 호출 원장에 같은 request ID가 여러 건이면 `ambiguous/multiple_matching_calls`다.
+- request ID가 없거나 호출이 없으면 `unmatched`다.
+
+추천은 청구 확정 기록을 자동 생성하지 않는다. 사용자는 원본 export와 호출을 검토한 뒤 기존 `PUT /provider-calls/{callId}/billing` 경계에서 확정한다. import 시점에 이미 최신 대조가 있으면 그 불변 billing record ID도 행에 고정해 중복 검토를 돕는다. import·행은 UPDATE할 수 없고 summary count와 실제 행 수·상태 수는 deferred constraint trigger가 커밋 전에 대조한다.
+
+## 8. 남은 운영 과제
 
 - cursor 기반 페이지네이션
-- 공급자별 청구서·사용량 export 자동 가져오기와 요청 ID 기반 대조 추천
+- 공급자별 자격 증명·예약 주기를 가진 자동 fetch adapter와 source object 원문 보관
 - 청구 기간·세금·할인·환율 근거
 - 시간 구간별 latency percentile과 공급자 health
 - 장기 원장 보존·파티셔닝 정책

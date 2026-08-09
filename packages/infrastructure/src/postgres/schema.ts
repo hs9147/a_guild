@@ -50,6 +50,8 @@ export const MONITORING_PROVIDER_BILLING_CORRECTIONS_MIGRATION_ID =
   "036_monitoring_provider_billing_corrections";
 export const CASE_CAPTURE_TYPES_MIGRATION_ID =
   "037_case_capture_types";
+export const MONITORING_PROVIDER_BILLING_IMPORTS_MIGRATION_ID =
+  "038_monitoring_provider_billing_imports";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -3333,4 +3335,235 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+`;
+
+export const MONITORING_PROVIDER_BILLING_IMPORTS_SQL = `
+CREATE TABLE monitoring_provider_billing_imports (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  source_reference text NOT NULL CHECK (
+    char_length(source_reference) BETWEEN 1 AND 500
+  ),
+  source_sha256 text NOT NULL CHECK (source_sha256 ~ '^[a-f0-9]{64}$'),
+  normalized_sha256 text NOT NULL CHECK (
+    normalized_sha256 ~ '^[a-f0-9]{64}$'
+  ),
+  period_started_at timestamptz NOT NULL,
+  period_ended_at timestamptz NOT NULL,
+  row_count integer NOT NULL CHECK (row_count BETWEEN 1 AND 1000),
+  matched_row_count integer NOT NULL CHECK (matched_row_count >= 0),
+  ambiguous_row_count integer NOT NULL CHECK (ambiguous_row_count >= 0),
+  unmatched_row_count integer NOT NULL CHECK (unmatched_row_count >= 0),
+  imported_by_subject text NOT NULL CHECK (
+    char_length(imported_by_subject) BETWEEN 1 AND 500
+  ),
+  imported_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, provider, source_sha256),
+  CONSTRAINT monitoring_provider_billing_import_period_check CHECK (
+    period_started_at <= period_ended_at
+  ),
+  CONSTRAINT monitoring_provider_billing_import_counts_check CHECK (
+    row_count = matched_row_count + ambiguous_row_count + unmatched_row_count
+  )
+);
+
+CREATE TABLE monitoring_provider_billing_import_rows (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  import_id text NOT NULL,
+  row_number integer NOT NULL CHECK (row_number BETWEEN 1 AND 1000),
+  provider_request_id text CHECK (
+    provider_request_id IS NULL OR
+    char_length(provider_request_id) BETWEEN 1 AND 500
+  ),
+  provider_reference text NOT NULL CHECK (
+    char_length(provider_reference) BETWEEN 1 AND 500
+  ),
+  billable_units integer NOT NULL CHECK (billable_units >= 0),
+  amount_micros numeric(30, 0) NOT NULL CHECK (amount_micros >= 0),
+  currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+  usage_started_at timestamptz,
+  usage_ended_at timestamptz,
+  match_status text NOT NULL CHECK (
+    match_status IN ('matched', 'ambiguous', 'unmatched')
+  ),
+  match_reason text NOT NULL CHECK (
+    match_reason IN (
+      'exact_request_id',
+      'duplicate_export_request_id',
+      'missing_request_id',
+      'no_matching_call',
+      'multiple_matching_calls'
+    )
+  ),
+  candidate_call_count integer NOT NULL CHECK (candidate_call_count >= 0),
+  matched_call_id text,
+  existing_billing_record_id text,
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, import_id, row_number),
+  FOREIGN KEY (workspace_id, import_id)
+    REFERENCES monitoring_provider_billing_imports (workspace_id, id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (workspace_id, matched_call_id)
+    REFERENCES monitoring_provider_calls (workspace_id, id)
+    ON DELETE RESTRICT,
+  FOREIGN KEY (workspace_id, existing_billing_record_id)
+    REFERENCES monitoring_provider_billing_records (workspace_id, id)
+    ON DELETE RESTRICT,
+  CONSTRAINT monitoring_provider_billing_import_row_usage_check CHECK (
+    (
+      usage_started_at IS NULL AND usage_ended_at IS NULL
+    ) OR (
+      usage_started_at IS NOT NULL AND
+      usage_ended_at IS NOT NULL AND
+      usage_started_at <= usage_ended_at
+    )
+  ),
+  CONSTRAINT monitoring_provider_billing_import_row_match_check CHECK (
+    (
+      match_status = 'matched' AND
+      match_reason = 'exact_request_id' AND
+      candidate_call_count = 1 AND
+      matched_call_id IS NOT NULL
+    ) OR (
+      match_status = 'ambiguous' AND
+      match_reason = 'duplicate_export_request_id' AND
+      candidate_call_count >= 0 AND
+      matched_call_id IS NULL AND
+      existing_billing_record_id IS NULL
+    ) OR (
+      match_status = 'ambiguous' AND
+      match_reason = 'multiple_matching_calls' AND
+      candidate_call_count > 1 AND
+      matched_call_id IS NULL AND
+      existing_billing_record_id IS NULL
+    ) OR (
+      match_status = 'unmatched' AND
+      match_reason IN ('missing_request_id', 'no_matching_call') AND
+      candidate_call_count = 0 AND
+      matched_call_id IS NULL AND
+      existing_billing_record_id IS NULL
+    )
+  ),
+  CONSTRAINT monitoring_provider_billing_import_row_request_id_check CHECK (
+    (match_reason = 'missing_request_id' AND provider_request_id IS NULL) OR
+    (match_reason <> 'missing_request_id' AND provider_request_id IS NOT NULL)
+  )
+);
+
+CREATE INDEX monitoring_provider_billing_imports_recent_idx
+  ON monitoring_provider_billing_imports (
+    workspace_id, imported_at DESC, id DESC
+  );
+CREATE INDEX monitoring_provider_billing_import_rows_match_idx
+  ON monitoring_provider_billing_import_rows (
+    workspace_id, import_id, match_status, row_number
+  );
+CREATE INDEX monitoring_provider_billing_import_rows_request_idx
+  ON monitoring_provider_billing_import_rows (
+    workspace_id, provider_request_id
+  )
+  WHERE provider_request_id IS NOT NULL;
+
+ALTER TABLE monitoring_provider_billing_imports ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_imports FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_imports_workspace_isolation
+  ON monitoring_provider_billing_imports
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+ALTER TABLE monitoring_provider_billing_import_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_import_rows FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_import_rows_workspace_isolation
+  ON monitoring_provider_billing_import_rows
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+CREATE FUNCTION prevent_monitoring_provider_billing_import_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'provider billing imports are immutable';
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_imports_immutable
+BEFORE UPDATE ON monitoring_provider_billing_imports
+FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_import_update();
+CREATE TRIGGER monitoring_provider_billing_import_rows_immutable
+BEFORE UPDATE ON monitoring_provider_billing_import_rows
+FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_import_update();
+
+CREATE FUNCTION verify_monitoring_provider_billing_import_counts()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  target_workspace_id text;
+  target_import_id text;
+  expected_row_count integer;
+  expected_matched_count integer;
+  expected_ambiguous_count integer;
+  expected_unmatched_count integer;
+  actual_row_count integer;
+  actual_matched_count integer;
+  actual_ambiguous_count integer;
+  actual_unmatched_count integer;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    target_workspace_id := OLD.workspace_id;
+    target_import_id := OLD.import_id;
+  ELSE
+    target_workspace_id := NEW.workspace_id;
+    target_import_id := CASE
+      WHEN TG_TABLE_NAME = 'monitoring_provider_billing_imports'
+        THEN NEW.id
+      ELSE NEW.import_id
+    END;
+  END IF;
+
+  SELECT row_count, matched_row_count, ambiguous_row_count, unmatched_row_count
+  INTO expected_row_count, expected_matched_count,
+       expected_ambiguous_count, expected_unmatched_count
+  FROM monitoring_provider_billing_imports
+  WHERE workspace_id = target_workspace_id AND id = target_import_id;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT
+    COUNT(*)::integer,
+    COUNT(*) FILTER (WHERE match_status = 'matched')::integer,
+    COUNT(*) FILTER (WHERE match_status = 'ambiguous')::integer,
+    COUNT(*) FILTER (WHERE match_status = 'unmatched')::integer
+  INTO actual_row_count, actual_matched_count,
+       actual_ambiguous_count, actual_unmatched_count
+  FROM monitoring_provider_billing_import_rows
+  WHERE workspace_id = target_workspace_id AND import_id = target_import_id;
+
+  IF expected_row_count IS DISTINCT FROM actual_row_count OR
+     expected_matched_count IS DISTINCT FROM actual_matched_count OR
+     expected_ambiguous_count IS DISTINCT FROM actual_ambiguous_count OR
+     expected_unmatched_count IS DISTINCT FROM actual_unmatched_count THEN
+    RAISE EXCEPTION 'provider billing import counts do not match rows';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER monitoring_provider_billing_import_counts_guard
+AFTER INSERT ON monitoring_provider_billing_imports
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION verify_monitoring_provider_billing_import_counts();
+CREATE CONSTRAINT TRIGGER monitoring_provider_billing_import_row_counts_guard
+AFTER INSERT OR DELETE ON monitoring_provider_billing_import_rows
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION verify_monitoring_provider_billing_import_counts();
 `;

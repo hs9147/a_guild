@@ -819,6 +819,89 @@ export interface MonitoringProviderBillingSummary {
   };
 }
 
+export type MonitoringProviderBillingImportMatchStatus =
+  | "ambiguous"
+  | "matched"
+  | "unmatched";
+
+export type MonitoringProviderBillingImportMatchReason =
+  | "duplicate_export_request_id"
+  | "exact_request_id"
+  | "missing_request_id"
+  | "multiple_matching_calls"
+  | "no_matching_call";
+
+export interface ImportMonitoringProviderBillingExportRowRequest {
+  amountMicros: string;
+  billableUnits: number;
+  currency: string;
+  providerReference: string;
+  providerRequestId?: string;
+  usageEndedAt?: string;
+  usageStartedAt?: string;
+}
+
+export interface ImportMonitoringProviderBillingExportRequest {
+  periodEndedAt: string;
+  periodStartedAt: string;
+  provider: string;
+  rows: ImportMonitoringProviderBillingExportRowRequest[];
+  sourceReference: string;
+  sourceSha256: string;
+}
+
+export interface MonitoringProviderBillingImportResponse {
+  ambiguousRowCount: number;
+  id: string;
+  importedAt: string;
+  importedBySubject: string;
+  matchedRowCount: number;
+  normalizedSha256: string;
+  periodEndedAt: string;
+  periodStartedAt: string;
+  provider: string;
+  rowCount: number;
+  sourceReference: string;
+  sourceSha256: string;
+  unmatchedRowCount: number;
+  workspaceId: string;
+}
+
+export interface MonitoringProviderBillingImportRowResponse {
+  amountMicros: string;
+  billableUnits: number;
+  candidateCallCount: number;
+  currency: string;
+  existingBillingRecordId?: string;
+  id: string;
+  importId: string;
+  matchReason: MonitoringProviderBillingImportMatchReason;
+  matchStatus: MonitoringProviderBillingImportMatchStatus;
+  matchedCallId?: string;
+  providerReference: string;
+  providerRequestId?: string;
+  recommendedReconciliation?: ReconcileMonitoringProviderCallRequest;
+  rowNumber: number;
+  usageEndedAt?: string;
+  usageStartedAt?: string;
+  workspaceId: string;
+}
+
+export interface ListMonitoringProviderBillingImportsResponse {
+  items: MonitoringProviderBillingImportResponse[];
+  nextCursor: null | string;
+}
+
+export interface ListMonitoringProviderBillingImportRowsResponse {
+  items: MonitoringProviderBillingImportRowResponse[];
+}
+
+export interface ImportMonitoringProviderBillingExportResponse {
+  created: boolean;
+  import: MonitoringProviderBillingImportResponse;
+  rows: MonitoringProviderBillingImportRowResponse[];
+}
+
 export interface MonitoringProviderCallResponse {
   billing?: MonitoringProviderBillingRecordResponse;
   currency?: string;

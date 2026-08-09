@@ -23,6 +23,7 @@ import {
   MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
   MonitoringProviderBillingService,
+  MonitoringProviderBillingImportService,
   MonitoringExecutionService,
   MonitoringService,
   NotificationEmailDeliveryService,
@@ -3007,6 +3008,90 @@ describePostgres("PostgreSQL core rights workflow", () => {
       throw new Error("청구 대조 공급자 호출을 찾지 못했습니다.");
     }
 
+    const billingImportService = new MonitoringProviderBillingImportService(
+      repositories.monitoringProviderCalls,
+      repositories.monitoringProviderBilling,
+      repositories.monitoringProviderBillingImports,
+      dependencies,
+    );
+    const billingImport = await billingImportService.importExport(
+      workspaceId,
+      "integration-owner",
+      {
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        provider: "integration-web-detection",
+        rows: [
+          {
+            amountMicros: "2200",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-import-line-1",
+            providerRequestId: "integration-provider-request-1",
+          },
+          {
+            amountMicros: "300",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-import-line-unmatched",
+            providerRequestId: "missing-provider-request",
+          },
+        ],
+        sourceReference: "integration-invoice.csv",
+        sourceSha256: "c".repeat(64),
+      },
+    );
+    const retriedBillingImport = await billingImportService.importExport(
+      workspaceId,
+      "another-owner",
+      {
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        provider: "integration-web-detection",
+        rows: [
+          {
+            amountMicros: "2200",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-import-line-1",
+            providerRequestId: "integration-provider-request-1",
+          },
+          {
+            amountMicros: "300",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-import-line-unmatched",
+            providerRequestId: "missing-provider-request",
+          },
+        ],
+        sourceReference: "integration-invoice.csv",
+        sourceSha256: "c".repeat(64),
+      },
+    );
+
+    expect(billingImport).toMatchObject({
+      created: true,
+      record: {
+        matchedRowCount: 1,
+        rowCount: 2,
+        unmatchedRowCount: 1,
+      },
+      rows: [
+        {
+          matchReason: "exact_request_id",
+          matchedCallId: providerCalls[0].id,
+        },
+        {
+          matchReason: "no_matching_call",
+          matchStatus: "unmatched",
+        },
+      ],
+    });
+    expect(retriedBillingImport).toMatchObject({
+      created: false,
+      record: { id: billingImport.record.id },
+    });
+
     const billingRecord = await billingService.reconcile(
       workspaceId,
       providerCalls[0].id,
@@ -3102,6 +3187,22 @@ describePostgres("PostgreSQL core rights workflow", () => {
       ).rejects.toThrow("provider billing records are immutable");
       await immutableBillingClient.query(
         "ROLLBACK TO SAVEPOINT immutable_billing_record",
+      );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_import",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_imports
+            SET source_reference = $1
+            WHERE workspace_id = $2 AND id = $3
+          `,
+          ["변경 금지", workspaceId, billingImport.record.id],
+        ),
+      ).rejects.toThrow("provider billing imports are immutable");
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_import",
       );
       await immutableBillingClient.query("COMMIT");
     } finally {
