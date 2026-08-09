@@ -14,6 +14,8 @@ export interface DetectionProviderAssetDescriptor {
 
 export interface DetectionProviderSearchContext {
   monitoringRunId?: string;
+  onProviderRequestId?: (providerRequestId: string) => void;
+  requestCorrelationId?: string;
   workId: string;
   workspaceId: string;
 }

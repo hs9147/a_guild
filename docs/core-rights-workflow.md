@@ -160,6 +160,8 @@ stateDiagram-v2
 | `GET` | `/v1/monitoring/runs/summary` | 상태·처리량·실행시간 요약 |
 | `GET` | `/v1/monitoring/provider-calls` | 공급자 호출·청구 대조 상태 조회 |
 | `PUT` | `/v1/monitoring/provider-calls/{callId}/billing` | Owner·Admin 청구 대조 |
+| `GET` | `/v1/monitoring/provider-calls/{callId}/billing` | 청구 대조·정정 리비전 조회 |
+| `POST` | `/v1/monitoring/provider-calls/{callId}/billing/corrections` | 멱등 정정 리비전 추가 |
 | `PATCH` | `/v1/monitoring/allowlist/{entryId}` | 허용 규칙 수정 |
 | `POST` | `/v1/monitoring/allowlist/{entryId}/reclassify` | 일치하는 pending 결과 소급 승인 |
 | `POST` | `/v1/cases` | 의심 결과를 사건으로 전환 |
@@ -186,7 +188,7 @@ stateDiagram-v2
 ## 다음 연결 지점
 
 1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
-2. 공급자 요청 ID·청구서 자동 가져오기와 비용·health 지표
+2. 공급자별 청구서·사용량 export 자동 가져오기와 비용·health 지표
 3. 격리 브라우저 screenshot과 첨부 원본 승인 다운로드
 4. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
 

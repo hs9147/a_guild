@@ -46,6 +46,8 @@ export const NOTIFICATIONS_MIGRATION_ID = "033_notifications";
 export const LICENSE_RENEWALS_MIGRATION_ID = "034_license_renewals";
 export const LICENSE_ACCEPTANCE_SESSIONS_MIGRATION_ID =
   "035_license_acceptance_sessions";
+export const MONITORING_PROVIDER_BILLING_CORRECTIONS_MIGRATION_ID =
+  "036_monitoring_provider_billing_corrections";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -1182,6 +1184,7 @@ ALTER TABLE monitoring_provider_calls
       unit_price_micros >= 0
     )
   );
+
 `;
 
 export const MONITORING_PROVIDER_BILLING_SQL = `
@@ -3153,4 +3156,109 @@ $$;
 CREATE TRIGGER license_acceptance_session_transition
 BEFORE UPDATE ON license_acceptance_sessions
 FOR EACH ROW EXECUTE FUNCTION enforce_license_acceptance_session_transition();
+`;
+
+export const MONITORING_PROVIDER_BILLING_CORRECTIONS_SQL = `
+ALTER TABLE monitoring_provider_calls
+  ADD COLUMN provider_request_id text,
+  ADD CONSTRAINT monitoring_provider_calls_request_id_check CHECK (
+    provider_request_id IS NULL OR
+    char_length(provider_request_id) BETWEEN 1 AND 500
+  );
+
+CREATE INDEX monitoring_provider_calls_request_id_idx
+  ON monitoring_provider_calls (
+    workspace_id, provider, provider_request_id
+  )
+  WHERE provider_request_id IS NOT NULL;
+
+ALTER TABLE monitoring_provider_billing_records
+  ADD COLUMN revision_number integer,
+  ADD COLUMN supersedes_billing_record_id text,
+  ADD COLUMN correction_reason text,
+  ADD COLUMN idempotency_key text;
+
+UPDATE monitoring_provider_billing_records
+SET revision_number = 1
+WHERE revision_number IS NULL;
+
+ALTER TABLE monitoring_provider_billing_records
+  ALTER COLUMN revision_number SET NOT NULL,
+  DROP CONSTRAINT IF EXISTS
+    monitoring_provider_billing_records_workspace_id_monitoring_provider_call_id_key,
+  DROP CONSTRAINT IF EXISTS
+    monitoring_provider_billing_r_workspace_id_monitoring_provi_key,
+  ADD CONSTRAINT monitoring_provider_billing_revision_check CHECK (
+    revision_number >= 1
+  ),
+  ADD CONSTRAINT monitoring_provider_billing_correction_shape_check CHECK (
+    (
+      revision_number = 1 AND
+      supersedes_billing_record_id IS NULL AND
+      correction_reason IS NULL AND
+      idempotency_key IS NULL
+    ) OR (
+      revision_number > 1 AND
+      supersedes_billing_record_id IS NOT NULL AND
+      correction_reason IS NOT NULL AND
+      char_length(correction_reason) BETWEEN 1 AND 2000 AND
+      idempotency_key IS NOT NULL AND
+      char_length(idempotency_key) BETWEEN 1 AND 200
+    )
+  ),
+  ADD CONSTRAINT monitoring_provider_billing_supersedes_fk
+    FOREIGN KEY (workspace_id, supersedes_billing_record_id)
+    REFERENCES monitoring_provider_billing_records (workspace_id, id)
+    ON DELETE RESTRICT,
+  ADD CONSTRAINT monitoring_provider_billing_revision_unique UNIQUE (
+    workspace_id, monitoring_provider_call_id, revision_number
+  ),
+  ADD CONSTRAINT monitoring_provider_billing_idempotency_unique UNIQUE (
+    workspace_id, monitoring_provider_call_id, idempotency_key
+  );
+
+CREATE INDEX monitoring_provider_billing_latest_idx
+  ON monitoring_provider_billing_records (
+    workspace_id, monitoring_provider_call_id, revision_number DESC
+  );
+
+CREATE OR REPLACE FUNCTION enforce_monitoring_provider_billing_insert()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  latest_id text;
+  latest_revision integer;
+BEGIN
+  SELECT id, revision_number
+  INTO latest_id, latest_revision
+  FROM monitoring_provider_billing_records
+  WHERE workspace_id = NEW.workspace_id
+    AND monitoring_provider_call_id = NEW.monitoring_provider_call_id
+  ORDER BY revision_number DESC
+  LIMIT 1;
+
+  IF NEW.revision_number = 1 THEN
+    IF latest_id IS NOT NULL THEN
+      RAISE EXCEPTION 'initial provider billing record already exists';
+    END IF;
+  ELSIF latest_id IS NULL OR
+        NEW.supersedes_billing_record_id IS DISTINCT FROM latest_id OR
+        NEW.revision_number <> latest_revision + 1 THEN
+    RAISE EXCEPTION 'provider billing correction chain is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_insert_guard
+BEFORE INSERT ON monitoring_provider_billing_records
+FOR EACH ROW EXECUTE FUNCTION enforce_monitoring_provider_billing_insert();
+
+CREATE OR REPLACE FUNCTION prevent_monitoring_provider_billing_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'provider billing records are immutable';
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_immutable
+BEFORE UPDATE ON monitoring_provider_billing_records
+FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_update();
 `;

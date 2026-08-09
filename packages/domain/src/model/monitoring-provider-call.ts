@@ -18,6 +18,7 @@ export interface MonitoringProviderCallRecord {
   monitoringRunId: string;
   pricingVersion?: string;
   provider: string;
+  providerRequestId?: string;
   requestedUnits: number;
   startedAt: string;
   status: MonitoringProviderCallStatus;
@@ -26,6 +27,24 @@ export interface MonitoringProviderCallRecord {
   updatedAt: string;
   workId: string;
   workspaceId: string;
+}
+
+export function normalizeMonitoringProviderRequestId(
+  value: string,
+): string {
+  const normalized = value.trim();
+
+  if (
+    !normalized ||
+    normalized.length > 500 ||
+    /[\u0000-\u001f\u007f]/u.test(normalized)
+  ) {
+    throw new DomainValidationError(
+      "공급자 요청 식별자는 1~500자여야 합니다.",
+    );
+  }
+
+  return normalized;
 }
 
 export function normalizeMonitoringProviderPricingSnapshot(

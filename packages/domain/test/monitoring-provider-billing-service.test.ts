@@ -35,6 +35,18 @@ describe("MonitoringProviderBillingService", () => {
         status: "succeeded",
       }),
     ]);
+    await expect(
+      service.list({
+        providerRequestId: " provider-request-1 ",
+        workspaceId: "workspace-1",
+      }),
+    ).resolves.toHaveLength(1);
+    await expect(
+      service.list({
+        providerRequestId: "missing-request",
+        workspaceId: "workspace-1",
+      }),
+    ).resolves.toEqual([]);
     const reconciled = await service.reconcile(
       " workspace-1 ",
       " call-1 ",
@@ -57,6 +69,7 @@ describe("MonitoringProviderBillingService", () => {
       monitoringProviderCallId: "call-1",
       note: "7월 청구서",
       providerReference: "invoice-line-1",
+      revisionNumber: 1,
       status: "billed",
       workspaceId: "workspace-1",
     });
@@ -98,6 +111,72 @@ describe("MonitoringProviderBillingService", () => {
         },
       ),
     ).rejects.toBeInstanceOf(DomainConflictError);
+
+    const corrected = await service.correct(
+      "workspace-1",
+      "call-1",
+      "billing-admin",
+      " correction-request-1 ",
+      {
+        correctionReason: " 청구서에서 무료 허용량 확인 ",
+        note: "공급자 포털 확인",
+        providerReference: "invoice-line-1-correction",
+        status: "not_billed",
+      },
+    );
+
+    expect(corrected).toMatchObject({
+      billableUnits: 0,
+      correctionReason: "청구서에서 무료 허용량 확인",
+      createdBySubject: "billing-admin",
+      idempotencyKey: "correction-request-1",
+      monitoringProviderCallId: "call-1",
+      revisionNumber: 2,
+      status: "not_billed",
+      supersedesBillingRecordId: reconciled.id,
+    });
+    await expect(
+      service.correct(
+        "workspace-1",
+        "call-1",
+        "another-admin",
+        "correction-request-1",
+        {
+          correctionReason: "청구서에서 무료 허용량 확인",
+          note: "공급자 포털 확인",
+          providerReference: "invoice-line-1-correction",
+          status: "not_billed",
+        },
+      ),
+    ).resolves.toEqual(corrected);
+    await expect(
+      service.correct(
+        "workspace-1",
+        "call-1",
+        "billing-admin",
+        "correction-request-1",
+        {
+          amountMicros: "2",
+          billableUnits: 1,
+          correctionReason: "다른 요청",
+          currency: "KRW",
+          status: "billed",
+        },
+      ),
+    ).rejects.toBeInstanceOf(DomainConflictError);
+    await expect(
+      service.history("workspace-1", "call-1"),
+    ).resolves.toEqual([corrected, reconciled]);
+    await expect(
+      service.list({ workspaceId: "workspace-1" }),
+    ).resolves.toEqual([
+      expect.objectContaining({
+        billing: expect.objectContaining({
+          id: corrected.id,
+          revisionNumber: 2,
+        }),
+      }),
+    ]);
   });
 
   it("records not-billed calls and rejects invalid or unknown reconciliation", async () => {
@@ -162,7 +241,9 @@ class MemoryCallRepository
       (call) =>
         call.workspaceId === input.workspaceId &&
         call.startedAt >= input.from &&
-        call.startedAt <= input.to,
+        call.startedAt <= input.to &&
+        (!input.providerRequestId ||
+          call.providerRequestId === input.providerRequestId),
     );
   }
 
@@ -195,29 +276,87 @@ class MemoryCallRepository
 class MemoryBillingRepository
   implements MonitoringProviderBillingRepository
 {
-  private record: MonitoringProviderBillingRecordResponse | undefined;
+  private readonly records: MonitoringProviderBillingRecordResponse[] = [];
+
+  async appendCorrection(
+    candidate: MonitoringProviderBillingRecordResponse,
+  ): Promise<SaveMonitoringProviderBillingRecordResult> {
+    const existing = this.records.find(
+      (record) =>
+        record.workspaceId === candidate.workspaceId &&
+        record.monitoringProviderCallId ===
+          candidate.monitoringProviderCallId &&
+        record.idempotencyKey === candidate.idempotencyKey,
+    );
+
+    if (existing) {
+      return { created: false, record: structuredClone(existing) };
+    }
+
+    const current = (
+      await this.findAllByCallId(
+        candidate.workspaceId,
+        candidate.monitoringProviderCallId,
+      )
+    )[0]!;
+    const record = {
+      ...structuredClone(candidate),
+      revisionNumber: current.revisionNumber + 1,
+      supersedesBillingRecordId: current.id,
+    };
+    this.records.push(record);
+    return { created: true, record: structuredClone(record) };
+  }
+
+  async findAllByCallId(
+    workspaceId: string,
+    callId: string,
+  ): Promise<MonitoringProviderBillingRecordResponse[]> {
+    return this.records
+      .filter(
+        (record) =>
+          record.workspaceId === workspaceId &&
+          record.monitoringProviderCallId === callId,
+      )
+      .sort((left, right) => right.revisionNumber - left.revisionNumber)
+      .map((record) => structuredClone(record));
+  }
 
   async findByCallIds(
     workspaceId: string,
     callIds: readonly string[],
   ): Promise<MonitoringProviderBillingRecordResponse[]> {
-    return this.record?.workspaceId === workspaceId &&
-      callIds.includes(this.record.monitoringProviderCallId)
-      ? [structuredClone(this.record)]
-      : [];
+    const records = await Promise.all(
+      callIds.map(async (callId) =>
+        (await this.findAllByCallId(workspaceId, callId))[0],
+      ),
+    );
+
+    return records.filter(
+      (record): record is MonitoringProviderBillingRecordResponse =>
+        record !== undefined,
+    );
   }
 
   async save(
     record: MonitoringProviderBillingRecordResponse,
   ): Promise<SaveMonitoringProviderBillingRecordResult> {
-    if (this.record) {
+    const existing = this.records.find(
+      (candidate) =>
+        candidate.workspaceId === record.workspaceId &&
+        candidate.monitoringProviderCallId ===
+          record.monitoringProviderCallId &&
+        candidate.revisionNumber === 1,
+    );
+
+    if (existing) {
       return {
         created: false,
-        record: structuredClone(this.record),
+        record: structuredClone(existing),
       };
     }
 
-    this.record = structuredClone(record);
+    this.records.push(structuredClone(record));
     return {
       created: true,
       record: structuredClone(record),
@@ -233,6 +372,7 @@ function providerCall(
     id: "call-1",
     monitoringRunId: "run-1",
     provider: "provider-1",
+    providerRequestId: "provider-request-1",
     requestedUnits: 1,
     startedAt: "2026-07-29T00:00:00.000Z",
     status,

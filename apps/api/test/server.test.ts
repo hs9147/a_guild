@@ -26,6 +26,8 @@ import type {
 } from "@artist-guild/contracts";
 import {
   InMemoryMonitoringRunQueryRepository,
+  InMemoryMonitoringProviderBillingRepository,
+  InMemoryMonitoringProviderCallRepository,
   InMemoryNotificationRepository,
 } from "@artist-guild/infrastructure";
 import { Notification } from "@artist-guild/domain";
@@ -1577,6 +1579,141 @@ describe("API server", () => {
         skipped: 0,
       },
       total: 2,
+    });
+  });
+
+  it("reconciles and preserves monitoring provider billing corrections", async () => {
+    const calls = new InMemoryMonitoringProviderCallRepository();
+    const billing = new InMemoryMonitoringProviderBillingRepository();
+    await calls.start({
+      id: "api-provider-call-1",
+      monitoringRunId: "api-run-1",
+      provider: "provider-a",
+      requestedUnits: 1,
+      startedAt: "2026-08-08T00:00:00.000Z",
+      status: "started",
+      unitType: "image_web_detection",
+      updatedAt: "2026-08-08T00:00:00.000Z",
+      workId: "work-1",
+      workspaceId: "workspace-billing-api",
+    });
+    await calls.finish(
+      "workspace-billing-api",
+      "api-provider-call-1",
+      {
+        finishedAt: "2026-08-08T00:00:01.000Z",
+        providerRequestId: "external-request-1",
+        status: "succeeded",
+        updatedAt: "2026-08-08T00:00:01.000Z",
+      },
+    );
+    const app = createServer({
+      context: createAppContext({
+        monitoringProviderBillingRepository: billing,
+        monitoringProviderCallRepository: calls,
+      }),
+    });
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "billing-owner",
+      "x-workspace-id": "workspace-billing-api",
+    };
+    const reconciled = await app.inject({
+      body: {
+        amountMicros: "1000",
+        billableUnits: 1,
+        currency: "KRW",
+        status: "billed",
+      },
+      headers,
+      method: "PUT",
+      url: "/v1/monitoring/provider-calls/api-provider-call-1/billing",
+    });
+    const corrected = await app.inject({
+      body: {
+        correctionReason: "공급자 청구서 수정",
+        note: "무료 허용량 적용",
+        status: "not_billed",
+      },
+      headers: { ...headers, "idempotency-key": "api-correction-1" },
+      method: "POST",
+      url:
+        "/v1/monitoring/provider-calls/api-provider-call-1/billing/corrections",
+    });
+    const retried = await app.inject({
+      body: {
+        correctionReason: "공급자 청구서 수정",
+        note: "무료 허용량 적용",
+        status: "not_billed",
+      },
+      headers: { ...headers, "idempotency-key": "api-correction-1" },
+      method: "POST",
+      url:
+        "/v1/monitoring/provider-calls/api-provider-call-1/billing/corrections",
+    });
+    const conflictingRetry = await app.inject({
+      body: {
+        amountMicros: "2000",
+        billableUnits: 1,
+        correctionReason: "서로 다른 재시도",
+        currency: "KRW",
+        status: "billed",
+      },
+      headers: { ...headers, "idempotency-key": "api-correction-1" },
+      method: "POST",
+      url:
+        "/v1/monitoring/provider-calls/api-provider-call-1/billing/corrections",
+    });
+    const missingIdempotencyKey = await app.inject({
+      body: {
+        correctionReason: "멱등 키 누락",
+        status: "not_billed",
+      },
+      headers,
+      method: "POST",
+      url:
+        "/v1/monitoring/provider-calls/api-provider-call-1/billing/corrections",
+    });
+    const history = await app.inject({
+      headers,
+      method: "GET",
+      url: "/v1/monitoring/provider-calls/api-provider-call-1/billing",
+    });
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url:
+        "/v1/monitoring/provider-calls" +
+        "?from=2026-08-08T00%3A00%3A00.000Z" +
+        "&to=2026-08-08T00%3A01%3A00.000Z" +
+        "&providerRequestId=external-request-1",
+    });
+
+    expect(reconciled.statusCode).toBe(200);
+    expect(reconciled.json()).toMatchObject({ revisionNumber: 1 });
+    expect(corrected.statusCode).toBe(200);
+    expect(corrected.json()).toMatchObject({
+      correctionReason: "공급자 청구서 수정",
+      idempotencyKey: "api-correction-1",
+      revisionNumber: 2,
+      status: "not_billed",
+      supersedesBillingRecordId: reconciled.json().id,
+    });
+    expect(retried.json()).toEqual(corrected.json());
+    expect(conflictingRetry.statusCode).toBe(409);
+    expect(missingIdempotencyKey.statusCode).toBe(400);
+    expect(history.statusCode).toBe(200);
+    expect(history.json()).toEqual({
+      items: [corrected.json(), reconciled.json()],
+    });
+    expect(listed.json()).toMatchObject({
+      items: [
+        {
+          billing: { id: corrected.json().id, revisionNumber: 2 },
+          id: "api-provider-call-1",
+          providerRequestId: "external-request-1",
+        },
+      ],
     });
   });
 

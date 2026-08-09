@@ -585,9 +585,14 @@ export class PostgresMonitoringRunRepository
                   WHERE billing.id IS NULL
                 )::text AS unreconciled_count
               FROM monitoring_provider_calls AS calls
-              LEFT JOIN monitoring_provider_billing_records AS billing
-                ON billing.workspace_id = calls.workspace_id
-                AND billing.monitoring_provider_call_id = calls.id
+              LEFT JOIN LATERAL (
+                SELECT id, status
+                FROM monitoring_provider_billing_records
+                WHERE workspace_id = calls.workspace_id
+                  AND monitoring_provider_call_id = calls.id
+                ORDER BY revision_number DESC
+                LIMIT 1
+              ) AS billing ON true
               WHERE calls.workspace_id = $1
                 AND calls.started_at >= $2
                 AND calls.started_at <= $3
@@ -619,9 +624,14 @@ export class PostgresMonitoringRunRepository
                   AS billable_units,
                 sum(billing.amount_micros)::text AS amount_micros
               FROM monitoring_provider_calls AS calls
-              INNER JOIN monitoring_provider_billing_records AS billing
-                ON billing.workspace_id = calls.workspace_id
-                AND billing.monitoring_provider_call_id = calls.id
+              INNER JOIN LATERAL (
+                SELECT status, currency, billable_units, amount_micros
+                FROM monitoring_provider_billing_records
+                WHERE workspace_id = calls.workspace_id
+                  AND monitoring_provider_call_id = calls.id
+                ORDER BY revision_number DESC
+                LIMIT 1
+              ) AS billing ON true
               WHERE calls.workspace_id = $1
                 AND calls.started_at >= $2
                 AND calls.started_at <= $3

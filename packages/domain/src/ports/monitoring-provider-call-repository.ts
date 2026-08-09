@@ -5,6 +5,7 @@ export interface FindMonitoringProviderCallsInput {
   limit: number;
   monitoringRunId?: string;
   provider?: string;
+  providerRequestId?: string;
   status?: MonitoringProviderCallRecord["status"];
   to: string;
   workId?: string;
@@ -14,6 +15,7 @@ export interface FindMonitoringProviderCallsInput {
 export interface FinishMonitoringProviderCallInput {
   errorCode?: string;
   finishedAt: string;
+  providerRequestId?: string;
   status: "failed" | "succeeded";
   updatedAt: string;
 }

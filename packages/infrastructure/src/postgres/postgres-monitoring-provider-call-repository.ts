@@ -17,6 +17,7 @@ interface MonitoringProviderCallRow extends QueryResultRow {
   monitoring_run_id: string;
   pricing_version: null | string;
   provider: string;
+  provider_request_id: null | string;
   requested_units: number;
   started_at: Date | string;
   status: MonitoringProviderCallRecord["status"];
@@ -33,6 +34,7 @@ const SELECT_COLUMNS = `
   work_id,
   monitoring_run_id,
   provider,
+  provider_request_id,
   unit_type,
   requested_units,
   pricing_version,
@@ -70,8 +72,11 @@ export class PostgresMonitoringProviderCallRepository
               AND (
                 $7::text IS NULL OR monitoring_run_id = $7
               )
+              AND (
+                $8::text IS NULL OR provider_request_id = $8
+              )
             ORDER BY started_at DESC, id DESC
-            LIMIT $8
+            LIMIT $9
           `,
           [
             input.workspaceId,
@@ -81,6 +86,7 @@ export class PostgresMonitoringProviderCallRepository
             input.provider ?? null,
             input.status ?? null,
             input.monitoringRunId ?? null,
+            input.providerRequestId ?? null,
             input.limit,
           ],
         );
@@ -174,8 +180,9 @@ export class PostgresMonitoringProviderCallRepository
             SET
               status = $3,
               error_code = $4,
-              finished_at = $5,
-              updated_at = $6
+              provider_request_id = $5,
+              finished_at = $6,
+              updated_at = $7
             WHERE workspace_id = $1
               AND id = $2
               AND status = 'started'
@@ -186,6 +193,7 @@ export class PostgresMonitoringProviderCallRepository
             callId,
             input.status,
             input.errorCode ?? null,
+            input.providerRequestId ?? null,
             input.finishedAt,
             input.updatedAt,
           ],
@@ -222,6 +230,10 @@ function mapProviderCall(
 
   if (row.error_code !== null) {
     call.errorCode = row.error_code;
+  }
+
+  if (row.provider_request_id !== null) {
+    call.providerRequestId = row.provider_request_id;
   }
 
   if (

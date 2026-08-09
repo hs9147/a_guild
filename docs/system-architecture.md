@@ -531,7 +531,7 @@ DetectionProvider
 
 현재 `google-cloud-vision-web-v1` adapter가 Google ADC OAuth와 `WEB_DETECTION` REST 요청을 구현한다. Worker는 활성 작품의 최신 `available` 파일을 고르고 Public Derivative bucket에서 `image/webp`만 읽는다. 공급자 요청에는 원본 key·SHA-256, 파일명, 작품·작업공간 메타데이터를 포함하지 않는다.
 
-`vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 요청 원장은 시도 상태·내부 요청 단위와 선택적 단가 스냅샷을 보존하고 상태별 추정 비용을 집계한다. Owner·Admin은 호출별 청구 여부·확정 단위·금액을 불변 대조 원장에 기록하며 요약은 추정치와 운영자 확정액을 분리한다. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력은 후속 범위다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
+`vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 요청 원장은 시도 상태·내부 요청 단위·선택적 외부 요청 ID와 단가 스냅샷을 보존하고 상태별 추정 비용을 집계한다. Google Vision은 내부 호출 ID를 공식 audit correlation header로 받는다. Owner·Admin은 최초 청구 결과와 잘못된 값을 바로잡는 추가 전용 정정 리비전을 기록하며, 요약은 추정치와 최신 운영자 확정액을 분리한다. 공급자 청구서·사용량 export 자동 가져오기는 후속 범위다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
 
 정규화된 탐지 hostname은 작업공간 전체·작품별 허용 목록과 해당 작품의 수락·유효 라이선스 도메인에 차례로 대조한다. exact 규칙과 명시적 하위 도메인 포함 규칙만 사용하며, 일치한 `pending` 결과는 자동 `authorized`로 전환한다. 허용 규칙을 수정한 뒤 사용자가 소급 판정을 요청할 수 있으며 이때도 저장 시점의 `pending`만 조건부 승인하고 Outbox 이벤트를 원자적으로 기록한다. 사용자가 이미 검토한 상태는 자동·소급 판정이 덮어쓰지 않으며 규칙 축소·삭제, 라이선스 만료·취소도 과거 승인을 자동 취소하지 않는다.
 

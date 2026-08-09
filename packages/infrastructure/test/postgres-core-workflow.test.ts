@@ -2893,7 +2893,10 @@ describePostgres("PostgreSQL core rights workflow", () => {
         new MeteredDetectionProvider(
           {
             id: "integration-web-detection",
-            search: async (asset) => {
+            search: async (asset, context) => {
+              context?.onProviderRequestId?.(
+                "integration-provider-request-1",
+              );
               for await (const chunk of asset.body) {
                 providerInput.push(Buffer.from(chunk));
               }
@@ -2954,6 +2957,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     const providerCalls = await billingService.list({
       from: "2026-07-26T00:00:00.000Z",
       provider: "integration-web-detection",
+      providerRequestId: "integration-provider-request-1",
       to: "2026-07-26T23:59:59.999Z",
       workId: work.id,
       workspaceId,
@@ -2975,6 +2979,94 @@ describePostgres("PostgreSQL core rights workflow", () => {
         status: "billed",
       },
     );
+    const correctedBillingRecord = await billingService.correct(
+      workspaceId,
+      providerCalls[0].id,
+      "integration-admin",
+      "integration-correction-1",
+      {
+        amountMicros: "2300",
+        billableUnits: 2,
+        correctionReason: "공급자 청구서 수정본 반영",
+        currency: "KRW",
+        providerReference: "invoice-line-integration-1-revised",
+        status: "billed",
+      },
+    );
+    const retriedBillingCorrection = await billingService.correct(
+      workspaceId,
+      providerCalls[0].id,
+      "another-admin",
+      "integration-correction-1",
+      {
+        amountMicros: "2300",
+        billableUnits: 2,
+        correctionReason: "공급자 청구서 수정본 반영",
+        currency: "KRW",
+        providerReference: "invoice-line-integration-1-revised",
+        status: "billed",
+      },
+    );
+    const concurrentBillingCorrections = await Promise.all([
+      billingService.correct(
+        workspaceId,
+        providerCalls[0].id,
+        "integration-admin-a",
+        "integration-correction-2",
+        {
+          amountMicros: "2300",
+          billableUnits: 2,
+          correctionReason: "동시 정정 A",
+          currency: "KRW",
+          status: "billed",
+        },
+      ),
+      billingService.correct(
+        workspaceId,
+        providerCalls[0].id,
+        "integration-admin-b",
+        "integration-correction-3",
+        {
+          amountMicros: "2300",
+          billableUnits: 2,
+          correctionReason: "동시 정정 B",
+          currency: "KRW",
+          status: "billed",
+        },
+      ),
+    ]);
+    const billingHistory = await billingService.history(
+      workspaceId,
+      providerCalls[0].id,
+    );
+    const immutableBillingClient = await pool.connect();
+
+    try {
+      await immutableBillingClient.query("BEGIN");
+      await immutableBillingClient.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        [workspaceId],
+      );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_record",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_records
+            SET note = $1
+            WHERE workspace_id = $2 AND id = $3
+          `,
+          ["변경 금지", workspaceId, billingHistory[0]?.id],
+        ),
+      ).rejects.toThrow("provider billing records are immutable");
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_record",
+      );
+      await immutableBillingClient.query("COMMIT");
+    } finally {
+      immutableBillingClient.release();
+    }
     const reconciledProviderCalls = await billingService.list({
       from: "2026-07-26T00:00:00.000Z",
       provider: "integration-web-detection",
@@ -3143,12 +3235,37 @@ describePostgres("PostgreSQL core rights workflow", () => {
       billableUnits: 1,
       currency: "KRW",
       providerReference: "invoice-line-integration-1",
+      revisionNumber: 1,
       status: "billed",
+    });
+    expect(correctedBillingRecord).toMatchObject({
+      amountMicros: "2300",
+      billableUnits: 2,
+      correctionReason: "공급자 청구서 수정본 반영",
+      idempotencyKey: "integration-correction-1",
+      revisionNumber: 2,
+      status: "billed",
+      supersedesBillingRecordId: billingRecord.id,
+    });
+    expect(retriedBillingCorrection).toEqual(correctedBillingRecord);
+    expect(
+      concurrentBillingCorrections
+        .map((record) => record.revisionNumber)
+        .sort((left, right) => left - right),
+    ).toEqual([3, 4]);
+    expect(
+      billingHistory.map((record) => record.revisionNumber),
+    ).toEqual([4, 3, 2, 1]);
+    expect(billingHistory[2]).toEqual(correctedBillingRecord);
+    expect(billingHistory[3]).toEqual(billingRecord);
+    expect(providerCalls[0]).toMatchObject({
+      providerRequestId: "integration-provider-request-1",
     });
     expect(reconciledProviderCalls).toEqual([
       expect.objectContaining({
         billing: expect.objectContaining({
-          id: billingRecord.id,
+          id: billingHistory[0]?.id,
+          revisionNumber: 4,
         }),
         id: providerCalls[0].id,
       }),
@@ -3185,8 +3302,8 @@ describePostgres("PostgreSQL core rights workflow", () => {
         billing: {
           confirmedCosts: [
             {
-              amountMicros: "2200",
-              billableUnits: 1,
+              amountMicros: "2300",
+              billableUnits: 2,
               currency: "KRW",
             },
           ],

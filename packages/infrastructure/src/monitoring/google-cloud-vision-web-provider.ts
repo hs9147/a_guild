@@ -6,6 +6,7 @@ import {
   type DetectionProviderAsset,
   type DetectionProviderAssetDescriptor,
   type DetectionProviderMatch,
+  type DetectionProviderSearchContext,
 } from "@artist-guild/domain";
 import { GoogleAuth } from "google-auth-library";
 
@@ -138,6 +139,7 @@ export class GoogleCloudVisionWebProvider
 
   async search(
     asset: DetectionProviderAsset,
+    context?: DetectionProviderSearchContext,
   ): Promise<readonly DetectionProviderMatch[]> {
     if (normalizeContentType(asset.contentType) !== "image/webp") {
       throw new Error(
@@ -163,6 +165,18 @@ export class GoogleCloudVisionWebProvider
 
     if (this.quotaProject) {
       headers.set("x-goog-user-project", this.quotaProject);
+    }
+
+    const requestCorrelationId = optionalHeaderValue(
+      context?.requestCorrelationId,
+      "Google Vision 요청 상관 식별자",
+    );
+
+    if (requestCorrelationId) {
+      headers.set(
+        "x-goog-request-reason",
+        `artist-guild monitoring call ${requestCorrelationId}`,
+      );
     }
 
     const controller = new AbortController();

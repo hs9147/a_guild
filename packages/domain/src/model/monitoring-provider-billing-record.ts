@@ -8,8 +8,12 @@ import type { WorkDependencies } from "./work.js";
 
 export interface CreateMonitoringProviderBillingRecordCommand {
   callId: string;
+  correctionReason?: string;
   createdBySubject: string;
+  idempotencyKey?: string;
   input: ReconcileMonitoringProviderCallRequest;
+  revisionNumber?: number;
+  supersedesBillingRecordId?: string;
   workspaceId: string;
 }
 
@@ -42,6 +46,40 @@ export function createMonitoringProviderBillingRecord(
     "청구 대조 메모",
     2_000,
   );
+  const revisionNumber = command.revisionNumber ?? 1;
+
+  if (!Number.isSafeInteger(revisionNumber) || revisionNumber < 1) {
+    throw new DomainValidationError(
+      "청구 대조 리비전 번호는 1 이상의 정수여야 합니다.",
+    );
+  }
+
+  const correctionReason = optionalText(
+    command.correctionReason,
+    "청구 정정 사유",
+    2_000,
+  );
+  const idempotencyKey = optionalText(
+    command.idempotencyKey,
+    "청구 정정 멱등 키",
+    200,
+  );
+  const supersedesBillingRecordId = optionalText(
+    command.supersedesBillingRecordId,
+    "이전 청구 대조 식별자",
+    200,
+  );
+
+  if (
+    (revisionNumber === 1 &&
+      (correctionReason || idempotencyKey || supersedesBillingRecordId)) ||
+    (revisionNumber > 1 &&
+      (!correctionReason || !idempotencyKey || !supersedesBillingRecordId))
+  ) {
+    throw new DomainValidationError(
+      "최초 청구 대조와 정정 리비전의 감사 정보가 올바르지 않습니다.",
+    );
+  }
   const now = dependencies.clock.now().toISOString();
   const record: MonitoringProviderBillingRecordResponse = {
     billableUnits: 0,
@@ -50,9 +88,22 @@ export function createMonitoringProviderBillingRecord(
     id: dependencies.ids.next(),
     monitoringProviderCallId: callId,
     reconciledAt: now,
+    revisionNumber,
     status: command.input.status,
     workspaceId,
   };
+
+  if (correctionReason) {
+    record.correctionReason = correctionReason;
+  }
+
+  if (idempotencyKey) {
+    record.idempotencyKey = idempotencyKey;
+  }
+
+  if (supersedesBillingRecordId) {
+    record.supersedesBillingRecordId = supersedesBillingRecordId;
+  }
 
   if (providerReference) {
     record.providerReference = providerReference;

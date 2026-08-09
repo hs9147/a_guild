@@ -27,6 +27,8 @@ import {
   WorkspaceService,
   VaultService,
   type MonitoringRunQueryRepository,
+  type MonitoringProviderBillingRepository,
+  type MonitoringProviderCallRepository,
   type NotificationRepository,
   type VaultObjectStore,
   type VaultServiceOptions,
@@ -105,6 +107,8 @@ export interface AppContextOptions {
   licensePdfRenderer?: LicensePdfRenderer;
   licenseAcceptanceSecurity?: LicenseAcceptanceSecurity;
   monitoringRunQueryRepository?: MonitoringRunQueryRepository;
+  monitoringProviderBillingRepository?: MonitoringProviderBillingRepository;
+  monitoringProviderCallRepository?: MonitoringProviderCallRepository;
   notificationRepository?: NotificationRepository;
   repositories?: RepositorySet;
   vaultObjectStore?: VaultObjectStore;
@@ -138,8 +142,10 @@ export function createAppContext(
     monitoringAllowlist:
       new InMemoryMonitoringAllowlistRepository(),
     monitoringProviderBilling:
+      options.monitoringProviderBillingRepository ??
       new InMemoryMonitoringProviderBillingRepository(),
     monitoringProviderCalls:
+      options.monitoringProviderCallRepository ??
       new InMemoryMonitoringProviderCallRepository(),
     monitoringRuns: new InMemoryMonitoringRunQueryRepository(),
     notifications: new InMemoryNotificationRepository(),

@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.5 |
-| 기준일 | 2026-07-29 |
+| 문서 버전 | v1.6 |
+| 기준일 | 2026-08-08 |
 | 구현 공급자 | Google Cloud Vision Web Detection |
 | 입력 | Public Derivative bucket의 `image/webp` |
 | 인증 | Google Application Default Credentials |
@@ -39,11 +39,13 @@ sequenceDiagram
     else 대상 있음
         Worker->>Public: derivative_object_key GET stream
         Public-->>Worker: image/webp
-        Worker->>Adapter: contentType + body
+        Worker->>DB: 공급자 호출 started + 내부 call ID
+        Worker->>Adapter: contentType + body + 내부 상관 ID
         Adapter->>Adapter: 7 MiB 상한·Base64 인코딩
-        Adapter->>Vision: WEB_DETECTION + OAuth Bearer
+        Adapter->>Vision: WEB_DETECTION + OAuth Bearer + request reason
         Vision-->>Adapter: pages·full·partial·similar images
-        Adapter-->>Worker: 정규화된 match 목록
+        Adapter-->>Worker: 정규화된 match 목록 + 선택적 외부 request ID
+        Worker->>DB: 호출 succeeded/failed + 외부 request ID
         Worker->>DB: URL 중복 제거·허용 도메인 대조
         Worker->>DB: Detection 저장·Outbox
         Worker->>DB: completed 실행 완료
@@ -63,7 +65,7 @@ sequenceDiagram
 
 작업공간 ID, 작품 ID·제목, 사용자 파일명, Source Vault key, 원본 SHA-256과 파생본 object key는 adapter 요청에 전달하지 않는다. Worker는 Source Vault와 별도로 구성한 Public Derivative 객체 저장소만 모니터링 서비스에 주입한다.
 
-Google 요청 JSON은 `requests[].image.content`와 `requests[].features[]`만 포함한다. access token은 Authorization header에만 사용하고 로그나 데이터베이스에 저장하지 않는다.
+Google 요청 JSON은 `requests[].image.content`와 `requests[].features[]`만 포함한다. access token은 Authorization header에만 사용하고 로그나 데이터베이스에 저장하지 않는다. metering wrapper가 만든 내부 호출 ID는 Google의 공식 `X-Goog-Request-Reason` header로 전달해 Cloud Audit Logs와 내부 원장을 상관 분석할 수 있게 한다. 이 값은 작품·사용자 메타데이터가 아니며 공급자가 발급한 요청 ID와 구분한다. [Google Cloud system parameters](https://docs.cloud.google.com/apis/docs/system-parameters)
 
 ## 4. 응답 정규화
 
@@ -158,11 +160,13 @@ Vision API는 이미지 파일은 20MB까지 허용하지만 JSON 요청 객체�
 - 실행 기간·작품·공급자·상태 필터와 작업공간 RLS
 - 상태 수·수신·기록 건수와 종료 실행 평균시간 집계
 - 요청 전 사용량 원장 기록과 성공·실패·불확실 상태 보존
+- 내부 호출 ID의 Google 감사 상관 header와 adapter 제공 외부 요청 ID 보존
+- 최초 정산·멱등 정정 리비전·최신값 집계와 PostgreSQL 불변 trigger
 
 ## 7. 현재 한계
 
 - 최초 탐지와 주기별 재탐지는 모두 실행 ledger를 사용한다. 다음 실행 시각은 별도 컬럼이 아니라 최근 실행과 설정 주기로 계산한다.
 - 공급자 호출 성공 뒤 ledger 완료 전에 Worker가 중단되면 lease 만료 뒤 호출이 반복될 수 있다. Detection URL은 병합되지만 이 짧은 장애 구간의 공급자 비용까지 exactly-once로 만들지는 않는다.
-- 실행 이력, 요청 단위 원장, 호출 시점 단가 기반 상태별 추정 비용과 Owner·Admin의 호출별 청구 대조는 제공한다. `requestedUnits`와 추정 `amountMicros`는 내부 논리 요청량·설정 단가 추정치다. 청구 대조의 확정 금액도 운영자 입력값이며 공급자 요청 ID·청구서 export로 자동 검증되지는 않는다.
+- 실행 이력, 요청 단위 원장, 호출 시점 단가 기반 상태별 추정 비용과 Owner·Admin의 호출별 청구 대조·정정 이력을 제공한다. `requestedUnits`와 추정 `amountMicros`는 내부 논리 요청량·설정 단가 추정치다. 공급자가 공식 외부 요청 ID를 제공하는 adapter는 이를 호출 원장에 보존할 수 있다. Google Vision REST는 안정된 응답 request ID를 문서화하지 않아 현재 adapter는 내부 상관 ID만 감사 header로 보내며, 청구서 export 자동 가져오기·자동 검증은 아직 제공하지 않는다.
 - 허용 목록과 구조화 라이선스 도메인 자동 승인은 적용한다. 대규모 소급 작업의 cursor·batch 처리, 승인 취소 정책과 라이선스 변경에 따른 명시적 소급 판정은 아직 없다.
 - 실제 계정의 탐지 품질·비용 검증은 credential과 과금 승인이 필요한 운영 PoC다.

@@ -1,9 +1,11 @@
 import type {
+  CorrectMonitoringProviderCallBillingRequest,
   CreateMonitoringAllowlistEntryRequest,
   DetectionResponse,
   ListDetectionsResponse,
   ListMonitoringAllowlistEntriesResponse,
   ListMonitoringProviderCallsResponse,
+  ListMonitoringProviderBillingRecordsResponse,
   ListMonitoringRunsResponse,
   MonitoringAllowlistEntryResponse,
   MonitoringRunStatus,
@@ -89,6 +91,7 @@ const listMonitoringProviderCallsSchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
   monitoringRunId: z.string().min(1).max(200).optional(),
   provider: z.string().min(1).max(100).optional(),
+  providerRequestId: z.string().min(1).max(500).optional(),
   status: z.enum(["failed", "started", "succeeded"]).optional(),
   to: z.iso.datetime().optional(),
   workId: z.string().min(1).max(200).optional(),
@@ -114,6 +117,15 @@ const reconcileMonitoringProviderCallSchema = z.discriminatedUnion(
     }),
   ],
 );
+const correctMonitoringProviderCallBillingSchema =
+  reconcileMonitoringProviderCallSchema.and(
+    z.object({
+      correctionReason: z.string().min(1).max(2_000),
+    }),
+  );
+const idempotencyHeadersSchema = z.object({
+  "idempotency-key": z.string().min(1).max(200),
+});
 const summarizeMonitoringRunsSchema = listMonitoringRunsSchema.omit({
   limit: true,
   status: true,
@@ -161,6 +173,7 @@ export function registerMonitoringRoutes(
       limit?: number | string;
       monitoringRunId?: string;
       provider?: string;
+      providerRequestId?: string;
       status?: "failed" | "started" | "succeeded";
       to?: string;
       workId?: string;
@@ -185,6 +198,9 @@ export function registerMonitoringRoutes(
           ? { monitoringRunId: query.monitoringRunId }
           : {}),
         ...(query.provider ? { provider: query.provider } : {}),
+        ...(query.providerRequestId
+          ? { providerRequestId: query.providerRequestId }
+          : {}),
         ...(query.status ? { status: query.status } : {}),
         ...(query.to ? { to: query.to } : {}),
         ...(query.workId ? { workId: query.workId } : {}),
@@ -237,6 +253,61 @@ export function registerMonitoringRoutes(
         callId,
         subject,
         reconciliation,
+      );
+    },
+  );
+
+  app.get<{
+    Params: { callId: string };
+  }>(
+    "/v1/monitoring/provider-calls/:callId/billing",
+    async (
+      request,
+    ): Promise<ListMonitoringProviderBillingRecordsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { callId } = monitoringProviderCallParamsSchema.parse(
+        request.params,
+      );
+      const items =
+        await context.monitoringProviderBillingService.history(
+          workspaceId,
+          callId,
+        );
+
+      return { items };
+    },
+  );
+
+  app.post<{
+    Body: CorrectMonitoringProviderCallBillingRequest;
+    Headers: { "idempotency-key": string };
+    Params: { callId: string };
+  }>(
+    "/v1/monitoring/provider-calls/:callId/billing/corrections",
+    async (request) => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "manage_billing",
+        );
+      const { callId } = monitoringProviderCallParamsSchema.parse(
+        request.params,
+      );
+      const headers = idempotencyHeadersSchema.parse(request.headers);
+      const input = correctMonitoringProviderCallBillingSchema.parse(
+        request.body,
+      ) as CorrectMonitoringProviderCallBillingRequest;
+
+      return context.monitoringProviderBillingService.correct(
+        workspaceId,
+        callId,
+        subject,
+        headers["idempotency-key"],
+        input,
       );
     },
   );

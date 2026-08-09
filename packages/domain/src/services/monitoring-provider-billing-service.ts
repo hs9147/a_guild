@@ -1,4 +1,5 @@
 import type {
+  CorrectMonitoringProviderCallBillingRequest,
   MonitoringProviderBillingRecordResponse,
   MonitoringProviderCallResponse,
   ReconcileMonitoringProviderCallRequest,
@@ -10,6 +11,7 @@ import {
   DomainValidationError,
 } from "../errors.js";
 import { createMonitoringProviderBillingRecord } from "../model/monitoring-provider-billing-record.js";
+import { normalizeMonitoringProviderRequestId } from "../model/monitoring-provider-call.js";
 import type { WorkDependencies } from "../model/work.js";
 import type { MonitoringProviderBillingRepository } from "../ports/monitoring-provider-billing-repository.js";
 import type {
@@ -22,6 +24,7 @@ export interface ListMonitoringProviderCallsInput {
   limit?: number;
   monitoringRunId?: string;
   provider?: string;
+  providerRequestId?: string;
   status?: FindMonitoringProviderCallsInput["status"];
   to?: string;
   workId?: string;
@@ -103,6 +106,84 @@ export class MonitoringProviderBillingService {
 
     return saved.record;
   }
+
+  async history(
+    workspaceId: string,
+    callId: string,
+  ): Promise<MonitoringProviderBillingRecordResponse[]> {
+    const normalizedWorkspaceId = required(
+      workspaceId,
+      "작업공간 식별자",
+    );
+    const normalizedCallId = required(
+      callId,
+      "공급자 호출 식별자",
+    );
+    const call = await this.calls.findById(
+      normalizedWorkspaceId,
+      normalizedCallId,
+    );
+
+    if (!call) {
+      throw new DomainNotFoundError(
+        "청구 이력을 조회할 공급자 호출을 찾을 수 없습니다.",
+      );
+    }
+
+    return this.billing.findAllByCallId(
+      normalizedWorkspaceId,
+      normalizedCallId,
+    );
+  }
+
+  async correct(
+    workspaceId: string,
+    callId: string,
+    createdBySubject: string,
+    idempotencyKey: string,
+    input: CorrectMonitoringProviderCallBillingRequest,
+  ): Promise<MonitoringProviderBillingRecordResponse> {
+    const history = await this.history(workspaceId, callId);
+    const current = history[0];
+
+    if (!current) {
+      throw new DomainConflictError(
+        "최초 청구 대조를 기록한 뒤 정정할 수 있습니다.",
+      );
+    }
+
+    const { correctionReason, ...reconciliation } = input;
+    const candidate = createMonitoringProviderBillingRecord(
+      {
+        callId,
+        correctionReason: required(
+          correctionReason,
+          "청구 정정 사유",
+          2_000,
+        ),
+        createdBySubject,
+        idempotencyKey: required(
+          idempotencyKey,
+          "청구 정정 멱등 키",
+          200,
+        ),
+        input: reconciliation,
+        revisionNumber: current.revisionNumber + 1,
+        supersedesBillingRecordId: current.id,
+        workspaceId,
+      },
+      this.dependencies,
+    );
+    const saved = await this.billing.appendCorrection(candidate);
+
+    if (!saved.created && !sameCorrection(saved.record, candidate)) {
+      throw new DomainConflictError(
+        "같은 멱등 키로 다른 청구 정정 요청이 이미 기록되었습니다.",
+      );
+    }
+
+    return saved.record;
+  }
 }
 
 function normalizeListInput(
@@ -139,6 +220,13 @@ function normalizeListInput(
     ...(input.provider?.trim()
       ? { provider: input.provider.trim() }
       : {}),
+    ...(input.providerRequestId?.trim()
+      ? {
+          providerRequestId: normalizeMonitoringProviderRequestId(
+            input.providerRequestId,
+          ),
+        }
+      : {}),
     ...(input.status ? { status: input.status } : {}),
     to,
     ...(input.workId?.trim() ? { workId: input.workId.trim() } : {}),
@@ -162,11 +250,32 @@ function sameReconciliation(
   );
 }
 
-function required(value: string, label: string): string {
+function sameCorrection(
+  left: MonitoringProviderBillingRecordResponse,
+  right: MonitoringProviderBillingRecordResponse,
+): boolean {
+  return (
+    sameReconciliation(left, right) &&
+    left.correctionReason === right.correctionReason &&
+    left.idempotencyKey === right.idempotencyKey
+  );
+}
+
+function required(
+  value: string,
+  label: string,
+  maximumLength = Number.POSITIVE_INFINITY,
+): string {
   const normalized = value.trim();
 
   if (!normalized) {
     throw new DomainValidationError(`${label}가 필요합니다.`);
+  }
+
+  if (normalized.length > maximumLength) {
+    throw new DomainValidationError(
+      `${label}는 ${maximumLength}자 이하여야 합니다.`,
+    );
   }
 
   return normalized;

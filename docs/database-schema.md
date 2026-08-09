@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.18 |
+| 문서 버전 | v1.19 |
 | 기준일 | 2026-08-08 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
@@ -27,8 +27,8 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `work_metadata_revisions` | 작품 메타데이터 추가 전용 이력 | 리비전별 제목·설명·창작/공개 시각·URL과 변경 주체·시각 |
 | `vault_files` | 파일 버전·무결성 | source·파생본 key와 hash, 선언·판별 MIME, 처리 상태 |
 | `monitoring_runs` | 탐지 실행 ledger | 공급자·트리거·멱등 키, 실행 결과와 재시도 횟수 |
-| `monitoring_provider_calls` | 공급자 요청 단위 원장 | 실행별 요청 상태·논리 단위·단가 스냅샷·시작과 종료 시각 |
-| `monitoring_provider_billing_records` | 공급자 청구 대조 원장 | 호출별 청구 여부·확정 단위·금액·근거·수행 주체 |
+| `monitoring_provider_calls` | 공급자 요청 단위 원장 | 실행별 요청 상태·외부 요청 ID·논리 단위·단가 스냅샷·시작과 종료 시각 |
+| `monitoring_provider_billing_records` | 공급자 청구 대조 원장 | 호출별 추가 전용 대조·정정 리비전, 확정 단위·금액·근거·수행 주체 |
 | `monitoring_allowlist_entries` | 정상 사용 허용 규칙 | 작업공간·작품 범위 도메인과 하위 도메인 정책 |
 | `licenses` | 라이선스 계약 스냅샷 | 구매자·기간·상태·구조화 조건·수행 주체 |
 | `license_templates` | 재사용 라이선스 조건 | 현재 이름·조건·도메인·기본 이용 기간과 생성 출처 |
@@ -611,11 +611,12 @@ erDiagram
 | `unit_price_micros` | `bigint` | 가능 | 논리 단위당 마이크로 통화 단가 |
 | `status` | `text` | 불가 | `started`, `succeeded`, `failed` |
 | `error_code` | `text` | 가능 | 실패 시 제한 오류 코드 |
+| `provider_request_id` | `text` | 가능 | adapter가 제공한 외부 공급자 요청 식별자, 최대 500자 |
 | `started_at` | `timestamptz` | 불가 | 요청 시도 시작 시각 |
 | `finished_at` | `timestamptz` | 가능 | 성공·실패 종료 시각 |
 | `updated_at` | `timestamptz` | 불가 | 마지막 상태 변경 시각 |
 
-요청 원장을 먼저 저장하지 못하면 공급자 adapter를 호출하지 않는다. 응답 전에 Worker가 중단된 `started` 행은 결과와 과금 여부가 불확실한 시도로 보존한다. 단가 세 필드는 모두 있거나 모두 없어야 하며, 호출 시점 설정을 스냅샷으로 보존한다. `requested_units × unit_price_micros`는 추정치이고 공급자 청구 확정값으로 해석하지 않는다. 작품·실행 외래 키, 상태·단가 조합 CHECK, 작업공간 RLS와 최근 요청·실행별 인덱스를 적용한다.
+요청 원장을 먼저 저장하지 못하면 공급자 adapter를 호출하지 않는다. 응답 전에 Worker가 중단된 `started` 행은 결과와 과금 여부가 불확실한 시도로 보존한다. 단가 세 필드는 모두 있거나 모두 없어야 하며, 호출 시점 설정을 스냅샷으로 보존한다. `requested_units × unit_price_micros`는 추정치이고 공급자 청구 확정값으로 해석하지 않는다. 작품·실행 외래 키, 상태·단가 조합 CHECK, 작업공간 RLS와 최근 요청·실행별 인덱스를 적용한다. 외부 요청 ID에는 `(workspace_id, provider, provider_request_id)` 부분 인덱스를 두되 공급자별 유일성을 가정하지 않는다.
 
 ### 3.6.2 `monitoring_provider_billing_records`
 
@@ -631,10 +632,14 @@ erDiagram
 | `currency` | `text` | 가능 | `billed`일 때 통화 |
 | `note` | `text` | 가능 | 대조 근거 메모 |
 | `reconciled_at` | `timestamptz` | 불가 | 대조 시각 |
+| `revision_number` | `integer` | 불가 | 호출별 1부터 증가하는 대조 리비전 |
+| `supersedes_billing_record_id` | `text` | 가능 | 정정 전 최신 대조 레코드, 최초 리비전은 없음 |
+| `correction_reason` | `text` | 가능 | 정정 사유, 정정 리비전은 필수 |
+| `idempotency_key` | `text` | 가능 | 정정 요청 멱등 키, 정정 리비전은 필수 |
 | `created_by_subject` | `text` | 불가 | 대조를 기록한 OIDC subject |
 | `created_at` | `timestamptz` | 불가 | 생성 시각 |
 
-`(workspace_id, monitoring_provider_call_id)` 유일 제약으로 호출당 하나의 결과만 허용한다. `billed`는 통화·금액이 필요하고 `not_billed`는 단위 0이며 통화·금액이 없어야 한다. 기존 값과 다른 재대조는 애플리케이션에서 충돌로 거부하며 수정·삭제 API는 제공하지 않는다. 공급자 호출 복합 외래 키와 작업공간 RLS를 적용한다.
+`(workspace_id, monitoring_provider_call_id, revision_number)`가 호출별 리비전을 유일하게 유지한다. 최초 행은 리비전 1이고 supersession·정정·멱등 값이 없어야 한다. 이후 행은 직전 최신 행을 `supersedes_billing_record_id`로 참조하고 정정 사유와 멱등 키를 반드시 보존한다. insert guard trigger가 건너뛴 번호나 과거 행을 가리키는 체인을 거부하며 UPDATE trigger는 모든 대조 행 변경을 차단한다. `billed`는 통화·금액이 필요하고 `not_billed`는 단위 0이며 통화·금액이 없어야 한다. 최신 리비전 인덱스, 공급자 호출·이전 대조 복합 외래 키와 작업공간 RLS를 적용한다.
 
 ### 3.7 `monitoring_allowlist_entries`
 
@@ -1165,6 +1170,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 33 | `033_notifications` | 사용자 알림 설정, 멱등 만료 알림·채널 전달 ledger, lease·불변 trigger·RLS와 Outbox aggregate |
 | 34 | `034_license_renewals` | 기존 루트 백필, 자기 참조 갱신 체인·연속 리비전·불변 식별자 제약과 인덱스 |
 | 35 | `035_license_acceptance_sessions` | 구매자 제한 토큰 해시·발급본·클릭랩 증적, 터미널 불변 trigger·RLS·활성 세션 유일성 |
+| 36 | `036_monitoring_provider_billing_corrections` | 외부 요청 ID, 추가 전용 청구 정정 리비전·연속 체인·불변 trigger |
 
 실행 방식:
 

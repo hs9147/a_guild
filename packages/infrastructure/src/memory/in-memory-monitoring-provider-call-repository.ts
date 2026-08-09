@@ -24,6 +24,8 @@ export class InMemoryMonitoringProviderCallRepository
           call.startedAt <= input.to &&
           (!input.workId || call.workId === input.workId) &&
           (!input.provider || call.provider === input.provider) &&
+          (!input.providerRequestId ||
+            call.providerRequestId === input.providerRequestId) &&
           (!input.status || call.status === input.status) &&
           (!input.monitoringRunId ||
             call.monitoringRunId === input.monitoringRunId),

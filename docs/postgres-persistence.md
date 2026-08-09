@@ -109,6 +109,7 @@ flowchart LR
 33. `033_notifications`: 사용자 알림 설정, 멱등 만료 알림·채널 전달 원장, claim lease·불변 trigger·RLS와 Outbox aggregate
 34. `034_license_renewals`: 기존 계약 루트 백필, 갱신 자기 참조·연속 리비전·체인 식별자 불변 제약
 35. `035_license_acceptance_sessions`: 제한 토큰 해시, 발급본·클릭랩 증적, 활성 세션 유일성·전이 trigger·RLS
+36. `036_monitoring_provider_billing_corrections`: 외부 공급자 요청 ID와 추가 전용 청구 정정 리비전·연속 체인·불변 trigger
 
 ## 로컬 실행
 

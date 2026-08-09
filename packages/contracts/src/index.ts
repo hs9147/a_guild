@@ -758,19 +758,32 @@ export type ReconcileMonitoringProviderCallRequest =
       status: "not_billed";
     };
 
+export type CorrectMonitoringProviderCallBillingRequest =
+  ReconcileMonitoringProviderCallRequest & {
+    correctionReason: string;
+  };
+
 export interface MonitoringProviderBillingRecordResponse {
   amountMicros?: string;
   billableUnits: number;
+  correctionReason?: string;
   createdAt: string;
   createdBySubject: string;
   currency?: string;
   id: string;
+  idempotencyKey?: string;
   monitoringProviderCallId: string;
   note?: string;
   providerReference?: string;
   reconciledAt: string;
+  revisionNumber: number;
   status: MonitoringProviderBillingStatus;
+  supersedesBillingRecordId?: string;
   workspaceId: string;
+}
+
+export interface ListMonitoringProviderBillingRecordsResponse {
+  items: MonitoringProviderBillingRecordResponse[];
 }
 
 export interface MonitoringProviderConfirmedCost {
@@ -797,6 +810,7 @@ export interface MonitoringProviderCallResponse {
   monitoringRunId: string;
   pricingVersion?: string;
   provider: string;
+  providerRequestId?: string;
   requestedUnits: number;
   startedAt: string;
   status: MonitoringProviderCallStatus;

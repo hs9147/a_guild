@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.44 |
+| 문서 버전 | v0.45 |
 | 기준일 | 2026-08-08 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
@@ -16,17 +16,19 @@
 
 `DATABASE_URL`을 설정하면 PostgreSQL에 작품 생성 주체·사용자 창작/공개 시각·공개 URL과 추가 전용 메타데이터 리비전, Vault·라이선스 갱신 체인·발급 문서·구매자 클릭랩 증적·알림 설정·인앱/이메일 전달 원장·캡처·사용자 증거 첨부·대응 문서 리비전·발송/수신·증거 패키지·작업공간 삭제 원장이 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. 작품 출처 이력은 JSON·CSV·PDF 증거 패키지에 포함된다. 라이선스 PDF는 발급 시점의 라이선스·작품 스냅샷, 렌더러 버전과 SHA-256을 고정하고 다운로드마다 동일 출력인지 검증한다. 구매자 제한 세션은 원문 토큰 대신 해시를 저장하고 정확한 `issued` 스냅샷·동의 버전·서명자·시각·요청 환경의 증적 해시와 라이선스 수락을 원자 저장한다. 작업공간 삭제는 Owner 확인과 7일 유예, 계약·증거 보존 예외를 적용하고 저장소별 객체 삭제를 재시작 가능한 원장으로 처리한다. 사건 대응은 초안과 승인 리비전을 보존하고, 승인 리비전만 멱등 발송 경계에 전달하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 기록한다. 알림 이메일은 HTTPS JSON 공급자를 명시적으로 설정한 경우에만 Worker가 전달한다. 사건에서는 이 기록까지 HMAC 서명된 불변 manifest와 JSON·CSV·A4 PDF로 내려받는다. 자동 브라우저 screenshot, 대응 연락 실제 공급자 어댑터와 외부 전자서명 공급자 연동은 아직 구현되지 않았다.
 
+모니터링 공급자 호출은 adapter가 보고한 외부 요청 ID를 성공·실패 원장에 보존할 수 있고, Google Vision에는 내부 호출 ID를 감사 상관 header로 전달한다. 최초 청구 대조는 리비전 1로 고정하며 잘못된 값은 멱등 키·정정 사유·수행자·직전 레코드를 가진 추가 전용 리비전으로만 바로잡는다. 호출 목록과 비용 요약은 최신 리비전만 현재값으로 사용하고 전체 과거값은 별도 이력 API로 조회한다.
+
 ### 1.1 구현 규모
 
 | 항목 | 현재 수량 |
 | --- | ---: |
 | 실행 애플리케이션 | 6개: Web, API, Worker, Scheduler, PDF Sandbox, Image Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
-| HTTP API | 84개: 구매자 제한 라이선스 수락 5개 포함 |
+| HTTP API | 86개: 공급자 청구 이력·정정 2개 포함 |
 | 도메인 모델 모듈 | 20개: LicenseAcceptanceSession 포함 |
 | PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Notification·Capture·Evidence·Delivery·Deletion·Outbox·Inbox 33개 + 마이그레이션 이력 1개 |
-| 마이그레이션 | 35개 |
-| 기본 자동 테스트 | 251개 통과 |
+| 마이그레이션 | 36개 |
+| 기본 자동 테스트 | 252개 통과 |
 | PostgreSQL 통합 테스트 | 누적 DB·새 DB 각각 19개 통과 |
 
 ## 2. 구현 범위
@@ -151,6 +153,8 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `GET` | `/v1/monitoring/runs/summary` | 완료 | 상태 수·처리량·평균 실행시간 |
 | `GET` | `/v1/monitoring/provider-calls` | 완료 | 호출·단가 스냅샷·청구 대조 상태 조회 |
 | `PUT` | `/v1/monitoring/provider-calls/{callId}/billing` | 완료 | Owner·Admin 불변 청구 대조 |
+| `GET` | `/v1/monitoring/provider-calls/{callId}/billing` | 완료 | 최신순 청구 대조·정정 감사 이력 |
+| `POST` | `/v1/monitoring/provider-calls/{callId}/billing/corrections` | 완료 | `Idempotency-Key` 기반 추가 전용 정정 리비전 |
 | `GET` | `/v1/cases` | 완료 | 사건과 타임라인 목록 |
 | `GET` | `/v1/cases/{caseId}` | 완료 | 작업공간 격리된 단일 사건·전체 타임라인 상세 |
 | `POST` | `/v1/cases` | 완료 | 의심 탐지를 사건으로 전환 |
@@ -283,9 +287,9 @@ flowchart LR
 | 검증 | 결과 | 포함 범위 |
 | --- | --- | --- |
 | `pnpm typecheck` | 통과 | 전체 9개 workspace 프로젝트 |
-| `pnpm test` | 251개 통과 | 기존 전체 범위와 구매자 제한 수락·라이선스 갱신·알림 해소·탐지 소급 판정·이메일 retry·공급자 보안 계약 |
+| `pnpm test` | 252개 통과 | 기존 전체 범위와 공급자 요청 상관 ID·청구 정정 이력·구매자 제한 수락·라이선스 갱신·알림 해소·탐지 소급 판정·이메일 retry |
 | `pnpm build` | 통과 | Next.js 프로덕션 빌드와 전체 TypeScript 빌드 |
-| `pnpm test:postgres` | 누적 DB·새 DB 각각 19개 통과 | 기존 전체 범위와 migration 035, 구매자 수락 동시성·증적 불변성·Outbox·RLS |
+| `pnpm test:postgres` | 누적 DB·새 DB 각각 19개 통과 | 기존 전체 범위와 migration 036, 요청 ID round trip·청구 정정 supersession·최신값 집계·구매자 수락·RLS |
 | API 스모크 테스트 | 통과 | 생성·활성화·탐지·실행 요약·판정·사건·상태 |
 | 재시작 영속성 | 통과 | API 재시작 후 작품·탐지·사건·타임라인 재조회 |
 
@@ -363,7 +367,7 @@ PostgreSQL 업무 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 
 
 무결성과 magic bytes를 통과하면 `quarantined`, ClamAV까지 통과하면 `verified`다. 허용된 PNG·JPEG·정적·Animated WebP·Classic TIFF·PSD·PDF는 제한 구조 preflight까지 통과하면 `validated`다. 새 이벤트와 기존 verified 이벤트 backfill은 같은 Inbox 임대를 공유한다. PDF는 설정에 따라 전용 container 또는 로컬 자식 프로세스에서 검사한다. 검증된 source는 checksum을 확인해 불변 key로 승격하며 JPEG·PNG·WebP·TIFF 첫 이미지, PDF 첫 페이지와 8-bit RGB·Gray·Indexed PSD composite는 인증된 이미지 sandbox에서 메타데이터 없는 최대 2,048px WebP로 재인코딩한 뒤 `available`로 전환한다. 운영 환경은 이미지 서비스가 없으면 publication handler를 구성하지 않는 fail-closed 정책이고, 비운영 환경의 로컬 Sharp fallback은 raster만 처리한다. renderer 정책 밖의 정상 PSD는 source 승격 뒤 `validated`에 머문다. 스캐너·객체 스트림·sandbox·파생본 처리 장애는 처리 전 상태를 보존하고 receipt를 실패 처리한다.
 
-Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, `work.activated` 또는 주기 SQS 작업이 활성 작품의 최신 WebP 파생본을 Public Derivative bucket에서 읽어 Web Detection에 전달한다. 원본 key·해시·파일명과 테넌트 메타데이터는 공급자 요청에 포함하지 않는다. 결과는 page·image URL을 `exact`, `partial`, `similar`로 정규화하고 기존 PostgreSQL Detection·Outbox 경계로 저장한다. 모든 경로는 실행 ledger에 `running`, `completed`, `skipped`, `failed`와 시도 횟수를 남기며 완료 멱등 키와 유효 lease의 중복 실행을 차단한다. 공급자 요청 전에는 별도 원장에 단위와 `started`를 먼저 저장하고 `succeeded` 또는 `failed`로 닫아 재시도별 요청을 보존한다. 선택적 단가 버전·통화·마이크로 단가도 호출 시점에 고정하며, 요약은 상태별 추정 금액과 단가가 없던 요청 단위를 분리한다. 읽기 권한 사용자는 호출과 대조 상태를 조회하고 Owner·Admin은 호출당 하나의 `billed` 또는 `not_billed` 결과를 기록할 수 있다. 요약의 통화별 운영자 확정 비용은 설정 단가 추정치와 분리된다. 작업공간 전역 또는 작품별 허용 도메인이 exact·명시적 하위 도메인 규칙에 맞으면 `pending` 결과만 `authorized`로 자동 판정한다. 규칙 수정 뒤 명시적으로 소급 판정을 실행할 수 있고 저장 시점의 `pending` 조건과 Outbox 기록을 원자적으로 처리해 기존 사용자 판정을 덮어쓰지 않는다.
+Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, `work.activated` 또는 주기 SQS 작업이 활성 작품의 최신 WebP 파생본을 Public Derivative bucket에서 읽어 Web Detection에 전달한다. 원본 key·해시·파일명과 테넌트 메타데이터는 공급자 요청에 포함하지 않는다. 결과는 page·image URL을 `exact`, `partial`, `similar`로 정규화하고 기존 PostgreSQL Detection·Outbox 경계로 저장한다. 모든 경로는 실행 ledger에 `running`, `completed`, `skipped`, `failed`와 시도 횟수를 남기며 완료 멱등 키와 유효 lease의 중복 실행을 차단한다. 공급자 요청 전에는 별도 원장에 단위와 `started`를 먼저 저장하고 `succeeded` 또는 `failed`로 닫아 재시도별 요청을 보존한다. adapter가 공식 외부 요청 ID를 제공하면 호출 행에 저장하고 Google Vision에는 내부 호출 ID를 감사 상관 header로 전달한다. 선택적 단가 버전·통화·마이크로 단가도 호출 시점에 고정하며, 요약은 상태별 추정 금액과 단가가 없던 요청 단위를 분리한다. 읽기 권한 사용자는 호출과 대조 이력을 조회하고 Owner·Admin은 최초 `billed`/`not_billed`와 멱등 정정 리비전을 추가할 수 있다. 과거 행은 불변이고 호출 목록·요약은 최신 리비전만 현재 확정값으로 반영한다. 작업공간 전역 또는 작품별 허용 도메인이 exact·명시적 하위 도메인 규칙에 맞으면 `pending` 결과만 `authorized`로 자동 판정한다. 규칙 수정 뒤 명시적으로 소급 판정을 실행할 수 있고 저장 시점의 `pending` 조건과 Outbox 기록을 원자적으로 처리해 기존 사용자 판정을 덮어쓰지 않는다.
 
 ### UI
 
@@ -373,7 +377,7 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 
 다음 구현 공백을 우선순위대로 정리한다.
 
-1. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력
+1. 공급자별 청구서·사용량 export 자동 가져오기와 요청 ID 기반 대조 추천
 2. 격리 브라우저 screenshot과 첨부 원본 승인 다운로드
 3. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
 4. 삭제 due worker·보존 만료 파기와 추가 업무 handler·운영 자동화

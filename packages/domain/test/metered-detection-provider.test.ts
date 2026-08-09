@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  DetectionProviderCallError,
   DomainValidationError,
   MeteredDetectionProvider,
   type MonitoringProviderCallRecord,
@@ -31,12 +32,15 @@ describe("MeteredDetectionProvider", () => {
       records.set(callId, completed);
       return completed;
     });
-    const search = vi.fn(async () => [
-      {
-        matchType: "exact" as const,
-        sourceUrl: "https://example.test/copy",
-      },
-    ]);
+    const search = vi.fn(async (_asset, context) => {
+      context?.onProviderRequestId?.(" provider-request-42 ");
+      return [
+        {
+          matchType: "exact" as const,
+          sourceUrl: "https://example.test/copy",
+        },
+      ];
+    });
     const provider = new MeteredDetectionProvider(
       {
         id: "provider-1",
@@ -91,6 +95,7 @@ describe("MeteredDetectionProvider", () => {
       "call-1",
       {
         finishedAt: "2026-07-29T00:00:01.000Z",
+        providerRequestId: "provider-request-42",
         status: "succeeded",
         updatedAt: "2026-07-29T00:00:01.000Z",
       },
@@ -98,7 +103,10 @@ describe("MeteredDetectionProvider", () => {
   });
 
   it("records a bounded failure without swallowing the provider error", async () => {
-    const failure = new Error("provider unavailable");
+    const failure = new DetectionProviderCallError(
+      "provider unavailable",
+      { providerRequestId: "failed-request-7" },
+    );
     const finish = vi.fn(async (
       _workspaceId: string,
       _callId: string,
@@ -155,6 +163,7 @@ describe("MeteredDetectionProvider", () => {
       {
         errorCode: "provider_call_failed",
         finishedAt: "2026-07-29T00:00:01.000Z",
+        providerRequestId: "failed-request-7",
         status: "failed",
         updatedAt: "2026-07-29T00:00:01.000Z",
       },
