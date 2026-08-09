@@ -1401,6 +1401,20 @@ describePostgres("PostgreSQL core rights workflow", () => {
             httpStatus: 200,
           }),
         },
+        browserScreenshotProvider: {
+          capture: async (sourceUrl) => ({
+            browserRenderer: "playwright-chromium-test-v1",
+            bytes: Uint8Array.from([
+              0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a,
+              0x0a, 1,
+            ]),
+            contentType: "image/png",
+            finalUrl: sourceUrl,
+            httpStatus: 200,
+            screenshotHeight: 900,
+            screenshotWidth: 1440,
+          }),
+        },
       },
     );
     const work = await works.create({
@@ -1434,8 +1448,19 @@ describePostgres("PostgreSQL core rights workflow", () => {
       rightsCase.id,
       "capture-artist",
     );
+    const browserRequest = await captureService.request(
+      workspaceId,
+      rightsCase.id,
+      "capture-artist",
+      undefined,
+      "browser_screenshot",
+    );
     now = new Date("2026-08-01T00:01:00.000Z");
     const captured = await captureService.execute(workspaceId, first.id);
+    const browserCaptured = await captureService.execute(
+      workspaceId,
+      browserRequest.id,
+    );
     const listed = await captureService.list(workspaceId, rightsCase.id);
     const events = await pool.query<{ event_type: string }>(
       `
@@ -1448,12 +1473,21 @@ describePostgres("PostgreSQL core rights workflow", () => {
     );
 
     expect(second.versionNumber).toBe(2);
+    expect(browserRequest.versionNumber).toBe(3);
     expect(captured).toMatchObject({
       status: "captured",
       versionNumber: 1,
     });
     expect(captured).not.toHaveProperty("objectKey");
-    expect(listed).toHaveLength(2);
+    expect(browserCaptured).toMatchObject({
+      browserRenderer: "playwright-chromium-test-v1",
+      captureType: "browser_screenshot",
+      contentType: "image/png",
+      screenshotHeight: 900,
+      screenshotWidth: 1440,
+      status: "captured",
+    });
+    expect(listed).toHaveLength(3);
     expect(events.rows.map((row) => row.event_type)).toEqual([
       "case.capture.requested",
       "case.capture.completed",
@@ -1464,6 +1498,12 @@ describePostgres("PostgreSQL core rights workflow", () => {
         [captured.id],
       ),
     ).rejects.toThrow("case capture terminal record is immutable");
+    await expect(
+      pool.query(
+        "UPDATE case_captures SET capture_type = 'browser_screenshot' WHERE id = $1",
+        [second.id],
+      ),
+    ).rejects.toThrow("case capture request metadata is immutable");
 
     const role = await pool.query<{ rolsuper: boolean }>(
       "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",

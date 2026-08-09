@@ -42,7 +42,7 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `detections` | 탐지 결과 | 발견 URL, 공급자 정보, 판정, 반복 발견 정보 |
 | `rights_cases` | 권리 사건 | 연결 작품·탐지, 사건 상태, 대상 URL |
 | `case_timeline_events` | 사건 변경 이력 | 생성·상태 변경 이벤트와 메모 |
-| `case_captures` | 공개 URL 응답 스냅샷 | URL별 버전, 성공 무결성·저장 위치 또는 실패 결과 |
+| `case_captures` | 공개 URL HTTP·browser 캡처 | URL별 버전·유형, 성공 무결성·렌더링 메타데이터·저장 위치 또는 실패 결과 |
 | `case_evidence_attachments` | 사용자 제출 사건 증거 | 사건별 버전, 격리·검사·불변 저장 메타데이터 |
 | `case_responses` | 사건 대응 문서 승인 원장 | 유형, 현재 리비전, 상태, 승인 리비전·주체·시각 |
 | `case_response_revisions` | 대응 문서 추가 전용 이력 | 수신처·제목·본문과 작성 주체·시각 |
@@ -323,9 +323,13 @@ erDiagram
         text id PK
         text workspace_id
         text case_id FK
+        text capture_type
         text source_url
         integer version_number
         text status
+        text browser_renderer
+        integer screenshot_height
+        integer screenshot_width
         text final_url
         text content_type
         bigint size_bytes
@@ -833,11 +837,14 @@ erDiagram
 | `id` | `text` | 불가 | 캡처 요청 식별자, 기본 키 |
 | `workspace_id` | `text` | 불가 | 작업공간 식별자 |
 | `case_id` | `text` | 불가 | 캡처 대상 사건 |
+| `capture_type` | `text` | 불가 | `http_snapshot` 또는 `browser_screenshot` |
 | `source_url` | `text` | 불가 | fragment를 제거한 HTTP·HTTPS 대상 URL |
 | `version_number` | `integer` | 불가 | 같은 사건·URL 안에서 1부터 증가하는 버전 |
 | `status` | `text` | 불가 | `requested`, `captured`, `failed` |
 | `requested_by_subject` | `text` | 불가 | 요청한 인증 주체 |
 | `requested_at` | `timestamptz` | 불가 | 요청 시각 |
+| `browser_renderer` | `text` | 가능 | 성공 PNG를 생성한 renderer ID, 최대 200자 |
+| `screenshot_height`, `screenshot_width` | `integer` | 가능 | 성공 PNG의 양의 CSS pixel 크기 |
 | `final_url` | `text` | 가능 | 리디렉션을 모두 적용한 성공 URL |
 | `http_status` | `integer` | 가능 | 성공한 2xx 상태 |
 | `content_type` | `text` | 가능 | 허용된 응답 media type |
@@ -849,9 +856,9 @@ erDiagram
 | `error_code`, `error_message` | `text` | 가능 | 예상된 수집 실패 코드와 안전한 설명 |
 | `updated_at` | `timestamptz` | 불가 | 마지막 허용 전이 시각 |
 
-`(workspace_id, case_id, source_url, version_number)` 유일 제약과 transaction advisory lock이 동시 요청의 버전 순서를 보장한다. 상태별 CHECK는 대기 행에 결과가 없고, 성공 행에는 최종 URL·2xx·형식·크기·해시·object key·시각이 모두 있으며, 실패 행에는 성공 자료 대신 오류와 완료 시각만 있도록 강제한다.
+`(workspace_id, case_id, source_url, version_number)` 유일 제약과 transaction advisory lock이 유형과 관계없이 동시 요청의 URL 버전 순서를 보장한다. 상태별 CHECK는 대기 행에 결과가 없고, 성공 행에는 최종 URL·2xx·형식·크기·해시·object key·시각이 모두 있으며, 실패 행에는 성공 자료 대신 오류와 완료 시각만 있도록 강제한다. 유형 shape CHECK는 성공한 browser screenshot에 `image/png`·renderer·양의 dimensions가 모두 있고 HTTP snapshot에는 browser metadata가 없도록 강제한다.
 
-trigger는 요청 식별 정보 변경과 종결 행의 UPDATE를 거부하며 `requested → captured|failed`만 허용한다. 사건 복합 외래 키, 사건별 최신 요청 인덱스와 작업공간 RLS를 적용한다. 요청·종결 상태와 각 Outbox 이벤트는 같은 트랜잭션에 저장한다.
+trigger는 capture type을 포함한 요청 식별 정보 변경과 종결 행의 UPDATE를 거부하며 `requested → captured|failed`만 허용한다. 사건 복합 외래 키, 사건별 최신 요청·유형 인덱스와 작업공간 RLS를 적용한다. 요청·종결 상태와 각 Outbox 이벤트는 같은 트랜잭션에 저장한다.
 
 ### 3.11 `case_evidence_attachments`
 
@@ -1171,6 +1178,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 34 | `034_license_renewals` | 기존 루트 백필, 자기 참조 갱신 체인·연속 리비전·불변 식별자 제약과 인덱스 |
 | 35 | `035_license_acceptance_sessions` | 구매자 제한 토큰 해시·발급본·클릭랩 증적, 터미널 불변 trigger·RLS·활성 세션 유일성 |
 | 36 | `036_monitoring_provider_billing_corrections` | 외부 요청 ID, 추가 전용 청구 정정 리비전·연속 체인·불변 trigger |
+| 37 | `037_case_capture_types` | HTTP·browser capture type, renderer·dimensions shape 제약, 유형 조회 인덱스와 불변 trigger |
 
 실행 방식:
 

@@ -48,6 +48,8 @@ export const LICENSE_ACCEPTANCE_SESSIONS_MIGRATION_ID =
   "035_license_acceptance_sessions";
 export const MONITORING_PROVIDER_BILLING_CORRECTIONS_MIGRATION_ID =
   "036_monitoring_provider_billing_corrections";
+export const CASE_CAPTURE_TYPES_MIGRATION_ID =
+  "037_case_capture_types";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -3261,4 +3263,74 @@ $$;
 CREATE TRIGGER monitoring_provider_billing_immutable
 BEFORE UPDATE ON monitoring_provider_billing_records
 FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_update();
+`;
+
+export const CASE_CAPTURE_TYPES_SQL = `
+ALTER TABLE case_captures
+  ADD COLUMN capture_type text,
+  ADD COLUMN browser_renderer text,
+  ADD COLUMN screenshot_height integer,
+  ADD COLUMN screenshot_width integer;
+
+UPDATE case_captures
+SET capture_type = 'http_snapshot'
+WHERE capture_type IS NULL;
+
+ALTER TABLE case_captures
+  ALTER COLUMN capture_type SET NOT NULL,
+  ADD CONSTRAINT case_captures_type_check CHECK (
+    capture_type IN ('http_snapshot', 'browser_screenshot')
+  ),
+  ADD CONSTRAINT case_captures_browser_shape_check CHECK (
+    (
+      capture_type = 'http_snapshot' AND
+      browser_renderer IS NULL AND
+      screenshot_height IS NULL AND
+      screenshot_width IS NULL
+    ) OR (
+      capture_type = 'browser_screenshot' AND
+      (
+        status = 'captured' AND
+        content_type = 'image/png' AND
+        browser_renderer IS NOT NULL AND
+        char_length(browser_renderer) BETWEEN 1 AND 200 AND
+        screenshot_height > 0 AND
+        screenshot_width > 0
+      )
+    ) OR (
+      capture_type = 'browser_screenshot' AND
+      status IN ('requested', 'failed') AND
+      browser_renderer IS NULL AND
+      screenshot_height IS NULL AND
+      screenshot_width IS NULL
+    )
+  );
+
+CREATE INDEX case_captures_case_type_requested_idx
+  ON case_captures (
+    workspace_id, case_id, capture_type, requested_at DESC, id DESC
+  );
+
+CREATE OR REPLACE FUNCTION enforce_case_capture_transition()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.case_id IS DISTINCT FROM NEW.case_id OR
+     OLD.source_url IS DISTINCT FROM NEW.source_url OR
+     OLD.capture_type IS DISTINCT FROM NEW.capture_type OR
+     OLD.version_number IS DISTINCT FROM NEW.version_number OR
+     OLD.requested_by_subject IS DISTINCT FROM NEW.requested_by_subject OR
+     OLD.requested_at IS DISTINCT FROM NEW.requested_at THEN
+    RAISE EXCEPTION 'case capture request metadata is immutable';
+  END IF;
+
+  IF OLD.status <> 'requested' OR NEW.status NOT IN ('captured', 'failed') THEN
+    RAISE EXCEPTION 'case capture terminal record is immutable';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
 `;

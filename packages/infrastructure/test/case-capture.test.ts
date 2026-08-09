@@ -12,6 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   assertPublicCaptureAddress,
+  BrowserScreenshotWebCaptureProvider,
   InMemoryCaseCaptureObjectStore,
   InMemoryCaseCaptureRepository,
   InMemoryCaseRepository,
@@ -64,11 +65,25 @@ describe("case URL capture", () => {
         };
       }),
     };
+    const browserBytes = Uint8Array.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
+    ]);
+    const browserProvider = {
+      capture: vi.fn(async (sourceUrl: string) => ({
+        browserRenderer: "playwright-chromium-test-v1",
+        bytes: browserBytes,
+        contentType: "image/png",
+        finalUrl: sourceUrl,
+        httpStatus: 200,
+        screenshotHeight: 900,
+        screenshotWidth: 1440,
+      })),
+    };
     const service = new CaseCaptureService(
       cases,
       captures,
       dependencies,
-      { objectStore, provider },
+      { browserScreenshotProvider: browserProvider, objectStore, provider },
     );
     const work = await workService.create({
       title: "캡처 검증 작품",
@@ -139,6 +154,32 @@ describe("case URL capture", () => {
     expect(provider.capture).toHaveBeenCalledTimes(1);
     expect(stored?.objectKey).toMatch(/^case-captures\//u);
     expect(objectStore.read(stored!.objectKey!)).toEqual(bytes);
+
+    const browserRequest = await service.request(
+      "workspace-capture",
+      rightsCase.id,
+      "artist-1",
+      undefined,
+      "browser_screenshot",
+    );
+    now = new Date("2026-08-01T00:01:30.000Z");
+    const browserCapture = await service.execute(
+      "workspace-capture",
+      browserRequest.id,
+    );
+    expect(browserRequest).toMatchObject({
+      captureType: "browser_screenshot",
+      versionNumber: 3,
+    });
+    expect(browserCapture).toMatchObject({
+      browserRenderer: "playwright-chromium-test-v1",
+      captureType: "browser_screenshot",
+      contentType: "image/png",
+      screenshotHeight: 900,
+      screenshotWidth: 1440,
+      status: "captured",
+    });
+    expect(browserProvider.capture).toHaveBeenCalledOnce();
 
     const failedRequest = await service.request(
       "workspace-capture",
@@ -220,6 +261,7 @@ describe("case URL capture", () => {
       bytes,
       captureId: "capture-1",
       caseId: "case-1",
+      captureType: "http_snapshot",
       contentType: "text/html",
       sha256,
       workspaceId: "workspace-1",
@@ -239,6 +281,7 @@ describe("case URL capture", () => {
       Key: objectKey,
       Metadata: {
         "capture-id": "capture-1",
+        "capture-type": "http_snapshot",
         "case-id": "case-1",
         "content-sha256": sha256,
         "workspace-id": "workspace-1",
@@ -246,5 +289,58 @@ describe("case URL capture", () => {
       SSEKMSKeyId: "capture-kms-key",
       ServerSideEncryption: "aws:kms",
     });
+  });
+
+  it("renders only a safely fetched HTML snapshot as a browser screenshot", async () => {
+    const html = new TextEncoder().encode("<html><body>evidence</body></html>");
+    const png = Uint8Array.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
+    ]);
+    const snapshotProvider = {
+      capture: vi.fn(async () => ({
+        bytes: html,
+        contentType: "text/html",
+        finalUrl: "https://public.example.org/final",
+        httpStatus: 200,
+      })),
+    };
+    const renderer = {
+      render: vi.fn(async () => ({
+        browserRenderer: "playwright-chromium-test-v1",
+        bytes: png,
+        height: 1200,
+        width: 1440,
+      })),
+    };
+    const provider = new BrowserScreenshotWebCaptureProvider(
+      snapshotProvider,
+      renderer,
+    );
+
+    await expect(
+      provider.capture("https://public.example.org/page"),
+    ).resolves.toEqual({
+      browserRenderer: "playwright-chromium-test-v1",
+      bytes: png,
+      contentType: "image/png",
+      finalUrl: "https://public.example.org/final",
+      httpStatus: 200,
+      screenshotHeight: 1200,
+      screenshotWidth: 1440,
+    });
+    expect(renderer.render).toHaveBeenCalledWith("text/html", html);
+
+    snapshotProvider.capture.mockResolvedValueOnce({
+      bytes: Uint8Array.from([1]),
+      contentType: "application/pdf",
+      finalUrl: "https://public.example.org/file.pdf",
+      httpStatus: 200,
+    });
+    await expect(
+      provider.capture("https://public.example.org/file.pdf"),
+    ).rejects.toMatchObject({
+      code: "browser_capture_unsupported_content_type",
+    });
+    expect(renderer.render).toHaveBeenCalledTimes(1);
   });
 });

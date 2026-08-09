@@ -39,6 +39,9 @@ sequenceDiagram
     Case->>Repo: 허용 전이와 타임라인 추가
     User->>API: 공개 URL 캡처 요청
     Capture->>Capture: 공개 IP 고정·응답 제한 수집
+    opt browser_screenshot
+        Capture->>Capture: 선취 HTML을 무외부통신 Chromium PNG로 렌더링
+    end
     Capture->>Repo: 성공·실패 종결 버전과 Outbox 저장
     User->>API: 사용자 증거 파일 제출
     API->>Repo: 첨부 버전·격리 상태 저장
@@ -107,9 +110,11 @@ sequenceDiagram
 
 - 사건 대상 URL 또는 지정 URL을 비동기로 수집하고 같은 URL의 재수집은 새 버전으로 추가한다.
 - HTTP·HTTPS 기본 포트만 허용하며 DNS 결과와 모든 리디렉션을 공개 IP 정책으로 다시 검증한다.
-- 응답은 실행하지 않고 허용 형식·10초·10 MiB 기본 상한 안의 원본 바이트와 SHA-256을 비공개 저장한다.
+- `http_snapshot`은 응답을 실행하지 않고 허용 형식·10초·10 MiB 기본 상한 안의 원본 바이트와 SHA-256을 비공개 저장한다.
+- `browser_screenshot`은 같은 SSRF 방어로 선취한 HTML·XHTML만 JavaScript·service worker·모든 network route가 차단된 별도 Chromium container에 전달하고 제한된 전체 페이지 PNG를 저장한다.
+- browser screenshot은 PNG renderer ID·width·height를 유형과 함께 불변 원장과 증거 패키지에 기록한다.
 - 예상된 네트워크·HTTP·정책 실패도 `failed` 종결 기록으로 보존한다.
-- 현재 범위는 HTTP 응답 스냅샷이며 브라우저 screenshot과 로그인 뒤 화면은 아직 지원하지 않는다.
+- browser sandbox가 외부 URL을 직접 방문하지 않으므로 JavaScript 실행 결과, 외부 resource가 적용된 live page와 로그인 뒤 화면은 지원하지 않는다.
 
 ### 사용자 제출 증거
 
@@ -195,8 +200,8 @@ stateDiagram-v2
 
 1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
 2. 공급자별 청구서·사용량 export 자동 가져오기와 비용·health 지표
-3. 격리 브라우저 screenshot
-4. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
+3. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
+4. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집
 5. 실제 이메일·플랫폼 발송 어댑터와 webhook 서명 검증
 
 작품 생성 출처와 메타데이터 이력은 [작품 창작 출처와 메타데이터 리비전](./work-provenance.md)을 따른다.

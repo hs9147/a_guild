@@ -148,11 +148,18 @@ class EvidencePdfLayout {
     for (const capture of captures) {
       this.card([
         [`버전 ${capture.versionNumber}`, capture.sourceUrl],
+        ["캡처 유형", capture.captureType ?? "http_snapshot"],
         ["상태", capture.status],
         ["최종 URL", capture.finalUrl ?? "캡처 미완료"],
         ["형식 / 크기", capture.contentType ? `${capture.contentType} / ${capture.sizeBytes} bytes` : "-"],
         ["SHA-256", capture.sha256 ?? "-"],
         ["완료 시각", capture.completedAt ?? "처리 대기"],
+        [
+          "브라우저 렌더러 / 화면",
+          capture.browserRenderer
+            ? `${capture.browserRenderer} / ${capture.screenshotWidth}×${capture.screenshotHeight}`
+            : "-",
+        ],
         ["결과 / 실패", capture.errorMessage ?? (capture.httpStatus ? `HTTP ${capture.httpStatus}` : "-")],
       ]);
     }

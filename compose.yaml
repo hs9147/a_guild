@@ -196,6 +196,102 @@ services:
         soft: 1024
         hard: 1024
 
+  browser-sandbox:
+    build:
+      context: .
+      dockerfile: deploy/browser-sandbox/Dockerfile
+    image: artist-guild/browser-sandbox:local
+    profiles: ["browser-sandbox"]
+    environment:
+      BROWSER_SANDBOX_AUTH_TOKEN: ${BROWSER_SANDBOX_AUTH_TOKEN:-}
+      BROWSER_SANDBOX_HOST: 0.0.0.0
+      BROWSER_SANDBOX_MAX_CONCURRENCY: ${BROWSER_SANDBOX_MAX_CONCURRENCY:-1}
+      BROWSER_SANDBOX_MAX_INPUT_BYTES: ${BROWSER_SANDBOX_MAX_INPUT_BYTES:-2097152}
+      BROWSER_SANDBOX_MAX_OUTPUT_BYTES: ${BROWSER_SANDBOX_MAX_OUTPUT_BYTES:-16777216}
+      BROWSER_SANDBOX_MAX_PAGE_HEIGHT: ${BROWSER_SANDBOX_MAX_PAGE_HEIGHT:-10000}
+      BROWSER_SANDBOX_PORT: 4300
+      BROWSER_SANDBOX_RENDER_TIMEOUT_MS: ${BROWSER_SANDBOX_RENDER_TIMEOUT_MS:-20000}
+      BROWSER_SANDBOX_VIEWPORT_HEIGHT: ${BROWSER_SANDBOX_VIEWPORT_HEIGHT:-900}
+      BROWSER_SANDBOX_VIEWPORT_WIDTH: ${BROWSER_SANDBOX_VIEWPORT_WIDTH:-1440}
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4300/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    init: true
+    read_only: true
+    user: pwuser
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=deploy/browser-sandbox/seccomp_profile.json
+    pids_limit: 128
+    mem_limit: 1g
+    cpus: 1.0
+    shm_size: 1gb
+    networks:
+      - browser-sandbox
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m,mode=1777
+    ulimits:
+      nofile:
+        soft: 2048
+        hard: 2048
+
+  browser-sandbox-gateway:
+    image: artist-guild/browser-sandbox:local
+    profiles: ["browser-sandbox"]
+    command:
+      - node
+      - dist/gateway-main.js
+    depends_on:
+      browser-sandbox:
+        condition: service_healthy
+    environment:
+      BROWSER_SANDBOX_GATEWAY_HOST: 0.0.0.0
+      BROWSER_SANDBOX_GATEWAY_PORT: 4300
+      BROWSER_SANDBOX_UPSTREAM_HOST: browser-sandbox
+      BROWSER_SANDBOX_UPSTREAM_PORT: 4300
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:4300/health').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    init: true
+    read_only: true
+    user: pwuser
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 32
+    mem_limit: 128m
+    cpus: 0.25
+    ports:
+      - "127.0.0.1:4300:4300"
+    networks:
+      - browser-sandbox
+      - browser-sandbox-ingress
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=4m,mode=1777
+    ulimits:
+      nofile:
+        soft: 1024
+        hard: 1024
+
   postgres:
     image: postgres:17-alpine
     environment:
@@ -213,6 +309,9 @@ services:
       - artist-guild-postgres:/var/lib/postgresql/data
 
 networks:
+  browser-sandbox:
+    internal: true
+  browser-sandbox-ingress:
   image-sandbox:
     internal: true
   image-sandbox-ingress:

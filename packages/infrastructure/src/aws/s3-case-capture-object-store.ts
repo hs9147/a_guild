@@ -62,6 +62,7 @@ export class S3CaseCaptureObjectStore
         Key: objectKey,
         Metadata: {
           "capture-id": input.captureId,
+          "capture-type": input.captureType,
           "case-id": input.caseId,
           "content-sha256": input.sha256,
           "workspace-id": input.workspaceId,

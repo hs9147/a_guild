@@ -1,6 +1,7 @@
 import type {
   CaseCaptureResponse,
   CaseCaptureStatus,
+  CaseCaptureType,
 } from "@artist-guild/contracts";
 
 import { DomainConflictError, DomainValidationError } from "../errors.js";
@@ -11,6 +12,7 @@ export interface CaseCaptureSnapshot extends CaseCaptureResponse {
 
 export interface RequestCaseCaptureInput {
   caseId: string;
+  captureType: CaseCaptureType;
   id: string;
   requestedAt: string;
   requestedBySubject: string;
@@ -20,12 +22,15 @@ export interface RequestCaseCaptureInput {
 }
 
 export interface CompleteCaseCaptureInput {
+  browserRenderer?: string;
   capturedAt: string;
   contentType: string;
   finalUrl: string;
   httpStatus: number;
   objectKey: string;
   sha256: string;
+  screenshotHeight?: number;
+  screenshotWidth?: number;
   sizeBytes: number;
 }
 
@@ -46,6 +51,7 @@ export class CaseCapture {
 
     return new CaseCapture({
       caseId: input.caseId,
+      captureType: caseCaptureType(input.captureType),
       id: input.id,
       requestedAt,
       requestedBySubject,
@@ -89,6 +95,45 @@ export class CaseCapture {
 
     if (!objectKey || objectKey.length > 2_000) {
       throw new DomainValidationError("캡처 저장 위치가 올바르지 않습니다.");
+    }
+
+    if (this.state.captureType === "browser_screenshot") {
+      if (contentType !== "image/png") {
+        throw new DomainValidationError(
+          "브라우저 스크린샷 Content-Type은 image/png여야 합니다.",
+        );
+      }
+      const browserRenderer = input.browserRenderer?.trim();
+      if (!browserRenderer || browserRenderer.length > 200) {
+        throw new DomainValidationError(
+          "브라우저 스크린샷 렌더러가 올바르지 않습니다.",
+        );
+      }
+      const screenshotHeight = input.screenshotHeight;
+      const screenshotWidth = input.screenshotWidth;
+      if (
+        typeof screenshotHeight !== "number" ||
+        !Number.isSafeInteger(screenshotHeight) ||
+        screenshotHeight < 1 ||
+        typeof screenshotWidth !== "number" ||
+        !Number.isSafeInteger(screenshotWidth) ||
+        screenshotWidth < 1
+      ) {
+        throw new DomainValidationError(
+          "브라우저 스크린샷 크기가 올바르지 않습니다.",
+        );
+      }
+      this.state.browserRenderer = browserRenderer;
+      this.state.screenshotHeight = screenshotHeight;
+      this.state.screenshotWidth = screenshotWidth;
+    } else if (
+      input.browserRenderer !== undefined ||
+      input.screenshotHeight !== undefined ||
+      input.screenshotWidth !== undefined
+    ) {
+      throw new DomainValidationError(
+        "HTTP 응답 스냅샷에는 브라우저 렌더링 메타데이터를 기록할 수 없습니다.",
+      );
     }
 
     this.state.status = "captured";
@@ -178,6 +223,13 @@ export function normalizeCaseCaptureUrl(value: string): string {
   }
 
   return normalized;
+}
+
+function caseCaptureType(value: CaseCaptureType): CaseCaptureType {
+  if (value !== "http_snapshot" && value !== "browser_screenshot") {
+    throw new DomainValidationError("캡처 유형이 올바르지 않습니다.");
+  }
+  return value;
 }
 
 function requiredTimestamp(value: string): string {

@@ -380,12 +380,16 @@ export interface ListCasesResponse {
 }
 
 export type CaseCaptureStatus = "captured" | "failed" | "requested";
+export type CaseCaptureType = "browser_screenshot" | "http_snapshot";
 
 export interface RequestCaseCaptureRequest {
+  captureType?: CaseCaptureType;
   sourceUrl?: string;
 }
 
 export interface CaseCaptureResponse {
+  browserRenderer?: string;
+  captureType: CaseCaptureType;
   capturedAt?: string;
   caseId: string;
   completedAt?: string;
@@ -397,6 +401,8 @@ export interface CaseCaptureResponse {
   id: string;
   requestedAt: string;
   requestedBySubject: string;
+  screenshotHeight?: number;
+  screenshotWidth?: number;
   sha256?: string;
   sizeBytes?: number;
   sourceUrl: string;

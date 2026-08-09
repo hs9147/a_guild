@@ -110,6 +110,7 @@ flowchart LR
 34. `034_license_renewals`: 기존 계약 루트 백필, 갱신 자기 참조·연속 리비전·체인 식별자 불변 제약
 35. `035_license_acceptance_sessions`: 제한 토큰 해시, 발급본·클릭랩 증적, 활성 세션 유일성·전이 trigger·RLS
 36. `036_monitoring_provider_billing_corrections`: 외부 공급자 요청 ID와 추가 전용 청구 정정 리비전·연속 체인·불변 trigger
+37. `037_case_capture_types`: HTTP·browser capture type, renderer·dimensions shape 제약, 유형 인덱스와 불변 trigger
 
 ## 로컬 실행
 

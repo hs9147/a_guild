@@ -369,10 +369,14 @@ function toEvidenceCsv(snapshot: EvidencePackageResponse): string {
   for (const capture of snapshot.manifest.captures ?? []) {
     rows.push(
       ["capture", capture.id, "source_url", capture.sourceUrl, "system_generated"],
+      ["capture", capture.id, "capture_type", capture.captureType ?? "http_snapshot", "system_generated"],
       ["capture", capture.id, "version_number", String(capture.versionNumber), "system_generated"],
       ["capture", capture.id, "status", capture.status, "system_generated"],
       ["capture", capture.id, "sha256", capture.sha256 ?? "", "system_generated"],
       ["capture", capture.id, "completed_at", capture.completedAt ?? "", "system_generated"],
+      ["capture", capture.id, "browser_renderer", capture.browserRenderer ?? "", "system_generated"],
+      ["capture", capture.id, "screenshot_height", capture.screenshotHeight?.toString() ?? "", "system_generated"],
+      ["capture", capture.id, "screenshot_width", capture.screenshotWidth?.toString() ?? "", "system_generated"],
     );
   }
 

@@ -49,6 +49,8 @@
 - 증거 패키지 불변 PostgreSQL 저장·RLS·다운로드 감사 이벤트
 - 공개 URL HTTP 응답의 버전 캡처·실패 원장과 증거 manifest 연결
 - DNS 공개 IP 고정·리디렉션 재검증·크기·시간·형식 제한 SSRF 방어
+- SSRF 검증 HTML만 전달하는 무외부통신 Chromium 전체 페이지 PNG 캡처
+- browser renderer·dimensions·capture type 불변 원장과 CSV·PDF 증거 연결
 - 사건 사용자 제출 PDF·JPEG·PNG·WebP의 격리 업로드와 실바이트 검증
 - 첨부 ClamAV·제한 형식 검사, SHA-256 불변 저장과 증거 manifest 연결
 - 검증 완료 첨부의 전체 객체 재검증과 기본 5분 승인 원본 다운로드
@@ -290,6 +292,29 @@ pnpm start:worker
 curl http://127.0.0.1:4200/health
 ```
 
+공개 URL의 시각 증거는 Worker가 SSRF 검증을 거쳐 먼저 받은 HTML만 별도 Chromium sandbox에 전달합니다. renderer는 대상 URL을 직접 방문하지 않고 JavaScript·service worker·모든 network route를 차단하며, internal network에만 연결됩니다. 인증 gateway만 loopback `4300`에 게시됩니다.
+
+```bash
+BROWSER_SANDBOX_AUTH_TOKEN=local-browser-secret \
+docker compose --profile browser-sandbox up -d --build browser-sandbox browser-sandbox-gateway
+```
+
+Worker에는 gateway의 render endpoint와 같은 token을 전달합니다. URL 캡처 bucket도 구성되어야 하며, 운영에서는 URL 또는 token 누락 시 browser screenshot 처리를 활성화하지 않습니다.
+
+```bash
+DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
+CASE_CAPTURE_BUCKET=dev-artist-guild-case-captures \
+BROWSER_SANDBOX_SERVICE_URL=http://127.0.0.1:4300/v1/render \
+BROWSER_SANDBOX_AUTH_TOKEN=local-browser-secret \
+pnpm start:worker
+```
+
+상태 확인:
+
+```bash
+curl http://127.0.0.1:4300/health
+```
+
 실제 PostgreSQL 통합 테스트:
 
 ```bash
@@ -378,6 +403,7 @@ curl -X POST \
 ```text
 apps/
 ├── api/          REST API와 모듈 조립
+├── browser-sandbox/ 제한된 Chromium screenshot 서비스·gateway
 ├── image-sandbox/ 제한된 Sharp 변환 서비스·gateway
 ├── pdf-sandbox/  제한된 PDF.js parsing 서비스·gateway
 ├── web/          사용자 웹 애플리케이션
@@ -412,6 +438,8 @@ deploy/
 │   ├── sqs-jobs.yaml
 │   ├── sqs-outbox.yaml
 │   └── s3-vault.yaml
+├── browser-sandbox/
+│   └── Dockerfile
 ├── image-sandbox/
 │   └── Dockerfile
 └── pdf-sandbox/
@@ -421,9 +449,9 @@ deploy/
 ## 다음 구현 순서
 
 1. 공급자별 청구서·사용량 export 자동 가져오기와 요청 ID 기반 대조 추천
-2. 격리 브라우저 screenshot
-3. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
-4. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
+2. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
+3. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
+4. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집
 5. 작품 출처·Vault·사건·라이선스 전체 내보내기와 감사·알림 UI·공급자 webhook
 
 ## 문서

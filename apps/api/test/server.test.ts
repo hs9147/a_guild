@@ -421,7 +421,7 @@ describe("API server", () => {
     });
     const firstCapture = captureRequested.json<CaseCaptureResponse>();
     const recaptureRequested = await app.inject({
-      body: {},
+      body: { captureType: "browser_screenshot" },
       headers,
       method: "POST",
       url: `/v1/cases/${rightsCase.id}/captures`,
@@ -463,19 +463,27 @@ describe("API server", () => {
     expect(captureRequested.statusCode).toBe(202);
     expect(firstCapture).toMatchObject({
       caseId: rightsCase.id,
+      captureType: "http_snapshot",
       requestedBySubject: "capture-artist",
       sourceUrl: "https://example.com/copied",
       status: "requested",
       versionNumber: 1,
     });
     expect(recaptureRequested.json()).toMatchObject({
+      captureType: "browser_screenshot",
       status: "requested",
       versionNumber: 2,
     });
     expect(listedCaptures.json()).toMatchObject({
       items: [
-        expect.objectContaining({ versionNumber: 2 }),
-        expect.objectContaining({ versionNumber: 1 }),
+        expect.objectContaining({
+          captureType: "browser_screenshot",
+          versionNumber: 2,
+        }),
+        expect.objectContaining({
+          captureType: "http_snapshot",
+          versionNumber: 1,
+        }),
       ],
       nextCursor: null,
     });

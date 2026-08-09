@@ -21,6 +21,8 @@ import {
   type OutboxPublisher,
 } from "@artist-guild/domain";
 import {
+  BrowserSandboxScreenshotRenderer,
+  BrowserScreenshotWebCaptureProvider,
   ClamAvMalwareScanner,
   createPostgresPool,
   GoogleCloudVisionWebProvider,
@@ -195,6 +197,9 @@ const vaultPublicationBackfill =
 process.stdout.write(
   `${JSON.stringify({
     caseCaptureEnabled: Boolean(caseCaptureService),
+    browserSandbox: process.env.BROWSER_SANDBOX_SERVICE_URL?.trim()
+      ? "container"
+      : "disabled",
     caseEvidenceFormatValidationEnabled: Boolean(
       caseEvidenceFormatValidationService,
     ),
@@ -516,6 +521,32 @@ function createCaseCaptureService(
     return undefined;
   }
 
+  const snapshotProvider = new PublicHttpWebCaptureProvider({
+    maxBytes: positiveInteger(
+      process.env.CASE_CAPTURE_MAX_BYTES,
+      10 * 1024 * 1024,
+    ),
+    maxRedirects: positiveInteger(
+      process.env.CASE_CAPTURE_MAX_REDIRECTS,
+      5,
+    ),
+    timeoutMs: positiveInteger(
+      process.env.CASE_CAPTURE_TIMEOUT_MS,
+      10_000,
+    ),
+  });
+  const browserSandboxUrl =
+    process.env.BROWSER_SANDBOX_SERVICE_URL?.trim();
+  if (
+    browserSandboxUrl &&
+    process.env.NODE_ENV === "production" &&
+    !process.env.BROWSER_SANDBOX_AUTH_TOKEN?.trim()
+  ) {
+    throw new Error(
+      "운영 Browser sandbox 연동에는 BROWSER_SANDBOX_AUTH_TOKEN이 필요합니다.",
+    );
+  }
+
   return new CaseCaptureService(
     new PostgresCaseRepository(databasePool),
     new PostgresCaseCaptureRepository(databasePool),
@@ -544,20 +575,34 @@ function createCaseCaptureService(
           ? { kmsKeyId: process.env.CASE_CAPTURE_KMS_KEY_ID }
           : {}),
       }),
-      provider: new PublicHttpWebCaptureProvider({
-        maxBytes: positiveInteger(
-          process.env.CASE_CAPTURE_MAX_BYTES,
-          10 * 1024 * 1024,
-        ),
-        maxRedirects: positiveInteger(
-          process.env.CASE_CAPTURE_MAX_REDIRECTS,
-          5,
-        ),
-        timeoutMs: positiveInteger(
-          process.env.CASE_CAPTURE_TIMEOUT_MS,
-          10_000,
-        ),
-      }),
+      ...(browserSandboxUrl
+        ? {
+            browserScreenshotProvider:
+              new BrowserScreenshotWebCaptureProvider(
+                snapshotProvider,
+                new BrowserSandboxScreenshotRenderer(
+                  browserSandboxUrl,
+                  {
+                    ...(process.env.BROWSER_SANDBOX_AUTH_TOKEN
+                      ? {
+                          authToken:
+                            process.env.BROWSER_SANDBOX_AUTH_TOKEN,
+                        }
+                      : {}),
+                    maxResponseBytes: positiveInteger(
+                      process.env.BROWSER_SANDBOX_MAX_OUTPUT_BYTES,
+                      16 * 1024 * 1024,
+                    ),
+                    timeoutMs: positiveInteger(
+                      process.env.BROWSER_SANDBOX_SERVICE_TIMEOUT_MS,
+                      45_000,
+                    ),
+                  },
+                ),
+              ),
+          }
+        : {}),
+      provider: snapshotProvider,
     },
   );
 }

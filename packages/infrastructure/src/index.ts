@@ -40,6 +40,8 @@ export * from "./evidence/hmac-evidence-manifest-integrity.js";
 export * from "./evidence/pdf-lib-evidence-renderer.js";
 export * from "./evidence/pdf-lib-license-renderer.js";
 export * from "./evidence/public-http-web-capture-provider.js";
+export * from "./evidence/browser-sandbox-screenshot-renderer.js";
+export * from "./evidence/browser-screenshot-web-capture-provider.js";
 export * from "./evidence/disabled-case-response-delivery-provider.js";
 export * from "./malware/clamav-malware-scanner.js";
 export * from "./monitoring/google-cloud-vision-web-provider.js";

@@ -154,6 +154,8 @@ flowchart TB
         PdfParser["PDF parser sandbox"]
         ImageIngress["Derivative streaming ingress"]
         ImageDecoder["Raster·PDF·PSD derivative sandbox"]
+        BrowserIngress["Browser screenshot ingress"]
+        BrowserRenderer["No-egress Chromium sandbox"]
     end
 
     subgraph Data["데이터 계층"]
@@ -192,6 +194,8 @@ flowchart TB
     PdfIngress --> PdfParser
     Worker --> ImageIngress
     ImageIngress --> ImageDecoder
+    Worker --> BrowserIngress
+    BrowserIngress --> BrowserRenderer
     Worker --> Public
     Worker --> Evidence
     Worker --> DetectAPI
@@ -211,6 +215,8 @@ flowchart TB
 | PDF parser sandbox | non-root·read-only·무외부통신 경계에서 제한 PDF.js 파싱 | `/tmp` 16 MiB |
 | Derivative streaming ingress | Worker의 raster·PDF·PSD stream과 인증 헤더를 internal parser로 전달 | 없음 |
 | Raster·PDF·PSD derivative sandbox | non-root·read-only·무외부통신 경계에서 제한 WebP 재인코딩 | `/tmp` 16 MiB |
+| Browser screenshot ingress | Worker의 검증 완료 HTML과 인증 header만 internal renderer로 전달 | 없음 |
+| Chromium screenshot sandbox | non-root·read-only·무외부통신 경계에서 JS·service worker·route를 차단한 PNG 렌더링 | `/tmp` 128 MiB |
 | PostgreSQL | 메타데이터, 관계, 상태, Outbox, 감사 인덱스 | 영속 |
 | 작업 큐 | 비동기 명령 전달, 재시도, DLQ | 단기 영속 |
 | 원본 저장소 | 비공개 원본과 버전 | 영속 |
@@ -578,7 +584,7 @@ DetectionProvider
 - manifest는 서버 서명 키로 서명해 변경 탐지를 가능하게 한다.
 - 서명은 자료 무결성 보조 수단이며 권리 귀속의 법적 보증이 아니다.
 
-현재 구현은 공개 URL의 제한된 HTTP 응답을 URL별 새 버전으로 수집하고 성공 바이트의 SHA-256 또는 실패 결과를 종결 기록으로 남긴다. 사용자가 제출한 PDF·JPEG·PNG·WebP는 별도 quarantine에서 실바이트 무결성·ClamAV·제한 형식 검사를 거쳐 content-addressed 불변 증거로 승격한다. 삭제·출처 표시·라이선스 제안 대응 문서는 추가 전용 리비전으로 보존하고 명시적 승인 주체·시각과 승인 리비전을 고정한다. 새 발송은 승인 리비전을 복제한 불변 스냅샷과 멱등 키를 사용하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 별도 원장에 기록한다. 이 기록과 작품·공개 파일 메타데이터·탐지·사건 타임라인·관련 라이선스를 `schemaVersion: 1` manifest로 고정하고 canonical JSON SHA-256과 HMAC-SHA-256으로 봉인한다. PostgreSQL 행은 전이·UPDATE trigger와 RLS로 보호하며 조회와 JSON·CSV·A4 PDF 다운로드 전에 서명을 다시 검증한다. 기본 외부 발송 공급자는 비활성화되어 있고 실제 공급자 어댑터와 격리 브라우저 screenshot은 다음 단계다.
+현재 구현은 공개 URL의 제한된 HTTP 응답을 URL별 새 버전으로 수집하고 성공 바이트의 SHA-256 또는 실패 결과를 종결 기록으로 남긴다. 선택적 browser screenshot은 동일한 SSRF 방어로 선취한 HTML만 JavaScript·service worker·network가 차단된 no-egress Chromium container에서 제한 PNG로 렌더링하고 capture type·renderer·dimensions를 불변 기록한다. 사용자가 제출한 PDF·JPEG·PNG·WebP는 별도 quarantine에서 실바이트 무결성·ClamAV·제한 형식 검사를 거쳐 content-addressed 불변 증거로 승격한다. 삭제·출처 표시·라이선스 제안 대응 문서는 추가 전용 리비전으로 보존하고 명시적 승인 주체·시각과 승인 리비전을 고정한다. 새 발송은 승인 리비전을 복제한 불변 스냅샷과 멱등 키를 사용하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 별도 원장에 기록한다. 이 기록과 작품·공개 파일 메타데이터·탐지·사건 타임라인·관련 라이선스를 `schemaVersion: 1` manifest로 고정하고 canonical JSON SHA-256과 HMAC-SHA-256으로 봉인한다. PostgreSQL 행은 전이·UPDATE trigger와 RLS로 보호하며 조회와 JSON·CSV·A4 PDF 다운로드 전에 서명을 다시 검증한다. 기본 외부 발송 공급자는 비활성화되어 있고 실제 공급자 어댑터가 다음 단계다.
 
 ### 9.2 외부 연락 안전장치
 

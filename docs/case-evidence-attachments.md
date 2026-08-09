@@ -88,4 +88,4 @@ stateDiagram-v2
 
 패키지 생성 시점에 해당 사건의 `available` 첨부만 `manifest.attachments`에 포함한다. `pending_upload`, `quarantined`, `verified`, `rejected`는 제외한다. origin은 `user_submitted`로 기록되며 CSV의 `attachment` 행과 PDF의 “사용자 제출 증거” 섹션에도 같은 스냅샷이 들어간다.
 
-향후 과제는 보존·파기 작업, 격리 브라우저 자동 screenshot과 제출 자료의 사용자 삭제 정책이다.
+향후 과제는 보존·파기 작업, 첨부 원본 포함 확장 패키지와 제출 자료의 사용자 삭제 정책이다. 시스템 browser screenshot은 별도 URL 캡처 버전으로 manifest에 연결한다.

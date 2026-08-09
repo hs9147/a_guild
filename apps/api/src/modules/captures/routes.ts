@@ -13,6 +13,9 @@ const caseParamsSchema = z.object({
 });
 const requestCaptureSchema = z
   .object({
+    captureType: z
+      .enum(["http_snapshot", "browser_screenshot"])
+      .optional(),
     sourceUrl: z.string().url().max(4_096).optional(),
   })
   .default({});
@@ -56,6 +59,7 @@ export function registerCaptureRoutes(
         caseId,
         subject,
         input.sourceUrl,
+        input.captureType,
       );
       return reply.code(202).send(capture);
     },
