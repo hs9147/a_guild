@@ -978,6 +978,75 @@ export interface ReclassifyLicenseDetectionsResponse {
   scanned: number;
 }
 
+export type LicenseAcceptanceSessionStatus =
+  | "accepted"
+  | "cancelled"
+  | "expired"
+  | "pending";
+
+export interface CreateLicenseAcceptanceSessionRequest {
+  expiresInSeconds?: number;
+}
+
+export interface AcceptLicenseRequest {
+  consent: true;
+  signerEmail: string;
+  signerName: string;
+}
+
+export interface LicenseAcceptanceSessionResponse {
+  acceptanceEvidenceSha256?: string;
+  acceptedAt?: string;
+  acceptedByEmail?: string;
+  acceptedByName?: string;
+  acceptedClientIp?: string;
+  acceptedUserAgent?: string;
+  buyerEmail: string;
+  consentVersion: "artist-guild-license-clickwrap-v1";
+  createdAt: string;
+  createdBySubject: string;
+  expiresAt: string;
+  id: string;
+  licenseId: string;
+  licenseRevisionNumber: number;
+  licenseSnapshotSha256: string;
+  signatureMethod: "clickwrap";
+  status: LicenseAcceptanceSessionStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface CreateLicenseAcceptanceSessionResponse
+  extends LicenseAcceptanceSessionResponse {
+  accessToken: string;
+  publicPath: string;
+}
+
+export interface ListLicenseAcceptanceSessionsResponse {
+  items: LicenseAcceptanceSessionResponse[];
+  nextCursor: null | string;
+}
+
+export type LicenseAcceptanceSnapshot = Omit<
+  LicenseRecordSnapshot,
+  | "acceptedBySubject"
+  | "createdBySubject"
+  | "issuedBySubject"
+  | "revokedBySubject"
+>;
+
+export type PublicLicenseAcceptanceSessionResponse = Omit<
+  LicenseAcceptanceSessionResponse,
+  "acceptedClientIp" | "acceptedUserAgent" | "createdBySubject"
+>;
+
+export interface PublicLicenseAcceptanceViewResponse {
+  consentText: string;
+  licenseSnapshot: LicenseAcceptanceSnapshot;
+  session: PublicLicenseAcceptanceSessionResponse;
+  workTitle: string;
+}
+
 export type LicenseRecordSnapshot = Omit<
   LicenseResponse,
   "renewalRootLicenseId"

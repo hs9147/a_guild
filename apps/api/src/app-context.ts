@@ -10,6 +10,8 @@ import {
   type EvidenceManifestIntegrityService,
   type EvidencePdfRenderer,
   LicenseDocumentService,
+  LicenseAcceptanceService,
+  type LicenseAcceptanceSecurity,
   LicenseDetectionReclassificationService,
   type LicensePdfRenderer,
   LicenseService,
@@ -43,6 +45,7 @@ import {
   InMemoryDetectionRepository,
   InMemoryEvidencePackageRepository,
   InMemoryLicenseRepository,
+  InMemoryLicenseAcceptanceSessionRepository,
   InMemoryLicenseTemplateRepository,
   InMemoryLicenseDocumentRepository,
   InMemoryMonitoringAllowlistRepository,
@@ -58,6 +61,7 @@ import {
   HmacEvidenceManifestIntegrity,
   PdfLibEvidenceRenderer,
   PdfLibLicenseRenderer,
+  NodeLicenseAcceptanceSecurity,
   RandomIdGenerator,
   SystemClock,
   DisabledCaseResponseDeliveryProvider,
@@ -74,6 +78,7 @@ export interface AppContext {
   caseService: CaseService;
   evidencePackageService: EvidencePackageService;
   licenseDocumentService: LicenseDocumentService;
+  licenseAcceptanceService: LicenseAcceptanceService;
   licenseDetectionReclassificationService: LicenseDetectionReclassificationService;
   licenseService: LicenseService;
   licenseTemplateService: LicenseTemplateService;
@@ -98,6 +103,7 @@ export interface AppContextOptions {
   evidenceIntegrity?: EvidenceManifestIntegrityService;
   evidencePdfRenderer?: EvidencePdfRenderer;
   licensePdfRenderer?: LicensePdfRenderer;
+  licenseAcceptanceSecurity?: LicenseAcceptanceSecurity;
   monitoringRunQueryRepository?: MonitoringRunQueryRepository;
   notificationRepository?: NotificationRepository;
   repositories?: RepositorySet;
@@ -113,6 +119,7 @@ export function createAppContext(
   options: AppContextOptions = {},
 ): AppContext {
   const inMemoryWorkspaces = new InMemoryWorkspaceRepository();
+  const inMemoryLicenses = new InMemoryLicenseRepository();
   const repositories = options.repositories ?? {
     caseCaptures: new InMemoryCaseCaptureRepository(),
     caseEvidenceAttachments:
@@ -123,8 +130,10 @@ export function createAppContext(
     cases: new InMemoryCaseRepository(),
     detections: new InMemoryDetectionRepository(),
     evidencePackages: new InMemoryEvidencePackageRepository(),
+    licenseAcceptanceSessions:
+      new InMemoryLicenseAcceptanceSessionRepository(inMemoryLicenses),
     licenseDocuments: new InMemoryLicenseDocumentRepository(),
-    licenses: new InMemoryLicenseRepository(),
+    licenses: inMemoryLicenses,
     licenseTemplates: new InMemoryLicenseTemplateRepository(),
     monitoringAllowlist:
       new InMemoryMonitoringAllowlistRepository(),
@@ -255,6 +264,14 @@ export function createAppContext(
       repositories.works,
       repositories.licenseDocuments,
       options.licensePdfRenderer ?? new PdfLibLicenseRenderer(),
+      dependencies,
+    ),
+    licenseAcceptanceService: new LicenseAcceptanceService(
+      repositories.licenseAcceptanceSessions,
+      repositories.licenses,
+      repositories.works,
+      options.licenseAcceptanceSecurity ??
+        new NodeLicenseAcceptanceSecurity(),
       dependencies,
     ),
     licenseDetectionReclassificationService:

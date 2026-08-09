@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.43 |
+| 문서 버전 | v0.44 |
 | 기준일 | 2026-08-08 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
@@ -12,9 +12,9 @@
 
 현재 구현은 다음 흐름을 실행 가능한 코드와 API로 제공한다.
 
-> 인증 주체와 창작 출처를 가진 작품 생성·리비전 → 원본 업로드·격리·해시·악성·형식 검사 → 불변 source·공개 파생본 → 작품 활성화 → 라이선스 발급·불변 PDF·수락·불변 갱신 → 만료 예정 인앱·이메일 알림 → 탐지 결과 정규화·중복 제거·허용 판정 → 사용자 판정 → 사건 생성 → 공개 URL 응답 캡처·사용자 증거 첨부 → 서명 manifest·PDF 증거 패키지 → 이벤트 발행
+> 인증 주체와 창작 출처를 가진 작품 생성·리비전 → 원본 업로드·격리·해시·악성·형식 검사 → 불변 source·공개 파생본 → 작품 활성화 → 라이선스 발급·불변 PDF·구매자 제한 클릭랩 수락·불변 갱신 → 만료 예정 인앱·이메일 알림 → 탐지 결과 정규화·중복 제거·허용 판정 → 사용자 판정 → 사건 생성 → 공개 URL 응답 캡처·사용자 증거 첨부 → 서명 manifest·PDF 증거 패키지 → 이벤트 발행
 
-`DATABASE_URL`을 설정하면 PostgreSQL에 작품 생성 주체·사용자 창작/공개 시각·공개 URL과 추가 전용 메타데이터 리비전, Vault·라이선스 갱신 체인·라이선스 발급 문서·알림 설정·인앱/이메일 전달 원장·캡처·사용자 증거 첨부·대응 문서 리비전·발송/수신·증거 패키지·작업공간 삭제 원장이 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. 작품 출처 이력은 JSON·CSV·PDF 증거 패키지에 포함된다. 라이선스 PDF는 발급 시점의 라이선스·작품 스냅샷, 렌더러 버전과 SHA-256을 고정하고 다운로드마다 동일 출력인지 검증한다. 작업공간 삭제는 Owner 확인과 7일 유예, 계약·증거 보존 예외를 적용하고 저장소별 객체 삭제를 재시작 가능한 원장으로 처리한다. 사건 대응은 초안과 승인 리비전을 보존하고, 승인 리비전만 멱등 발송 경계에 전달하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 기록한다. 알림 이메일은 HTTPS JSON 공급자를 명시적으로 설정한 경우에만 Worker가 전달한다. 사건에서는 이 기록까지 HMAC 서명된 불변 manifest와 JSON·CSV·A4 PDF로 내려받는다. 자동 브라우저 screenshot, 대응 연락 실제 공급자 어댑터와 구매자 전자서명은 아직 구현되지 않았다.
+`DATABASE_URL`을 설정하면 PostgreSQL에 작품 생성 주체·사용자 창작/공개 시각·공개 URL과 추가 전용 메타데이터 리비전, Vault·라이선스 갱신 체인·발급 문서·구매자 클릭랩 증적·알림 설정·인앱/이메일 전달 원장·캡처·사용자 증거 첨부·대응 문서 리비전·발송/수신·증거 패키지·작업공간 삭제 원장이 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. 작품 출처 이력은 JSON·CSV·PDF 증거 패키지에 포함된다. 라이선스 PDF는 발급 시점의 라이선스·작품 스냅샷, 렌더러 버전과 SHA-256을 고정하고 다운로드마다 동일 출력인지 검증한다. 구매자 제한 세션은 원문 토큰 대신 해시를 저장하고 정확한 `issued` 스냅샷·동의 버전·서명자·시각·요청 환경의 증적 해시와 라이선스 수락을 원자 저장한다. 작업공간 삭제는 Owner 확인과 7일 유예, 계약·증거 보존 예외를 적용하고 저장소별 객체 삭제를 재시작 가능한 원장으로 처리한다. 사건 대응은 초안과 승인 리비전을 보존하고, 승인 리비전만 멱등 발송 경계에 전달하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 기록한다. 알림 이메일은 HTTPS JSON 공급자를 명시적으로 설정한 경우에만 Worker가 전달한다. 사건에서는 이 기록까지 HMAC 서명된 불변 manifest와 JSON·CSV·A4 PDF로 내려받는다. 자동 브라우저 screenshot, 대응 연락 실제 공급자 어댑터와 외부 전자서명 공급자 연동은 아직 구현되지 않았다.
 
 ### 1.1 구현 규모
 
@@ -22,12 +22,12 @@
 | --- | ---: |
 | 실행 애플리케이션 | 6개: Web, API, Worker, Scheduler, PDF Sandbox, Image Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
-| HTTP API | 79개: 단일 탐지·사건 상세 조회 포함 |
-| 도메인 모델 모듈 | 19개: Notification 포함 |
-| PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Notification·Capture·Evidence·Delivery·Deletion·Outbox·Inbox 32개 + 마이그레이션 이력 1개 |
-| 마이그레이션 | 34개 |
-| 기본 자동 테스트 | 246개 통과 |
-| PostgreSQL 통합 테스트 | 누적 DB·새 DB 각각 18개 통과 |
+| HTTP API | 84개: 구매자 제한 라이선스 수락 5개 포함 |
+| 도메인 모델 모듈 | 20개: LicenseAcceptanceSession 포함 |
+| PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Notification·Capture·Evidence·Delivery·Deletion·Outbox·Inbox 33개 + 마이그레이션 이력 1개 |
+| 마이그레이션 | 35개 |
+| 기본 자동 테스트 | 251개 통과 |
+| PostgreSQL 통합 테스트 | 누적 DB·새 DB 각각 19개 통과 |
 
 ## 2. 구현 범위
 
@@ -57,7 +57,7 @@
 | Monitoring | 부분 구현 | Google Vision, 공개 파생본, 실행·공급자 요청 단위 ledger, 단가 스냅샷·추정 비용, 호출 조회·불변 청구 대조·확정 비용, 주기 scheduler, 허용 목록·유효 라이선스 도메인 자동 승인과 허용 목록 소급 승인 완료; 자동 청구 가져오기 예정 |
 | Case | 부분 구현 | 전환·타임라인, URL 캡처, 사용자 증거, 대응 문서 리비전·승인, 승인 스냅샷 멱등 발송·전달 결과·수신 응답 원장 완료; 자동 screenshot·실제 공급자 어댑터 예정 |
 | Evidence | 부분 구현 | 작품 생성 주체·창작/공개 시각·URL·리비전, 캡처·검증 첨부·승인 대응 문서·발송/수신 origin, HMAC·키 회전, 불변 PostgreSQL·RLS, JSON·CSV·한글 A4 PDF 완료; 원본 포함 확장 패키지 예정 |
-| Licensing | 부분 구현 | 조건·도메인·기본 기간 템플릿과 추가 전용 리비전, 발급·수락·취소, 불변 갱신 체인·만료 알림 자동 해소, 유효 시점 pending 탐지 소급 판정, 불변 PDF·재현 SHA 완료; 전자서명 예정 |
+| Licensing | 부분 구현 | 조건·도메인·기본 기간 템플릿과 추가 전용 리비전, 발급·수락·취소, 해시 토큰 구매자 제한 세션·버전 고정 클릭랩 증적, 불변 갱신 체인·만료 알림 자동 해소, 유효 시점 pending 탐지 소급 판정, 불변 PDF·재현 SHA 완료; 외부 전자서명 공급자 예정 |
 | 인증 | 완료 | OIDC JWT 검증, Workspace Membership, RBAC와 운영 fail-closed |
 | 감사·알림 | 부분 구현 | 사용자별 만료 알림 설정, 멱등 인앱 원장·읽음, HTTP 이메일 공급자·lease·backoff 전달, 갱신 수락 기반 파생 해소 상태와 Outbox 감사 이벤트 완료; 관리자 감사·알림 UI 예정 |
 
@@ -117,7 +117,7 @@ Vault 상세: [Vault 업로드·무결성](./vault-upload.md)
 
 ## 4. API 구현 현황
 
-모든 `/v1` 업무 API는 `x-workspace-id` 헤더가 필요하다. `/health`와 `/v1/system/capabilities`는 시스템 API이므로 작업공간 헤더를 요구하지 않는다.
+모든 `/v1` 작업공간 업무 API는 `x-workspace-id` 헤더가 필요하다. `/health`와 `/v1/system/capabilities`는 시스템 API이므로 작업공간 헤더를 요구하지 않는다. `/v1/public/license-acceptance-sessions/...`는 구매자 제한 bearer 토큰과 경로의 작업공간 ID를 사용하므로 Workspace 회원 헤더를 요구하지 않는다.
 
 OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하다. Workspace 목록·생성 API는 인증 주체를 기준으로 하므로 `x-workspace-id`를 받지 않는다.
 
@@ -181,6 +181,11 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `POST` | `/v1/licenses` | 완료 | 구조화된 조건과 허용 도메인으로 Draft 생성 |
 | `GET` | `/v1/licenses/{licenseId}/renewals` | 완료 | 어느 리비전에서든 루트부터 최신까지 갱신 체인 조회 |
 | `POST` | `/v1/licenses/{licenseId}/renewals` | 완료 | Accepted 최신 계약에서 비중첩 다음 Draft 리비전 생성 |
+| `GET` | `/v1/licenses/{licenseId}/acceptance-sessions` | 완료 | 구매자 제한 세션 이력과 클릭랩 증적 조회, 토큰 비노출 |
+| `POST` | `/v1/licenses/{licenseId}/acceptance-sessions` | 완료 | 정확한 Issued 스냅샷에 제한 토큰 세션 생성 |
+| `POST` | `/v1/license-acceptance-sessions/{sessionId}/cancel` | 완료 | 대기 세션 취소 또는 만료 확정 |
+| `GET` | `/v1/public/license-acceptance-sessions/{workspaceId}/{sessionId}` | 완료 | 제한 bearer 토큰으로 발급본·동의 문구 조회 |
+| `POST` | `/v1/public/license-acceptance-sessions/{workspaceId}/{sessionId}/accept` | 완료 | 구매자 이메일 일치 클릭랩 증적과 라이선스 수락 원자 저장 |
 | `POST` | `/v1/licenses/{licenseId}/reclassify` | 완료 | 계약 유효 시점·도메인에 맞는 pending 탐지만 원자적 소급 승인 |
 | `PATCH` | `/v1/licenses/{licenseId}/status` | 완료 | 발급·수락·취소 상태 전이와 수행 주체 기록 |
 | `GET` | `/v1/licenses/{licenseId}/documents` | 완료 | 라이선스 리비전별 불변 PDF 스냅샷 목록 |
@@ -209,7 +214,7 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 - 승인된 원본 단기 다운로드와 보존 예외 만료 파기 API
 - 악성 파일 검사와 공개 파생본 처리 API
 - 격리 브라우저 screenshot·첨부 원본 승인 다운로드·실제 공급자 발송/webhook 어댑터
-- 라이선스 구매자 제한 세션·전자서명·삭제 요청
+- 외부 전자서명 공급자 봉투·webhook·완료 증명과 라이선스 삭제 요청
 - 멤버 초대·삭제, Owner 이전과 강화 인증 세션
 
 ## 5. 영속화 모드
@@ -278,9 +283,9 @@ flowchart LR
 | 검증 | 결과 | 포함 범위 |
 | --- | --- | --- |
 | `pnpm typecheck` | 통과 | 전체 9개 workspace 프로젝트 |
-| `pnpm test` | 246개 통과 | 기존 전체 범위와 라이선스 갱신·알림 해소·탐지 소급 판정·이메일 retry·공급자 보안 계약 |
+| `pnpm test` | 251개 통과 | 기존 전체 범위와 구매자 제한 수락·라이선스 갱신·알림 해소·탐지 소급 판정·이메일 retry·공급자 보안 계약 |
 | `pnpm build` | 통과 | Next.js 프로덕션 빌드와 전체 TypeScript 빌드 |
-| `pnpm test:postgres` | 누적 DB·새 DB 각각 18개 통과 | 기존 전체 범위와 migration 034, 갱신 체인·만료 알림·불변성·Outbox·RLS |
+| `pnpm test:postgres` | 누적 DB·새 DB 각각 19개 통과 | 기존 전체 범위와 migration 035, 구매자 수락 동시성·증적 불변성·Outbox·RLS |
 | API 스모크 테스트 | 통과 | 생성·활성화·탐지·실행 요약·판정·사건·상태 |
 | 재시작 영속성 | 통과 | API 재시작 후 작품·탐지·사건·타임라인 재조회 |
 
@@ -370,7 +375,7 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 
 1. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력
 2. 격리 브라우저 screenshot과 첨부 원본 승인 다운로드
-3. 라이선스 구매자 제한 세션·전자서명 연동
+3. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
 4. 삭제 due worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 5. 전체 데이터 내보내기와 감사·알림 UI·공급자 webhook
 
@@ -395,6 +400,7 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 - [구조화 라이선스와 탐지 승인](./licensing.md)
 - [라이선스 불변 PDF 문서](./license-documents.md)
 - [라이선스 만료 예정 알림](./license-expiration-notifications.md)
+- [라이선스 구매자 제한 수락 세션](./license-acceptance-sessions.md)
 - [작업공간 보존 정책 기반 삭제](./workspace-deletion.md)
 - [서명 증거 manifest와 PDF 패키지](./evidence-packages.md)
 - [사건 공개 URL 캡처](./case-url-capture.md)

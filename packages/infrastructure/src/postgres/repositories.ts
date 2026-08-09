@@ -6,6 +6,7 @@ import type {
   CaseRepository,
   DetectionRepository,
   EvidencePackageRepository,
+  LicenseAcceptanceSessionRepository,
   LicenseDocumentRepository,
   LicenseRepository,
   LicenseTemplateRepository,
@@ -29,6 +30,7 @@ import { PostgresCaseResponseRepository } from "./postgres-case-response-reposit
 import { PostgresCaseResponseDeliveryRepository } from "./postgres-case-response-delivery-repository.js";
 import { PostgresDetectionRepository } from "./postgres-detection-repository.js";
 import { PostgresEvidencePackageRepository } from "./postgres-evidence-package-repository.js";
+import { PostgresLicenseAcceptanceSessionRepository } from "./postgres-license-acceptance-session-repository.js";
 import { PostgresLicenseRepository } from "./postgres-license-repository.js";
 import { PostgresLicenseTemplateRepository } from "./postgres-license-template-repository.js";
 import { PostgresLicenseDocumentRepository } from "./postgres-license-document-repository.js";
@@ -50,6 +52,7 @@ export interface RepositorySet {
   cases: CaseRepository;
   detections: DetectionRepository;
   evidencePackages: EvidencePackageRepository;
+  licenseAcceptanceSessions: LicenseAcceptanceSessionRepository;
   licenseDocuments: LicenseDocumentRepository;
   licenses: LicenseRepository;
   licenseTemplates: LicenseTemplateRepository;
@@ -74,6 +77,8 @@ export function createPostgresRepositories(pool: Pool): RepositorySet {
     cases: new PostgresCaseRepository(pool),
     detections: new PostgresDetectionRepository(pool),
     evidencePackages: new PostgresEvidencePackageRepository(pool),
+    licenseAcceptanceSessions:
+      new PostgresLicenseAcceptanceSessionRepository(pool),
     licenseDocuments: new PostgresLicenseDocumentRepository(pool),
     licenses: new PostgresLicenseRepository(pool),
     licenseTemplates: new PostgresLicenseTemplateRepository(pool),

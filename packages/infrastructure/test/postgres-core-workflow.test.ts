@@ -11,6 +11,7 @@ import {
   createOutboxEvent,
   EvidencePackageService,
   IdempotentEventConsumer,
+  LicenseAcceptanceService,
   LicenseService,
   LicenseTemplateService,
   LicenseDocumentService,
@@ -54,6 +55,7 @@ import {
   createPostgresRepositories,
   HmacEvidenceManifestIntegrity,
   InMemoryVaultObjectStore,
+  NodeLicenseAcceptanceSecurity,
   PngStructureValidator,
   PostgresInboxRepository,
   PostgresMonitoringRunRepository,
@@ -717,6 +719,204 @@ describePostgres("PostgreSQL core rights workflow", () => {
     });
 
     expect(pending.reviewStatus).toBe("pending");
+  });
+
+  it("atomically persists buyer license acceptance evidence and isolates sessions", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `acceptance-${randomUUID()}`;
+    let sequence = 0;
+    const dependencies = {
+      clock: { now: () => new Date("2026-08-08T00:00:00.000Z") },
+      ids: { next: () => `${workspaceId}-${++sequence}` },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const licenses = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      dependencies,
+    );
+    const security = new NodeLicenseAcceptanceSecurity();
+    const acceptances = new LicenseAcceptanceService(
+      repositories.licenseAcceptanceSessions,
+      repositories.licenses,
+      repositories.works,
+      security,
+      dependencies,
+    );
+    const work = await works.create({
+      title: "PostgreSQL 구매자 수락 작품",
+      workspaceId,
+    });
+    const license = await licenses.create({
+      buyerEmail: "buyer@example.com",
+      buyerName: "PostgreSQL 구매자",
+      createdBySubject: "artist-acceptance",
+      terms: {
+        allowAiTraining: false,
+        allowMerchandise: false,
+        allowModification: false,
+        allowRedistribution: false,
+        allowSublicensing: false,
+        amountMicros: "1000000",
+        creditRequired: true,
+        currency: "KRW",
+        exclusive: false,
+        media: ["웹"],
+        paymentStatus: "paid",
+        territories: ["KR"],
+        usageType: "commercial",
+      },
+      validFrom: "2026-08-01T00:00:00.000Z",
+      validUntil: "2027-08-01T00:00:00.000Z",
+      workId: work.id,
+      workspaceId,
+    });
+    await licenses.changeStatus(
+      workspaceId,
+      license.id,
+      { status: "issued" },
+      "artist-acceptance",
+    );
+    const session = await acceptances.create(
+      workspaceId,
+      license.id,
+      "artist-acceptance",
+      3_600,
+    );
+    const command = {
+      accessToken: session.accessToken,
+      clientIp: "127.0.0.1",
+      consent: true as const,
+      sessionId: session.id,
+      signerEmail: "buyer@example.com",
+      signerName: "PostgreSQL 구매자",
+      userAgent: "postgres-vitest",
+      workspaceId,
+    };
+    const [first, second] = await Promise.all([
+      acceptances.acceptPublic(command),
+      acceptances.acceptPublic(command),
+    ]);
+    const acceptedLicense = await licenses.get(workspaceId, license.id);
+    const stored = await pool.query<{
+      acceptance_evidence_sha256: string;
+      license_snapshot: { status: string };
+      status: string;
+      token_hash: string;
+    }>(
+      `SELECT acceptance_evidence_sha256, license_snapshot, status, token_hash
+       FROM license_acceptance_sessions
+       WHERE workspace_id = $1 AND id = $2`,
+      [workspaceId, session.id],
+    );
+    const eventTypes = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspaceId, license.id],
+    );
+
+    expect(first.session.status).toBe("accepted");
+    expect(second.session).toEqual(first.session);
+    expect(acceptedLicense).toMatchObject({
+      acceptedBySubject: `license-acceptance-session:${session.id}`,
+      status: "accepted",
+    });
+    expect(stored.rows[0]).toMatchObject({
+      license_snapshot: { status: "issued" },
+      status: "accepted",
+      token_hash: security.sha256(session.accessToken),
+    });
+    expect(stored.rows[0]?.token_hash).not.toBe(session.accessToken);
+    expect(stored.rows[0]?.license_snapshot).not.toHaveProperty(
+      "createdBySubject",
+    );
+    expect(stored.rows[0]?.license_snapshot).not.toHaveProperty(
+      "issuedBySubject",
+    );
+    expect(stored.rows[0]?.acceptance_evidence_sha256).toMatch(
+      /^[a-f0-9]{64}$/u,
+    );
+    expect(eventTypes.rows.map((row) => row.event_type)).toEqual([
+      "license.created",
+      "license.status.changed",
+      "license.acceptance.session.created",
+      "license.status.changed",
+      "license.acceptance.completed",
+    ]);
+    const acceptanceEventPayloads = await pool.query<{ payload: unknown }>(
+      `SELECT payload FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+         AND event_type LIKE 'license.acceptance.%'`,
+      [workspaceId, license.id],
+    );
+    expect(JSON.stringify(acceptanceEventPayloads.rows)).not.toContain(
+      session.accessToken,
+    );
+    await expect(
+      pool.query(
+        `UPDATE license_acceptance_sessions
+         SET accepted_by_name = 'tampered'
+         WHERE workspace_id = $1 AND id = $2`,
+        [workspaceId, session.id],
+      ),
+    ).rejects.toThrow("terminal license acceptance session is immutable");
+    expect(
+      await repositories.licenseAcceptanceSessions.findById(
+        "another-workspace",
+        session.id,
+      ),
+    ).toBeNull();
+
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (role.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$ BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON license_acceptance_sessions TO artist_guild_rls_test",
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hidden = await client.query(
+          "SELECT id FROM license_acceptance_sessions WHERE id = $1",
+          [session.id],
+        );
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspaceId],
+        );
+        const visible = await client.query(
+          "SELECT id FROM license_acceptance_sessions WHERE id = $1",
+          [session.id],
+        );
+        expect(hidden.rows).toEqual([]);
+        expect(visible.rows).toEqual([{ id: session.id }]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
   });
 
   it("persists, deduplicates, delivers, and isolates license expiry notifications", async () => {

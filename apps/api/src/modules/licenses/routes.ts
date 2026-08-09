@@ -1,18 +1,25 @@
 import type {
+  AcceptLicenseRequest,
   ChangeLicenseStatusRequest,
+  CreateLicenseAcceptanceSessionRequest,
+  CreateLicenseAcceptanceSessionResponse,
   CreateLicenseRequest,
   CreateLicenseRenewalRequest,
   CreateLicenseTemplateRequest,
   LicenseResponse,
   LicenseDocumentResponse,
+  LicenseAcceptanceSessionResponse,
   LicenseTemplateResponse,
   ListLicenseDocumentsResponse,
+  ListLicenseAcceptanceSessionsResponse,
   ListLicenseRenewalsResponse,
   ListLicensesResponse,
   ListLicenseTemplatesResponse,
   ReclassifyLicenseDetectionsResponse,
+  PublicLicenseAcceptanceViewResponse,
   UpdateLicenseTemplateRequest,
 } from "@artist-guild/contracts";
+import { DomainForbiddenError } from "@artist-guild/domain";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import { z } from "zod";
 
@@ -107,6 +114,21 @@ const createLicenseRenewalSchema = z
       !value.templateId ||
       (value.terms === undefined && value.domains === undefined),
   );
+const createLicenseAcceptanceSessionSchema = z.object({
+  expiresInSeconds: z.number().int().min(300).max(604_800).optional(),
+});
+const acceptLicenseSchema = z.object({
+  consent: z.literal(true),
+  signerEmail: z.string().email().max(320),
+  signerName: z.string().min(1).max(200),
+});
+const acceptanceSessionParamsSchema = z.object({
+  sessionId: z.string().min(1).max(200),
+});
+const publicAcceptanceSessionParamsSchema = z.object({
+  sessionId: z.string().min(1).max(200),
+  workspaceId: z.string().min(1).max(200),
+});
 
 export function registerLicenseRoutes(
   app: FastifyInstance,
@@ -215,6 +237,108 @@ export function registerLicenseRoutes(
         ),
         nextCursor: null,
       };
+    },
+  );
+
+  app.get<{ Params: { licenseId: string } }>(
+    "/v1/licenses/:licenseId/acceptance-sessions",
+    async (request, reply): Promise<ListLicenseAcceptanceSessionsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { licenseId } = licenseParamsSchema.parse(request.params);
+      const items = await context.licenseAcceptanceService.list(
+        workspaceId,
+        licenseId,
+      );
+      return noStore(reply).send({ items, nextCursor: null });
+    },
+  );
+
+  app.post<{
+    Body: CreateLicenseAcceptanceSessionRequest;
+    Params: { licenseId: string };
+  }>(
+    "/v1/licenses/:licenseId/acceptance-sessions",
+    async (request, reply): Promise<CreateLicenseAcceptanceSessionResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const { licenseId } = licenseParamsSchema.parse(request.params);
+      const input = createLicenseAcceptanceSessionSchema.parse(
+        request.body ?? {},
+      ) as CreateLicenseAcceptanceSessionRequest;
+      const session = await context.licenseAcceptanceService.create(
+        workspaceId,
+        licenseId,
+        subject,
+        input.expiresInSeconds,
+      );
+      return noStore(reply).code(201).send(session);
+    },
+  );
+
+  app.post<{ Params: { sessionId: string } }>(
+    "/v1/license-acceptance-sessions/:sessionId/cancel",
+    async (request, reply): Promise<LicenseAcceptanceSessionResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const { sessionId } = acceptanceSessionParamsSchema.parse(
+        request.params,
+      );
+      const session = await context.licenseAcceptanceService.cancel(
+        workspaceId,
+        sessionId,
+      );
+      return noStore(reply).send(session);
+    },
+  );
+
+  app.get<{
+    Params: { sessionId: string; workspaceId: string };
+  }>(
+    "/v1/public/license-acceptance-sessions/:workspaceId/:sessionId",
+    async (request, reply): Promise<PublicLicenseAcceptanceViewResponse> => {
+      noStore(reply);
+      const { sessionId, workspaceId } =
+        publicAcceptanceSessionParamsSchema.parse(request.params);
+      const session = await context.licenseAcceptanceService.viewPublic(
+        workspaceId,
+        sessionId,
+        acceptanceBearerToken(request.headers.authorization),
+      );
+      return noStore(reply).send(session);
+    },
+  );
+
+  app.post<{
+    Body: AcceptLicenseRequest;
+    Params: { sessionId: string; workspaceId: string };
+  }>(
+    "/v1/public/license-acceptance-sessions/:workspaceId/:sessionId/accept",
+    async (request, reply): Promise<PublicLicenseAcceptanceViewResponse> => {
+      noStore(reply);
+      const { sessionId, workspaceId } =
+        publicAcceptanceSessionParamsSchema.parse(request.params);
+      const input = acceptLicenseSchema.parse(
+        request.body,
+      ) as AcceptLicenseRequest;
+      const session = await context.licenseAcceptanceService.acceptPublic({
+        ...input,
+        accessToken: acceptanceBearerToken(request.headers.authorization),
+        clientIp: request.ip,
+        sessionId,
+        userAgent: request.headers["user-agent"] ?? "unknown",
+        workspaceId,
+      });
+      return noStore(reply).send(session);
     },
   );
 
@@ -405,4 +529,24 @@ function attachment(
     .header("content-type", "application/pdf")
     .header("etag", `"${etag}"`)
     .header("x-content-type-options", "nosniff");
+}
+
+function noStore(reply: FastifyReply): FastifyReply {
+  return reply
+    .header("cache-control", "private, no-store")
+    .header("x-content-type-options", "nosniff");
+}
+
+function acceptanceBearerToken(
+  authorization: string | undefined,
+): string {
+  const match = authorization
+    ? /^Bearer\s+(\S+)$/iu.exec(authorization.trim())
+    : null;
+  if (!match?.[1]) {
+    throw new DomainForbiddenError(
+      "라이선스 수락 세션 접근 토큰이 올바르지 않습니다.",
+    );
+  }
+  return match[1];
 }

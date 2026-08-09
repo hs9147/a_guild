@@ -44,6 +44,8 @@ export const WORK_PROVENANCE_REVISION_GUARD_MIGRATION_ID =
 export const LICENSE_TEMPLATES_MIGRATION_ID = "032_license_templates";
 export const NOTIFICATIONS_MIGRATION_ID = "033_notifications";
 export const LICENSE_RENEWALS_MIGRATION_ID = "034_license_renewals";
+export const LICENSE_ACCEPTANCE_SESSIONS_MIGRATION_ID =
+  "035_license_acceptance_sessions";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -3034,4 +3036,121 @@ CREATE TRIGGER license_renewal_identity_immutable
 BEFORE UPDATE OF renewed_from_license_id, renewal_root_license_id,
   revision_number ON licenses
 FOR EACH ROW EXECUTE FUNCTION prevent_license_renewal_identity_update();
+`;
+
+export const LICENSE_ACCEPTANCE_SESSIONS_SQL = `
+CREATE TABLE IF NOT EXISTS license_acceptance_sessions (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  license_id text NOT NULL,
+  license_revision_number integer NOT NULL CHECK (license_revision_number > 0),
+  buyer_email text NOT NULL CHECK (char_length(buyer_email) BETWEEN 3 AND 320),
+  token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  license_snapshot jsonb NOT NULL CHECK (jsonb_typeof(license_snapshot) = 'object'),
+  license_snapshot_sha256 text NOT NULL CHECK (
+    license_snapshot_sha256 ~ '^[0-9a-f]{64}$'
+  ),
+  work_title text NOT NULL CHECK (char_length(work_title) BETWEEN 1 AND 200),
+  consent_version text NOT NULL CHECK (
+    consent_version = 'artist-guild-license-clickwrap-v1'
+  ),
+  consent_text text NOT NULL CHECK (char_length(consent_text) BETWEEN 1 AND 2000),
+  signature_method text NOT NULL CHECK (signature_method = 'clickwrap'),
+  status text NOT NULL CHECK (
+    status IN ('pending', 'accepted', 'cancelled', 'expired')
+  ),
+  expires_at timestamptz NOT NULL,
+  acceptance_evidence_sha256 text CHECK (
+    acceptance_evidence_sha256 IS NULL OR
+    acceptance_evidence_sha256 ~ '^[0-9a-f]{64}$'
+  ),
+  accepted_at timestamptz,
+  accepted_by_name text CHECK (
+    accepted_by_name IS NULL OR char_length(accepted_by_name) BETWEEN 1 AND 200
+  ),
+  accepted_by_email text CHECK (
+    accepted_by_email IS NULL OR char_length(accepted_by_email) BETWEEN 3 AND 320
+  ),
+  accepted_client_ip text CHECK (
+    accepted_client_ip IS NULL OR char_length(accepted_client_ip) BETWEEN 1 AND 64
+  ),
+  accepted_user_agent text CHECK (
+    accepted_user_agent IS NULL OR char_length(accepted_user_agent) BETWEEN 1 AND 500
+  ),
+  created_by_subject text NOT NULL CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  FOREIGN KEY (workspace_id, license_id)
+    REFERENCES licenses (workspace_id, id)
+    ON DELETE CASCADE,
+  CHECK (expires_at > created_at),
+  CHECK (updated_at >= created_at),
+  CHECK ((license_snapshot->>'id') = license_id),
+  CHECK ((license_snapshot->>'workspaceId') = workspace_id),
+  CHECK ((license_snapshot->>'revisionNumber')::integer = license_revision_number),
+  CHECK ((license_snapshot->>'status') = 'issued'),
+  CHECK ((license_snapshot->>'buyerEmail') = buyer_email),
+  CHECK (
+    (status = 'accepted' AND acceptance_evidence_sha256 IS NOT NULL AND
+      accepted_at IS NOT NULL AND accepted_at >= created_at AND
+      accepted_at < expires_at AND accepted_by_name IS NOT NULL AND
+      accepted_by_email = buyer_email AND accepted_client_ip IS NOT NULL AND
+      accepted_user_agent IS NOT NULL) OR
+    (status <> 'accepted' AND acceptance_evidence_sha256 IS NULL AND
+      accepted_at IS NULL AND accepted_by_name IS NULL AND
+      accepted_by_email IS NULL AND accepted_client_ip IS NULL AND
+      accepted_user_agent IS NULL)
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS license_acceptance_sessions_active_idx
+  ON license_acceptance_sessions (
+    workspace_id, license_id, license_revision_number
+  ) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS license_acceptance_sessions_license_created_idx
+  ON license_acceptance_sessions (
+    workspace_id, license_id, created_at DESC, id DESC
+  );
+
+ALTER TABLE license_acceptance_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_acceptance_sessions FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_acceptance_sessions_workspace_isolation
+  ON license_acceptance_sessions
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION enforce_license_acceptance_session_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.license_id IS DISTINCT FROM NEW.license_id OR
+     OLD.license_revision_number IS DISTINCT FROM NEW.license_revision_number OR
+     OLD.buyer_email IS DISTINCT FROM NEW.buyer_email OR
+     OLD.token_hash IS DISTINCT FROM NEW.token_hash OR
+     OLD.license_snapshot IS DISTINCT FROM NEW.license_snapshot OR
+     OLD.license_snapshot_sha256 IS DISTINCT FROM NEW.license_snapshot_sha256 OR
+     OLD.work_title IS DISTINCT FROM NEW.work_title OR
+     OLD.consent_version IS DISTINCT FROM NEW.consent_version OR
+     OLD.consent_text IS DISTINCT FROM NEW.consent_text OR
+     OLD.signature_method IS DISTINCT FROM NEW.signature_method OR
+     OLD.expires_at IS DISTINCT FROM NEW.expires_at OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'license acceptance session identity is immutable';
+  END IF;
+  IF OLD.status <> 'pending' AND OLD IS DISTINCT FROM NEW THEN
+    RAISE EXCEPTION 'terminal license acceptance session is immutable';
+  END IF;
+  IF OLD.status = 'pending' AND NEW.status NOT IN ('accepted', 'cancelled', 'expired') THEN
+    RAISE EXCEPTION 'license acceptance session transition is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_acceptance_session_transition
+BEFORE UPDATE ON license_acceptance_sessions
+FOR EACH ROW EXECUTE FUNCTION enforce_license_acceptance_session_transition();
 `;

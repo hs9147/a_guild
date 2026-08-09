@@ -5,6 +5,7 @@ import type {
   CaseResponseResponse,
   CaseResponseDeliveryResponse,
   CaseResponseInboundResponse,
+  CreateLicenseAcceptanceSessionResponse,
   CreateCaseEvidenceAttachmentResponse,
   CreateVaultUploadResponse,
   DetectionResponse,
@@ -12,9 +13,11 @@ import type {
   LicenseDocumentResponse,
   LicenseResponse,
   LicenseTemplateResponse,
+  ListLicenseAcceptanceSessionsResponse,
   MonitoringAllowlistEntryResponse,
   MonitoringRunResponse,
   NotificationResponse,
+  PublicLicenseAcceptanceViewResponse,
   ReclassifyMonitoringAllowlistEntryResponse,
   RightsCaseResponse,
   WorkResponse,
@@ -706,14 +709,78 @@ describe("API server", () => {
       method: "PATCH",
       url: `/v1/licenses/${license.id}/status`,
     });
-    const accepted = await app.inject({
-      body: { status: "accepted" },
+    const createdAcceptance = await app.inject({
+      body: { expiresInSeconds: 3_600 },
+      headers,
+      method: "POST",
+      url: `/v1/licenses/${license.id}/acceptance-sessions`,
+    });
+    const acceptanceSession =
+      createdAcceptance.json<CreateLicenseAcceptanceSessionResponse>();
+    const publicAcceptanceUrl = acceptanceSession.publicPath;
+    const missingAcceptanceToken = await app.inject({
+      method: "GET",
+      url: publicAcceptanceUrl,
+    });
+    const invalidAcceptanceToken = await app.inject({
+      headers: { authorization: "Bearer invalid-token" },
+      method: "GET",
+      url: publicAcceptanceUrl,
+    });
+    const viewedAcceptance = await app.inject({
       headers: {
-        ...headers,
-        "x-development-subject": "buyer-licensee",
+        authorization: `Bearer ${acceptanceSession.accessToken}`,
       },
-      method: "PATCH",
-      url: `/v1/licenses/${license.id}/status`,
+      method: "GET",
+      url: publicAcceptanceUrl,
+    });
+    const rejectedSigner = await app.inject({
+      body: {
+        consent: true,
+        signerEmail: "other@example.com",
+        signerName: "다른 구매자",
+      },
+      headers: {
+        authorization: `Bearer ${acceptanceSession.accessToken}`,
+      },
+      method: "POST",
+      url: `${publicAcceptanceUrl}/accept`,
+    });
+    const acceptedViewResponse = await app.inject({
+      body: {
+        consent: true,
+        signerEmail: "buyer@example.com",
+        signerName: "예시 구매자",
+      },
+      headers: {
+        authorization: `Bearer ${acceptanceSession.accessToken}`,
+      },
+      method: "POST",
+      url: `${publicAcceptanceUrl}/accept`,
+    });
+    const acceptedView =
+      acceptedViewResponse.json<PublicLicenseAcceptanceViewResponse>();
+    const replayedAcceptance = await app.inject({
+      body: {
+        consent: true,
+        signerEmail: "buyer@example.com",
+        signerName: "예시 구매자",
+      },
+      headers: {
+        authorization: `Bearer ${acceptanceSession.accessToken}`,
+      },
+      method: "POST",
+      url: `${publicAcceptanceUrl}/accept`,
+    });
+    const listedAcceptances = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/licenses/${license.id}/acceptance-sessions`,
+    });
+    const accepted = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/licenses/${license.id}`,
     });
     const reclassified = await app.inject({
       headers,
@@ -801,8 +868,66 @@ describe("API server", () => {
       reviewStatus: "pending",
     });
     expect(issued.json()).toMatchObject({ status: "issued" });
+    expect(createdAcceptance.statusCode).toBe(201);
+    expect(createdAcceptance.headers["cache-control"]).toBe(
+      "private, no-store",
+    );
+    expect(acceptanceSession).toMatchObject({
+      buyerEmail: "buyer@example.com",
+      licenseId: license.id,
+      licenseRevisionNumber: 1,
+      signatureMethod: "clickwrap",
+      status: "pending",
+    });
+    expect(acceptanceSession.accessToken).toHaveLength(43);
+    expect(missingAcceptanceToken.statusCode).toBe(403);
+    expect(missingAcceptanceToken.headers["cache-control"]).toBe(
+      "private, no-store",
+    );
+    expect(invalidAcceptanceToken.statusCode).toBe(403);
+    expect(viewedAcceptance.json()).toMatchObject({
+      consentText: expect.stringContaining("라이선스를 수락합니다"),
+      licenseSnapshot: { id: license.id, status: "issued" },
+      session: { id: acceptanceSession.id, status: "pending" },
+      workTitle: "라이선스 작품",
+    });
+    expect(JSON.stringify(viewedAcceptance.json())).not.toContain(
+      acceptanceSession.accessToken,
+    );
+    expect(rejectedSigner.statusCode).toBe(400);
+    expect(acceptedViewResponse.statusCode).toBe(200);
+    expect(acceptedView.session).toMatchObject({
+      acceptedByEmail: "buyer@example.com",
+      acceptedByName: "예시 구매자",
+      status: "accepted",
+    });
+    expect(acceptedView.session).not.toHaveProperty("acceptedClientIp");
+    expect(acceptedView.session).not.toHaveProperty("acceptedUserAgent");
+    expect(acceptedView.session).not.toHaveProperty("createdBySubject");
+    expect(acceptedView.licenseSnapshot).not.toHaveProperty(
+      "createdBySubject",
+    );
+    expect(acceptedView.licenseSnapshot).not.toHaveProperty(
+      "issuedBySubject",
+    );
+    expect(replayedAcceptance.json()).toEqual(acceptedView);
+    expect(
+      listedAcceptances.json<ListLicenseAcceptanceSessionsResponse>(),
+    ).toMatchObject({
+      items: [
+        expect.objectContaining({
+          id: acceptanceSession.id,
+          status: "accepted",
+        }),
+      ],
+      nextCursor: null,
+    });
+    expect(JSON.stringify(listedAcceptances.json())).not.toContain(
+      acceptanceSession.accessToken,
+    );
+    expect(listedAcceptances.json()).not.toHaveProperty("tokenHash");
     expect(accepted.json()).toMatchObject({
-      acceptedBySubject: "buyer-licensee",
+      acceptedBySubject: `license-acceptance-session:${acceptanceSession.id}`,
       effectivityStatus: "active",
       status: "accepted",
     });

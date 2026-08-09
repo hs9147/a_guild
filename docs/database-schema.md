@@ -2,11 +2,11 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.17 |
+| 문서 버전 | v1.18 |
 | 기준일 | 2026-08-08 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
-| 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스 갱신·발급 문서·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
+| 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스 갱신·발급 문서·구매자 수락 증적·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
 
 ## 1. 스키마 요약
 
@@ -35,6 +35,7 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `license_template_revisions` | 템플릿 추가 전용 이력 | 리비전별 전체 조건과 변경 주체·시각 |
 | `license_domains` | 라이선스 허용 사용처 | 라이선스별 정규화 도메인과 하위 도메인 정책 |
 | `license_documents` | 불변 라이선스 발급본 | 라이선스·작품 스냅샷, 렌더러 버전과 PDF SHA-256 |
+| `license_acceptance_sessions` | 구매자 제한 수락 증적 | 토큰 해시, Issued 스냅샷·해시, 동의 버전·서명자·수락 환경 |
 | `notification_preferences` | 사용자 알림 설정 | 작업공간·주체별 이메일, 만료 채널과 1~90일 사전 기간 |
 | `notifications` | 인앱 알림 원장 | 수신 주체, 라이선스·만료 시각, 멱등 키, 제목·본문과 읽음 시각 |
 | `notification_deliveries` | 채널 전달 원장 | 인앱·이메일 상태, 수신 주소, claim·시도·오류·공급자 message ID |
@@ -67,6 +68,7 @@ erDiagram
     WORKS ||--o{ LICENSES : "workspace_id + work_id"
     LICENSES ||--o{ LICENSE_DOMAINS : "workspace_id + license_id"
     LICENSES ||--o{ LICENSE_DOCUMENTS : "workspace_id + license_id"
+    LICENSES ||--o{ LICENSE_ACCEPTANCE_SESSIONS : "workspace_id + license_id"
     LICENSES ||--o{ NOTIFICATIONS : "workspace_id + license_id"
     NOTIFICATIONS ||--|{ NOTIFICATION_DELIVERIES : "workspace_id + notification_id"
     WORKS ||--o{ LICENSE_DOCUMENTS : "workspace_id + work_id"
@@ -182,6 +184,23 @@ erDiagram
         text renderer_version
         text document_sha256
         timestamptz created_at
+    }
+
+    LICENSE_ACCEPTANCE_SESSIONS {
+        text id PK
+        text workspace_id
+        text license_id FK
+        integer license_revision_number
+        text token_hash UK
+        jsonb license_snapshot
+        text license_snapshot_sha256
+        text consent_version
+        text consent_text
+        text signature_method
+        text status
+        timestamptz expires_at
+        text acceptance_evidence_sha256
+        timestamptz accepted_at
     }
 
     NOTIFICATION_PREFERENCES {
@@ -700,7 +719,34 @@ erDiagram
 
 `(workspace_id, license_id, license_revision_number)` 유일 제약으로 재시도와 동시 요청을 멱등 처리한다. 라이선스·작품 복합 외래 키와 JSONB 내부 ID·작업공간·리비전 CHECK가 다른 자료의 혼입을 막으며 snapshot 상태는 `issued|accepted`만 허용한다. 모든 UPDATE를 거부하는 trigger, `ENABLE/FORCE RLS`와 리비전별 최신 조회 인덱스를 적용한다. 다운로드 시 저장 스냅샷을 재렌더해 `document_sha256`과 비교한다.
 
-### 3.7.4 알림 설정·원장·전달
+### 3.7.4 `license_acceptance_sessions`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 구매자 제한 세션 식별자 |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자 |
+| `license_id` | `text` | 불가 | 정확한 발급 라이선스 |
+| `license_revision_number` | `integer` | 불가 | 고정한 발급 리비전 |
+| `buyer_email` | `text` | 불가 | 발급본에서 고정한 정규화 구매자 이메일 |
+| `token_hash` | `text` | 불가 | 원문을 저장하지 않는 64자리 SHA-256, 전역 유일 |
+| `license_snapshot` | `jsonb` | 불가 | 공개 구매자 화면에 표시한 전체 `issued` 발급본 |
+| `license_snapshot_sha256` | `text` | 불가 | canonical 발급본의 64자리 SHA-256 |
+| `work_title` | `text` | 불가 | 세션 생성 시점 작품 제목 |
+| `consent_version` | `text` | 불가 | `artist-guild-license-clickwrap-v1` |
+| `consent_text` | `text` | 불가 | 해당 버전에서 구매자에게 표시한 정확한 불변 문구 |
+| `signature_method` | `text` | 불가 | 현재 `clickwrap` |
+| `status` | `text` | 불가 | `pending`, `accepted`, `cancelled`, `expired` |
+| `expires_at` | `timestamptz` | 불가 | 토큰 만료 시각 |
+| `acceptance_evidence_sha256` | `text` | 가능 | 수락 canonical 증적 SHA-256 |
+| `accepted_at` | `timestamptz` | 가능 | 정확한 수락 시각 |
+| `accepted_by_name`, `accepted_by_email` | `text` | 가능 | 수락자가 제출한 이름과 구매자 일치 이메일 |
+| `accepted_client_ip`, `accepted_user_agent` | `text` | 가능 | 부정 방지·감사용 요청 환경 |
+| `created_by_subject` | `text` | 불가 | 세션 생성 주체 |
+| `created_at`, `updated_at` | `timestamptz` | 불가 | 생성·최종 상태 시각 |
+
+같은 작업공간·라이선스·리비전의 `pending` 행은 부분 유일 인덱스로 하나만 허용한다. 라이선스 복합 외래 키와 JSONB 내부 ID·작업공간·리비전·상태·구매자 CHECK가 세션과 표시 스냅샷을 결합한다. `accepted`는 증적 해시·시각·서명자·IP·User-Agent가 모두 있어야 하고 만료 전이어야 한다. trigger는 식별 정보와 발급본·해시·동의 버전·만료 시각을 불변으로 만들고 `pending`에서 터미널 상태로만 전이시키며 터미널 행 변경을 거부한다. `ENABLE/FORCE RLS`를 적용한다.
+
+### 3.7.5 알림 설정·원장·전달
 
 `notification_preferences`는 `(workspace_id, subject)`를 기본 키로 사용한다. 설정이 없으면 애플리케이션이 인앱 활성, 이메일 비활성, 14일 전 기본값을 적용한다. 이메일 채널이 활성화된 행에는 이메일 주소가 반드시 있어야 하며 사전 기간은 1~90일이다.
 
@@ -971,7 +1017,7 @@ manifest는 JSON 객체여야 하며 내부 `packageId`, `workspaceId`, 사건·
 
 ### 3.18 작업공간 RLS 정책
 
-`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `license_acceptance_sessions`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -1118,6 +1164,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 32 | `032_license_templates` | 라이선스 템플릿·추가 전용 리비전, 계약 출처 FK·불변 trigger, RLS·Outbox aggregate |
 | 33 | `033_notifications` | 사용자 알림 설정, 멱등 만료 알림·채널 전달 ledger, lease·불변 trigger·RLS와 Outbox aggregate |
 | 34 | `034_license_renewals` | 기존 루트 백필, 자기 참조 갱신 체인·연속 리비전·불변 식별자 제약과 인덱스 |
+| 35 | `035_license_acceptance_sessions` | 구매자 제한 토큰 해시·발급본·클릭랩 증적, 터미널 불변 trigger·RLS·활성 세션 유일성 |
 
 실행 방식:
 
@@ -1150,6 +1197,8 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - 라이선스 갱신 루트·직전 계약·연속 리비전·동일 작품 연결과 체인 식별자 불변성
 - 라이선스 리비전별 발급 문서 중복 저장과 발급 후 모든 행 변경 차단
 - 라이선스 문서의 행 연결 정보·JSON 스냅샷·SHA-256 형식 일치 강제
+- 같은 라이선스 리비전의 활성 구매자 세션 중복과 원문 토큰 저장 방지
+- 구매자 수락의 발급 스냅샷·동의 증적·서명자·요청 환경 완전성과 터미널 불변성
 - 같은 라이선스 리비전·종료 시각의 만료 알림 중복 생성 차단
 - 알림 내용·읽음 시각과 완료된 채널 전달 결과의 불변성
 - 이메일 전달 claim lease·시도 횟수·상태별 필드 일관성과 작업공간 RLS
