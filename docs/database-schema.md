@@ -41,6 +41,8 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `license_domains` | 라이선스 허용 사용처 | 라이선스별 정규화 도메인과 하위 도메인 정책 |
 | `license_documents` | 불변 라이선스 발급본 | 라이선스·작품 스냅샷, 렌더러 버전과 PDF SHA-256 |
 | `license_acceptance_sessions` | 구매자 제한 수락 증적 | 토큰 해시, Issued 스냅샷·해시, 동의 버전·서명자·수락 환경 |
+| `license_signature_envelopes` | 외부 전자서명 봉투 | 정확한 발급 문서·공급자 봉투·서명자·상태·완료 증명 |
+| `license_signature_envelope_events` | 전자서명 공급자 이벤트 원장 | 이벤트 ID·payload SHA-256·상태·적용 여부·발생/수신 시각 |
 | `notification_preferences` | 사용자 알림 설정 | 작업공간·주체별 이메일, 만료 채널과 1~90일 사전 기간 |
 | `notifications` | 인앱 알림 원장 | 수신 주체, 라이선스·만료 시각, 멱등 키, 제목·본문과 읽음 시각 |
 | `notification_deliveries` | 채널 전달 원장 | 인앱·이메일 상태, 수신 주소, claim·시도·오류·공급자 message ID |
@@ -74,6 +76,9 @@ erDiagram
     LICENSES ||--o{ LICENSE_DOMAINS : "workspace_id + license_id"
     LICENSES ||--o{ LICENSE_DOCUMENTS : "workspace_id + license_id"
     LICENSES ||--o{ LICENSE_ACCEPTANCE_SESSIONS : "workspace_id + license_id"
+    LICENSES ||--o{ LICENSE_SIGNATURE_ENVELOPES : "workspace_id + license_id"
+    LICENSE_DOCUMENTS ||--o| LICENSE_SIGNATURE_ENVELOPES : "exact revision document"
+    LICENSE_SIGNATURE_ENVELOPES ||--o{ LICENSE_SIGNATURE_ENVELOPE_EVENTS : "workspace_id + envelope_id"
     LICENSES ||--o{ NOTIFICATIONS : "workspace_id + license_id"
     NOTIFICATIONS ||--|{ NOTIFICATION_DELIVERIES : "workspace_id + notification_id"
     WORKS ||--o{ LICENSE_DOCUMENTS : "workspace_id + work_id"
@@ -859,6 +864,14 @@ import 원장은 공급자·원본 참조, 원본 SHA-256, 서버 정규화 SHA-
 
 같은 작업공간·라이선스·리비전의 `pending` 행은 부분 유일 인덱스로 하나만 허용한다. 라이선스 복합 외래 키와 JSONB 내부 ID·작업공간·리비전·상태·구매자 CHECK가 세션과 표시 스냅샷을 결합한다. `accepted`는 증적 해시·시각·서명자·IP·User-Agent가 모두 있어야 하고 만료 전이어야 한다. trigger는 식별 정보와 발급본·해시·동의 버전·만료 시각을 불변으로 만들고 `pending`에서 터미널 상태로만 전이시키며 터미널 행 변경을 거부한다. `ENABLE/FORCE RLS`를 적용한다.
 
+### 3.7.4.1 `license_signature_envelopes`, `license_signature_envelope_events`
+
+봉투 테이블은 내부·작업공간·라이선스·리비전·문서 ID, 공급자와 공급자 봉투 ID, 최초 서명자, `pending|sent|completed|declined|voided|failed` 상태, 생성 감사와 마지막 적용 공급자 이벤트를 저장한다. 완료 상태는 완료 시각·서명자·완료 문서 SHA-256·완료 증명 ID가 모두 필요하다. 거절·실패·무효화도 각 터미널 시각과 상태별 필드를 CHECK로 강제한다.
+
+`(workspace_id, license_id, license_revision_number)`와 `(provider, provider_envelope_id)` 유일 제약이 한 리비전·공급자 봉투의 중복을 차단한다. 라이선스와 정확한 `(workspace_id, document_id, license_id, license_revision_number)` 발급 문서에 복합 외래 키로 연결한다. trigger는 식별 정보, 생성 출처와 터미널 행을 불변으로 만들고 `pending → sent|terminal`, `sent → terminal`만 허용한다. 마지막 공급자 이벤트와 변경 시각은 역행할 수 없다.
+
+이벤트 테이블은 전역 `(provider, provider_event_id)` 유일성, payload SHA-256, 공급자 발생 시각·서버 수신 시각과 실제 상태 적용 여부를 추가 전용으로 저장한다. 모든 UPDATE는 trigger가 거부한다. 두 테이블 모두 `ENABLE/FORCE RLS`를 적용하며 봉투 완료와 조건부 라이선스 `issued → accepted`, Outbox 저장은 하나의 트랜잭션이다.
+
 ### 3.7.5 알림 설정·원장·전달
 
 `notification_preferences`는 `(workspace_id, subject)`를 기본 키로 사용한다. 설정이 없으면 애플리케이션이 인앱 활성, 이메일 비활성, 14일 전 기본값을 적용한다. 이메일 채널이 활성화된 행에는 이메일 주소가 반드시 있어야 하며 사전 기간은 1~90일이다.
@@ -1133,7 +1146,7 @@ manifest는 JSON 객체여야 하며 내부 `packageId`, `workspaceId`, 사건·
 
 ### 3.18 작업공간 RLS 정책
 
-`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_provider_billing_imports`, `monitoring_provider_billing_import_rows`, `monitoring_provider_billing_sources`, `monitoring_provider_billing_fetch_configurations`, `monitoring_provider_billing_fetch_runs`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `license_acceptance_sessions`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_provider_billing_imports`, `monitoring_provider_billing_import_rows`, `monitoring_provider_billing_sources`, `monitoring_provider_billing_fetch_configurations`, `monitoring_provider_billing_fetch_runs`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `license_acceptance_sessions`, `license_signature_envelopes`, `license_signature_envelope_events`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -1287,6 +1300,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 39 | `039_workspace_deletion_billing_sources` | 자동 fetch 원문 객체 원장·불변성·RLS, 삭제 저장소 종류와 import-before-call 정리 경계 |
 | 40 | `040_monitoring_provider_billing_fetch_targets` | 다중 target 설정·secret 참조, 기간별 분산 claim·lease·실패 실행 원장과 RLS |
 | 41 | `041_monitoring_provider_billing_import_count_guard_fix` | import·행 공용 deferred count trigger의 테이블별 식별자 안전 분기 보정 |
+| 42 | `042_license_signature_envelopes` | 정확한 발급 문서 연결, 공급자 봉투·불변 webhook 이벤트·완료 증명, 전이 trigger와 RLS |
 
 실행 방식:
 

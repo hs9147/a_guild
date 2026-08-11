@@ -199,7 +199,7 @@ stateDiagram-v2
 ## 다음 연결 지점
 
 1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
-2. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
+2. 전자서명 공급자 인증서·감사 PDF WORM 보존과 secret manager·키 회전
 3. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집
 4. 실제 플랫폼 발송 어댑터와 webhook 서명 검증
 5. 청구 비용·health 지표와 외부 secret manager resolver

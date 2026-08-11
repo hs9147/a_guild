@@ -12,6 +12,9 @@ import {
   LicenseDocumentService,
   LicenseAcceptanceService,
   type LicenseAcceptanceSecurity,
+  LicenseSignatureEnvelopeService,
+  type LicenseSignatureProvider,
+  type LicenseSignatureWebhookVerifier,
   LicenseDetectionReclassificationService,
   type LicensePdfRenderer,
   LicenseService,
@@ -53,6 +56,7 @@ import {
   InMemoryLicenseAcceptanceSessionRepository,
   InMemoryLicenseTemplateRepository,
   InMemoryLicenseDocumentRepository,
+  InMemoryLicenseSignatureEnvelopeRepository,
   InMemoryMonitoringAllowlistRepository,
   InMemoryMonitoringProviderBillingRepository,
   InMemoryMonitoringProviderBillingImportRepository,
@@ -73,6 +77,8 @@ import {
   RandomIdGenerator,
   SystemClock,
   DisabledCaseResponseDeliveryProvider,
+  DisabledLicenseSignatureProvider,
+  DisabledLicenseSignatureWebhookVerifier,
 } from "@artist-guild/infrastructure";
 
 import type { RequestAuthenticator } from "./auth/oidc-authenticator.js";
@@ -87,6 +93,8 @@ export interface AppContext {
   evidencePackageService: EvidencePackageService;
   licenseDocumentService: LicenseDocumentService;
   licenseAcceptanceService: LicenseAcceptanceService;
+  licenseSignatureEnvelopeService: LicenseSignatureEnvelopeService;
+  licenseSignatureWebhookVerifier: LicenseSignatureWebhookVerifier;
   licenseDetectionReclassificationService: LicenseDetectionReclassificationService;
   licenseService: LicenseService;
   licenseTemplateService: LicenseTemplateService;
@@ -114,6 +122,8 @@ export interface AppContextOptions {
   evidencePdfRenderer?: EvidencePdfRenderer;
   licensePdfRenderer?: LicensePdfRenderer;
   licenseAcceptanceSecurity?: LicenseAcceptanceSecurity;
+  licenseSignatureProvider?: LicenseSignatureProvider;
+  licenseSignatureWebhookVerifier?: LicenseSignatureWebhookVerifier;
   monitoringRunQueryRepository?: MonitoringRunQueryRepository;
   monitoringProviderBillingImportRepository?:
     MonitoringProviderBillingImportRepository;
@@ -148,6 +158,8 @@ export function createAppContext(
       new InMemoryLicenseAcceptanceSessionRepository(inMemoryLicenses),
     licenseDocuments: new InMemoryLicenseDocumentRepository(),
     licenses: inMemoryLicenses,
+    licenseSignatureEnvelopes:
+      new InMemoryLicenseSignatureEnvelopeRepository(inMemoryLicenses),
     licenseTemplates: new InMemoryLicenseTemplateRepository(),
     monitoringAllowlist:
       new InMemoryMonitoringAllowlistRepository(),
@@ -233,6 +245,16 @@ export function createAppContext(
       "development-only-evidence-signing-secret-change-me",
       { keyId: "development-evidence-hmac-v1" },
     );
+  const licenseDocumentService = new LicenseDocumentService(
+    repositories.licenses,
+    repositories.works,
+    repositories.licenseDocuments,
+    options.licensePdfRenderer ?? new PdfLibLicenseRenderer(),
+    dependencies,
+  );
+  const licenseSignatureProvider =
+    options.licenseSignatureProvider ??
+    new DisabledLicenseSignatureProvider();
 
   return {
     caseCaptureService: new CaseCaptureService(
@@ -282,13 +304,7 @@ export function createAppContext(
       options.evidencePdfRenderer ?? new PdfLibEvidenceRenderer(),
       dependencies,
     ),
-    licenseDocumentService: new LicenseDocumentService(
-      repositories.licenses,
-      repositories.works,
-      repositories.licenseDocuments,
-      options.licensePdfRenderer ?? new PdfLibLicenseRenderer(),
-      dependencies,
-    ),
+    licenseDocumentService,
     licenseAcceptanceService: new LicenseAcceptanceService(
       repositories.licenseAcceptanceSessions,
       repositories.licenses,
@@ -297,6 +313,16 @@ export function createAppContext(
         new NodeLicenseAcceptanceSecurity(),
       dependencies,
     ),
+    licenseSignatureEnvelopeService: new LicenseSignatureEnvelopeService(
+      repositories.licenseSignatureEnvelopes,
+      repositories.licenses,
+      licenseDocumentService,
+      licenseSignatureProvider,
+      dependencies,
+    ),
+    licenseSignatureWebhookVerifier:
+      options.licenseSignatureWebhookVerifier ??
+      new DisabledLicenseSignatureWebhookVerifier(),
     licenseDetectionReclassificationService:
       new LicenseDetectionReclassificationService(
         repositories.licenses,

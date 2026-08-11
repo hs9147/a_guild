@@ -72,6 +72,9 @@ sequenceDiagram
 | `license.acceptance.session.cancelled` | 유효한 대기 세션 취소 | `sessionId`, `status` |
 | `license.acceptance.session.expired` | 만료된 대기 세션 상태 확정 | `sessionId`, `status` |
 | `license.acceptance.completed` | 클릭랩 증적과 라이선스 수락 완료 | `sessionId`, `licenseRevisionNumber`, `signatureMethod`, `acceptanceEvidenceSha256` |
+| `license.signature.envelope.created` | 불변 발급 PDF로 외부 공급자 봉투 생성 | `envelopeId`, `licenseDocumentId`, `licenseRevisionNumber`, `provider`, `status` |
+| `license.signature.envelope.status.changed` | 인증된 공급자 이벤트로 봉투 상태 전이 | `envelopeId`, `fromStatus`, `toStatus`, `providerEventId` |
+| `license.signature.completed` | 완료 문서 해시·증명 ID 보존과 조건부 라이선스 수락 | `envelopeId`, `licenseRevisionNumber`, `completedDocumentSha256`, `completionProofId`, `licenseTransitioned` |
 | `license.template.created` | 재사용 조건 템플릿 리비전 1 생성 | `revisionNumber` |
 | `license.template.revised` | 템플릿의 다음 불변 리비전 추가 | `revisionNumber`, `revisedBySubject` |
 | `license.status.changed` | 라이선스 발급·수락·취소 | `workId`, `fromStatus`, `toStatus` |

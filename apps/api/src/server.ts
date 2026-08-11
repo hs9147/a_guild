@@ -3,6 +3,7 @@ import {
   DomainForbiddenError,
   DomainNotFoundError,
   DomainValidationError,
+  LicenseSignatureProviderError,
 } from "@artist-guild/domain";
 import Fastify, { type FastifyInstance } from "fastify";
 import { ZodError } from "zod";
@@ -64,6 +65,16 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
       return reply
         .code(error.statusCode)
         .send(toApiError(error, request.id));
+    }
+
+    if (error instanceof LicenseSignatureProviderError) {
+      const notConfigured =
+        error.code === "signature_provider_not_configured";
+      return reply.code(notConfigured ? 503 : 502).send({
+        code: error.code,
+        message: error.message,
+        requestId: request.id,
+      });
     }
 
     if (error instanceof ZodError || error instanceof DomainValidationError) {

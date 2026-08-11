@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 
 import type {
   CaseCaptureResponse,
@@ -13,6 +13,7 @@ import type {
   EvidencePackageResponse,
   LicenseDocumentResponse,
   LicenseResponse,
+  LicenseSignatureEnvelopeResponse,
   LicenseTemplateResponse,
   ListLicenseAcceptanceSessionsResponse,
   MonitoringAllowlistEntryResponse,
@@ -30,6 +31,8 @@ import {
   InMemoryMonitoringProviderBillingRepository,
   InMemoryMonitoringProviderCallRepository,
   InMemoryNotificationRepository,
+  HmacLicenseSignatureWebhookVerifier,
+  canonicalLicenseSignatureWebhookJson,
 } from "@artist-guild/infrastructure";
 import { Notification } from "@artist-guild/domain";
 import { afterEach, describe, expect, it } from "vitest";
@@ -61,6 +64,175 @@ describe("API server", () => {
       service: "artist-guild-api",
       status: "ok",
     });
+  });
+
+  it("creates an external signature envelope and accepts a signed completion webhook", async () => {
+    const providerId = "signature-provider-test";
+    const webhookSecret = "test-license-signature-webhook-secret-123456";
+    const context = createAppContext({
+      licensePdfRenderer: {
+        rendererVersion: "api-signature-json-v1",
+        async render(input) {
+          return new TextEncoder().encode(JSON.stringify(input));
+        },
+      },
+      licenseSignatureProvider: {
+        providerId,
+        async createEnvelope(input) {
+          expect(input.documentSha256).toBe(
+            createHash("sha256").update(input.documentBytes).digest("hex"),
+          );
+          expect(input.idempotencyKey).toBe(input.clientEnvelopeId);
+          return {
+            providerEnvelopeId: "provider-envelope-api-1",
+            status: "sent" as const,
+          };
+        },
+      },
+      licenseSignatureWebhookVerifier:
+        new HmacLicenseSignatureWebhookVerifier(
+          providerId,
+          webhookSecret,
+        ),
+    });
+    const app = createServer({ context });
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "signature-owner",
+      "x-workspace-id": "workspace-signature-api",
+    };
+    const work = (
+      await app.inject({
+        body: { title: "전자서명 API 작품" },
+        headers,
+        method: "POST",
+        url: "/v1/works",
+      })
+    ).json<WorkResponse>();
+    const license = (
+      await app.inject({
+        body: {
+          buyerEmail: "signer@example.com",
+          buyerName: "서명 구매자",
+          terms: {
+            allowAiTraining: false,
+            allowMerchandise: false,
+            allowModification: false,
+            allowRedistribution: false,
+            allowSublicensing: false,
+            amountMicros: "1000000",
+            creditRequired: true,
+            currency: "KRW",
+            exclusive: false,
+            media: ["웹"],
+            paymentStatus: "paid",
+            territories: ["KR"],
+            usageType: "commercial",
+          },
+          validFrom: "2026-08-01T00:00:00.000Z",
+          validUntil: "2027-08-01T00:00:00.000Z",
+          workId: work.id,
+        },
+        headers,
+        method: "POST",
+        url: "/v1/licenses",
+      })
+    ).json<LicenseResponse>();
+    await app.inject({
+      body: { status: "issued" },
+      headers,
+      method: "PATCH",
+      url: `/v1/licenses/${license.id}/status`,
+    });
+    const created = await app.inject({
+      headers,
+      method: "POST",
+      url: `/v1/licenses/${license.id}/signature-envelopes`,
+    });
+    const envelope = created.json<LicenseSignatureEnvelopeResponse>();
+    const webhookBody = {
+      completedDocumentSha256: "a".repeat(64),
+      completionProofId: "proof-api-1",
+      envelopeId: envelope.id,
+      eventId: "provider-event-api-1",
+      occurredAt: new Date().toISOString(),
+      providerEnvelopeId: envelope.providerEnvelopeId,
+      signerEmail: "signer@example.com",
+      signerName: "서명 구매자",
+      status: "completed" as const,
+      workspaceId: "workspace-signature-api",
+    };
+    const timestamp = String(Math.floor(Date.now() / 1_000));
+    const signature = createHmac("sha256", webhookSecret)
+      .update(
+        `${timestamp}.${canonicalLicenseSignatureWebhookJson(webhookBody)}`,
+      )
+      .digest("hex");
+    const completed = await app.inject({
+      body: webhookBody,
+      headers: {
+        "x-license-signature-sha256": `sha256=${signature}`,
+        "x-license-signature-timestamp": timestamp,
+      },
+      method: "POST",
+      url: `/v1/webhooks/license-signatures/${providerId}`,
+    });
+    const duplicate = await app.inject({
+      body: webhookBody,
+      headers: {
+        "x-license-signature-sha256": `sha256=${signature}`,
+        "x-license-signature-timestamp": timestamp,
+      },
+      method: "POST",
+      url: `/v1/webhooks/license-signatures/${providerId}`,
+    });
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/licenses/${license.id}/signature-envelopes`,
+    });
+    const accepted = await app.inject({
+      headers,
+      method: "GET",
+      url: `/v1/licenses/${license.id}`,
+    });
+    const unsigned = await app.inject({
+      body: { ...webhookBody, eventId: "provider-event-api-2" },
+      method: "POST",
+      url: `/v1/webhooks/license-signatures/${providerId}`,
+    });
+
+    expect(created.statusCode).toBe(201);
+    expect(envelope).toMatchObject({
+      licenseDocumentId: expect.any(String),
+      licenseId: license.id,
+      provider: providerId,
+      status: "sent",
+    });
+    expect(completed.statusCode).toBe(200);
+    expect(completed.json()).toEqual({
+      duplicate: false,
+      envelopeId: envelope.id,
+      status: "completed",
+    });
+    expect(duplicate.json()).toEqual({
+      duplicate: true,
+      envelopeId: envelope.id,
+      status: "completed",
+    });
+    expect(listed.json()).toMatchObject({
+      items: [
+        {
+          completedDocumentSha256: "a".repeat(64),
+          completionProofId: "proof-api-1",
+          id: envelope.id,
+          status: "completed",
+        },
+      ],
+      nextCursor: null,
+    });
+    expect(accepted.json()).toMatchObject({ status: "accepted" });
+    expect(unsigned.statusCode).toBe(403);
   });
 
   it("manages personal notification preferences and in-app read state", async () => {

@@ -130,14 +130,7 @@ export class LicenseDocumentService {
       "문서 다운로드 주체",
     );
     const snapshot = await this.get(workspaceId, documentId);
-    const bytes = await this.renderer.render(
-      licenseDocumentRenderInput(snapshot),
-    );
-    if (sha256(bytes) !== snapshot.documentSha256) {
-      throw new DomainConflictError(
-        "라이선스 PDF 재현 무결성 검증에 실패했습니다.",
-      );
-    }
+    const bytes = await this.renderVerified(snapshot);
     await this.documents.appendEvent(
       workspaceId,
       createOutboxEvent(
@@ -155,6 +148,27 @@ export class LicenseDocumentService {
         this.dependencies,
       ),
     );
+    return bytes;
+  }
+
+  async renderForSignature(
+    workspaceId: string,
+    documentId: string,
+  ): Promise<Uint8Array> {
+    return this.renderVerified(await this.get(workspaceId, documentId));
+  }
+
+  private async renderVerified(
+    snapshot: LicenseDocumentResponse,
+  ): Promise<Uint8Array> {
+    const bytes = await this.renderer.render(
+      licenseDocumentRenderInput(snapshot),
+    );
+    if (sha256(bytes) !== snapshot.documentSha256) {
+      throw new DomainConflictError(
+        "라이선스 PDF 재현 무결성 검증에 실패했습니다.",
+      );
+    }
     return bytes;
   }
 }

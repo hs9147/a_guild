@@ -8,9 +8,13 @@ import type {
   CreateLicenseTemplateRequest,
   LicenseResponse,
   LicenseDocumentResponse,
+  LicenseSignatureEnvelopeResponse,
+  LicenseSignatureWebhookRequest,
+  LicenseSignatureWebhookResponse,
   LicenseAcceptanceSessionResponse,
   LicenseTemplateResponse,
   ListLicenseDocumentsResponse,
+  ListLicenseSignatureEnvelopesResponse,
   ListLicenseAcceptanceSessionsResponse,
   ListLicenseRenewalsResponse,
   ListLicensesResponse,
@@ -91,6 +95,12 @@ const templateParamsSchema = z.object({
 const documentParamsSchema = z.object({
   documentId: z.string().min(1).max(200),
 });
+const signatureEnvelopeParamsSchema = z.object({
+  envelopeId: z.string().min(1).max(200),
+});
+const signatureProviderParamsSchema = z.object({
+  provider: z.string().min(1).max(100),
+});
 const listLicensesQuerySchema = z.object({
   workId: z.string().min(1).max(200).optional(),
 });
@@ -129,6 +139,38 @@ const publicAcceptanceSessionParamsSchema = z.object({
   sessionId: z.string().min(1).max(200),
   workspaceId: z.string().min(1).max(200),
 });
+const signatureWebhookBaseSchema = z.object({
+  envelopeId: z.string().min(1).max(200),
+  eventId: z.string().min(1).max(500),
+  occurredAt: z.iso.datetime({ offset: true }),
+  providerEnvelopeId: z.string().min(1).max(500),
+  workspaceId: z.string().min(1).max(200),
+});
+const licenseSignatureWebhookSchema = z.discriminatedUnion("status", [
+  signatureWebhookBaseSchema.extend({ status: z.literal("sent") }).strict(),
+  signatureWebhookBaseSchema
+    .extend({
+      completedDocumentSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+      completionProofId: z.string().min(1).max(500),
+      signerEmail: z.string().email().max(320),
+      signerName: z.string().min(1).max(200),
+      status: z.literal("completed"),
+    })
+    .strict(),
+  signatureWebhookBaseSchema
+    .extend({
+      declineReason: z.string().min(1).max(2_000).optional(),
+      status: z.literal("declined"),
+    })
+    .strict(),
+  signatureWebhookBaseSchema
+    .extend({
+      failureCode: z.string().regex(/^[a-z0-9_]{1,100}$/u),
+      status: z.literal("failed"),
+    })
+    .strict(),
+  signatureWebhookBaseSchema.extend({ status: z.literal("voided") }).strict(),
+]);
 
 export function registerLicenseRoutes(
   app: FastifyInstance,
@@ -279,6 +321,92 @@ export function registerLicenseRoutes(
         input.expiresInSeconds,
       );
       return noStore(reply).code(201).send(session);
+    },
+  );
+
+  app.get<{ Params: { licenseId: string } }>(
+    "/v1/licenses/:licenseId/signature-envelopes",
+    async (request, reply): Promise<ListLicenseSignatureEnvelopesResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { licenseId } = licenseParamsSchema.parse(request.params);
+      const items = await context.licenseSignatureEnvelopeService.list(
+        workspaceId,
+        licenseId,
+      );
+      return noStore(reply).send({ items, nextCursor: null });
+    },
+  );
+
+  app.post<{ Params: { licenseId: string } }>(
+    "/v1/licenses/:licenseId/signature-envelopes",
+    async (request, reply): Promise<LicenseSignatureEnvelopeResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const { licenseId } = licenseParamsSchema.parse(request.params);
+      const envelope = await context.licenseSignatureEnvelopeService.create(
+        workspaceId,
+        licenseId,
+        subject,
+      );
+      return noStore(reply).code(201).send(envelope);
+    },
+  );
+
+  app.get<{ Params: { envelopeId: string } }>(
+    "/v1/license-signature-envelopes/:envelopeId",
+    async (request, reply): Promise<LicenseSignatureEnvelopeResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { envelopeId } = signatureEnvelopeParamsSchema.parse(
+        request.params,
+      );
+      const envelope = await context.licenseSignatureEnvelopeService.get(
+        workspaceId,
+        envelopeId,
+      );
+      return noStore(reply).send(envelope);
+    },
+  );
+
+  app.post<{
+    Body: LicenseSignatureWebhookRequest;
+    Params: { provider: string };
+  }>(
+    "/v1/webhooks/license-signatures/:provider",
+    async (request, reply): Promise<LicenseSignatureWebhookResponse> => {
+      const { provider } = signatureProviderParamsSchema.parse(request.params);
+      const verification =
+        await context.licenseSignatureWebhookVerifier.verify({
+          payload: request.body,
+          provider,
+          signature: singleHeader(
+            request.headers["x-license-signature-sha256"],
+          ),
+          timestamp: singleHeader(
+            request.headers["x-license-signature-timestamp"],
+          ),
+        });
+      const payload = licenseSignatureWebhookSchema.parse(
+        request.body,
+      ) as LicenseSignatureWebhookRequest;
+      const result = await context.licenseSignatureEnvelopeService.processWebhook(
+        {
+          ...payload,
+          payloadSha256: verification.payloadSha256,
+          provider,
+        },
+      );
+      return noStore(reply).send(result);
     },
   );
 
@@ -549,4 +677,8 @@ function acceptanceBearerToken(
     );
   }
   return match[1];
+}
+
+function singleHeader(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? undefined : value;
 }

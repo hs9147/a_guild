@@ -2,9 +2,9 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.5 |
-| 기준일 | 2026-08-08 |
-| 구현 상태 | 추가 전용 조건 템플릿·불변 갱신 체인·구매자 제한 수락·탐지 연동·불변 PDF·만료 예정 알림 완료 |
+| 문서 버전 | v1.6 |
+| 기준일 | 2026-08-11 |
+| 구현 상태 | 템플릿·불변 갱신·클릭랩·외부 전자서명·탐지 연동·불변 PDF·만료 알림 완료 |
 
 ## 1. 구현 범위
 
@@ -24,7 +24,7 @@
 
 템플릿은 이름·설명, 구조화 조건, 허용 도메인과 1~3650일 기본 이용 기간을 저장한다. 변경은 기존 내용을 덮어쓰지 않고 변경 주체·시각이 있는 다음 리비전으로 추가한다. 템플릿으로 Draft를 만들면 현재 리비전의 조건·도메인을 복제하고 종료 시각을 생략한 경우 시작 시각에 기본 기간을 더한다. 이후 템플릿을 바꿔도 기존 라이선스는 변하지 않는다.
 
-수락된 최신 계약은 기존 행을 수정하지 않고 다음 Draft 계약을 만들어 갱신한다. 구매자·조건·도메인은 기본 복제되며 새 값이나 현재 템플릿으로 교체할 수 있다. 구매자 제한 세션은 정확한 `issued` 스냅샷과 클릭랩 동의 증적을 고정하지만, 신원 확인·공인전자서명과 결제 자체 처리는 포함하지 않는다. 수락된 라이선스의 만료 예정 알림은 사용자별 1~90일 설정, 기본 14일 인앱 알림, 선택적 이메일 전달로 제공한다. PDF는 발급 시점의 라이선스·작품 스냅샷과 렌더러 버전·SHA-256을 고정해 제공한다.
+수락된 최신 계약은 기존 행을 수정하지 않고 다음 Draft 계약을 만들어 갱신한다. 구매자·조건·도메인은 기본 복제되며 새 값이나 현재 템플릿으로 교체할 수 있다. 구매자 제한 세션은 정확한 `issued` 스냅샷과 클릭랩 동의 증적을 고정한다. 외부 전자서명은 같은 리비전의 불변 PDF로 공급자 봉투를 만들고 HMAC webhook 완료 증명과 라이선스 수락을 원자 저장한다. 공급자의 신원 확인 등급·공인전자서명 효력과 결제 자체 처리는 포함하지 않는다. 수락된 라이선스의 만료 예정 알림은 사용자별 1~90일 설정, 기본 14일 인앱 알림, 선택적 이메일 전달로 제공한다.
 
 ## 2. 상태와 유효성
 
@@ -75,6 +75,9 @@ stateDiagram-v2
 | `POST` | `/v1/licenses/{licenseId}/documents` | 현재 발급 가능 리비전의 PDF 스냅샷 생성 |
 | `GET` | `/v1/license-documents/{documentId}` | 발급 스냅샷·해시 상세 |
 | `GET` | `/v1/license-documents/{documentId}/document.pdf` | SHA-256 재현 검증 뒤 PDF 다운로드 |
+| `GET`, `POST` | `/v1/licenses/{licenseId}/signature-envelopes` | 리비전별 외부 전자서명 봉투 목록·생성 |
+| `GET` | `/v1/license-signature-envelopes/{envelopeId}` | 봉투 상태·완료 증명 조회 |
+| `POST` | `/v1/webhooks/license-signatures/{provider}` | HMAC 인증 공급자 상태 webhook 수신 |
 | `GET`, `PUT` | `/v1/notification-preferences/me` | 내 만료 알림 채널·이메일·사전 기간 조회·변경 |
 | `GET` | `/v1/notifications` | 내 만료 예정 알림과 전달 상태 조회 |
 | `POST` | `/v1/notifications/{notificationId}/read` | 내 알림 읽음 처리 |
@@ -101,8 +104,10 @@ stateDiagram-v2
 - `license_domains`: 정규화 도메인과 하위 도메인 정책
 - `license_documents`: 정확한 라이선스 리비전·작품 스냅샷, 렌더러 버전과 PDF SHA-256
 - `license_acceptance_sessions`: 해시된 제한 토큰, 정확한 `issued` 스냅샷·해시, 클릭랩 버전·수락 증적
+- `license_signature_envelopes`: 정확한 발급 문서·공급자 봉투·서명자·상태·완료 증명
+- `license_signature_envelope_events`: 공급자 이벤트 ID·payload 해시·발생/수신 시각·적용 여부
 - 작품과 라이선스, 라이선스와 도메인은 `workspace_id`를 포함한 복합 외래 키로 연결
-- 라이선스 관련 여섯 테이블 모두 `ENABLE/FORCE ROW LEVEL SECURITY`
+- 라이선스 관련 여덟 테이블 모두 `ENABLE/FORCE ROW LEVEL SECURITY`
 - 템플릿 생성·수정은 `license.template.created`, `license.template.revised` Outbox 이벤트와 원자 저장
 - 라이선스는 사용한 템플릿 리비전을 복합 외래 키로 고정하며 이 출처의 UPDATE를 trigger로 차단
 - 생성과 실제 상태 변경은 업무 행과 같은 트랜잭션에 `license.created`, `license.status.changed` Outbox 이벤트 저장
@@ -121,7 +126,9 @@ stateDiagram-v2
 
 구매자 제한 토큰·클릭랩 증적·법적 경계: [라이선스 구매자 제한 수락 세션](./license-acceptance-sessions.md)
 
+공급자 봉투·HMAC webhook·완료 증명: [외부 전자서명 봉투와 완료 증명](./license-signatures.md)
+
 ## 6. 다음 구현
 
-1. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
-2. 장기 보존용 최초 PDF 바이트의 WORM 객체 저장
+1. 장기 보존용 최초·완료 PDF 바이트와 공급자 인증서의 WORM 객체 저장
+2. 전자서명 secret manager·키 회전과 실제 공급자별 계약 테스트

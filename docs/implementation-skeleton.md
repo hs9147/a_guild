@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.52 |
+| 문서 버전 | v0.53 |
 | 기준일 | 2026-08-11 |
 | 제품 단계 | Core MVP 1차 구현 |
 | 구현 상태 | 핵심 권리 흐름, Identity, Vault 검사·불변 source·raster 파생본과 이벤트 메시징 동작 |
@@ -12,9 +12,9 @@
 
 현재 구현은 다음 흐름을 실행 가능한 코드와 API로 제공한다.
 
-> 인증 주체와 창작 출처를 가진 작품 생성·리비전 → 원본 업로드·격리·해시·악성·형식 검사 → 불변 source·공개 파생본 → 작품 활성화 → 라이선스 발급·불변 PDF·구매자 제한 클릭랩 수락·불변 갱신 → 만료 예정 인앱·이메일 알림 → 탐지 결과 정규화·중복 제거·허용 판정 → 사용자 판정 → 사건 생성 → 공개 URL HTTP snapshot·격리 browser screenshot·사용자 증거 첨부 → 서명 manifest·PDF 증거 패키지 → 이벤트 발행
+> 인증 주체와 창작 출처를 가진 작품 생성·리비전 → 원본 업로드·격리·해시·악성·형식 검사 → 불변 source·공개 파생본 → 작품 활성화 → 라이선스 발급·불변 PDF·구매자 제한 클릭랩 또는 외부 전자서명 수락·불변 갱신 → 만료 예정 인앱·이메일 알림 → 탐지 결과 정규화·중복 제거·허용 판정 → 사용자 판정 → 사건 생성 → 공개 URL HTTP snapshot·격리 browser screenshot·사용자 증거 첨부 → 서명 manifest·PDF 증거 패키지 → 이벤트 발행
 
-`DATABASE_URL`을 설정하면 PostgreSQL에 작품 생성 주체·사용자 창작/공개 시각·공개 URL과 추가 전용 메타데이터 리비전, Vault·라이선스 갱신 체인·발급 문서·구매자 클릭랩 증적·알림 설정·인앱/이메일 전달 원장·캡처·사용자 증거 첨부·대응 문서 리비전·발송/수신·증거 패키지·작업공간 삭제 원장이 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. 작품 출처 이력은 JSON·CSV·PDF 증거 패키지에 포함된다. 라이선스 PDF는 발급 시점의 라이선스·작품 스냅샷, 렌더러 버전과 SHA-256을 고정하고 다운로드마다 동일 출력인지 검증한다. 구매자 제한 세션은 원문 토큰 대신 해시를 저장하고 정확한 `issued` 스냅샷·동의 버전·서명자·시각·요청 환경의 증적 해시와 라이선스 수락을 원자 저장한다. 작업공간 삭제는 Owner 확인과 7일 유예, 계약·증거 보존 예외를 적용하고 저장소별 객체 삭제를 재시작 가능한 원장으로 처리한다. 사건 대응은 초안과 승인 리비전을 보존하고, 승인 리비전만 멱등 발송 경계에 전달하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 기록한다. 검증 완료 사건 첨부는 다운로드 직전 전체 객체 무결성을 다시 확인하고 기본 5분 승인 URL로만 원본을 제공한다. browser screenshot은 SSRF 검증을 통과한 HTML만 JavaScript·service worker·network가 차단된 non-root Chromium container에서 PNG로 렌더링한다. 알림 이메일은 HTTPS JSON 공급자를 명시적으로 설정한 경우에만 Worker가 전달한다. 사건에서는 이 기록까지 HMAC 서명된 불변 manifest와 JSON·CSV·A4 PDF로 내려받는다. 대응 연락 실제 공급자 어댑터와 외부 전자서명 공급자 연동은 아직 구현되지 않았다.
+`DATABASE_URL`을 설정하면 PostgreSQL에 작품 생성 주체·사용자 창작/공개 시각·공개 URL과 추가 전용 메타데이터 리비전, Vault·라이선스 갱신 체인·발급 문서·구매자 클릭랩·외부 전자서명 증적·알림 설정·인앱/이메일 전달 원장·캡처·사용자 증거 첨부·대응 문서 리비전·발송/수신·증거 패키지·작업공간 삭제 원장이 보존되고, 설정하지 않으면 인메모리 저장소로 실행된다. 작품 출처 이력은 JSON·CSV·PDF 증거 패키지에 포함된다. 라이선스 PDF는 발급 시점의 라이선스·작품 스냅샷, 렌더러 버전과 SHA-256을 고정하고 다운로드마다 동일 출력인지 검증한다. 구매자 제한 세션은 원문 토큰 대신 해시를 저장하고 정확한 `issued` 스냅샷·동의 버전·서명자·시각·요청 환경의 증적 해시와 라이선스 수락을 원자 저장한다. 외부 전자서명은 정확한 PDF로 멱등 공급자 봉투를 생성하고 HMAC webhook·완료 문서 해시·증명 ID와 조건부 라이선스 수락을 원자 저장한다. 작업공간 삭제는 Owner 확인과 7일 유예, 계약·증거 보존 예외를 적용하고 저장소별 객체 삭제를 재시작 가능한 원장으로 처리한다. 사건 대응은 초안과 승인 리비전을 보존하고, 승인 리비전만 멱등 발송 경계에 전달하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 기록한다. 검증 완료 사건 첨부는 다운로드 직전 전체 객체 무결성을 다시 확인하고 기본 5분 승인 URL로만 원본을 제공한다. browser screenshot은 SSRF 검증을 통과한 HTML만 JavaScript·service worker·network가 차단된 non-root Chromium container에서 PNG로 렌더링한다. 알림 이메일은 HTTPS JSON 공급자를 명시적으로 설정한 경우에만 Worker가 전달한다. 사건에서는 이 기록까지 HMAC 서명된 불변 manifest와 JSON·CSV·A4 PDF로 내려받는다. 대응 연락 실제 공급자 어댑터는 아직 구현되지 않았다.
 
 모니터링 공급자 호출은 adapter가 보고한 외부 요청 ID를 성공·실패 원장에 보존할 수 있고, Google Vision에는 내부 호출 ID를 감사 상관 header로 전달한다. 최초 청구 대조는 리비전 1로 고정하며 잘못된 값은 멱등 키·정정 사유·수행자·직전 레코드를 가진 추가 전용 리비전으로만 바로잡는다. 정규화 청구 export는 원본·canonical hash와 행별 exact request-ID 매칭 판단을 불변 저장하고 1:1인 경우만 검토용 `billed` payload를 추천한다. Scheduler는 DB의 다중 작업공간·공급자 설정을 결정적 기간으로 분산 claim하고, secret 참조와 endpoint 허용 정책을 통과한 HTTPS JSON adapter를 호출해 실제 원문 hash·checksum·암호화 S3 object와 실패 이력을 보관한다. 호출 목록과 비용 요약은 최신 리비전만 현재값으로 사용하고 전체 과거값은 별도 이력 API로 조회한다.
 
@@ -24,12 +24,12 @@
 | --- | ---: |
 | 실행 애플리케이션 | 7개: Web, API, Worker, Scheduler, PDF Sandbox, Image Sandbox, Browser Sandbox |
 | 공통 패키지 | 3개: Contracts, Domain, Infrastructure |
-| HTTP API | 95개: 청구 fetch 설정 생성·목록·변경과 실행 이력 조회 포함 |
-| 도메인 모델 모듈 | 20개: LicenseAcceptanceSession 포함 |
-| PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Notification·Capture·Evidence·Billing·Delivery·Deletion·Outbox·Inbox 38개 + 마이그레이션 이력 1개 |
-| 마이그레이션 | 41개 |
-| 기본 자동 테스트 | 278개 통과 |
-| PostgreSQL 통합 테스트 | migration 041 기준 040→041 업그레이드 DB·새 DB 각각 19개 통과 |
+| HTTP API | 99개: 전자서명 봉투 생성·목록·상세와 공급자 webhook 포함 |
+| 도메인 모델 모듈 | 21개: LicenseSignatureEnvelope 포함 |
+| PostgreSQL 테이블 | 업무·Identity·Vault·Licensing·Notification·Capture·Evidence·Billing·Delivery·Deletion·Outbox·Inbox 40개 + 마이그레이션 이력 1개 |
+| 마이그레이션 | 42개 |
+| 기본 자동 테스트 | 282개 통과 |
+| PostgreSQL 통합 테스트 | migration 042 새 DB 20개 통과 |
 
 ## 2. 구현 범위
 
@@ -60,7 +60,7 @@
 | Monitoring | 부분 구현 | Google Vision, 공개 파생본, 실행·공급자 요청 단위 ledger, 단가 스냅샷·추정 비용, 불변 청구 대조·정정, 정규화 export hash·행·exact request-ID 추천, 다중 target 설정·secret 참조·분산 claim/lease·실패 이력·checksum/KMS 원문 보관, 주기 scheduler, 허용 목록·유효 라이선스 도메인 승인 완료; 외부 secret manager 예정 |
 | Case | 부분 구현 | 전환·타임라인, HTTP snapshot·격리 browser screenshot, 사용자 증거 검증·단기 승인 다운로드, 대응 문서 리비전·승인, 승인 스냅샷 멱등 발송·전달 결과·수신 응답 원장 완료; 실제 공급자 어댑터 예정 |
 | Evidence | 부분 구현 | 작품 생성 주체·창작/공개 시각·URL·리비전, 캡처·검증 첨부·원본 단기 승인·대응 문서·발송/수신 origin, HMAC·키 회전, 불변 PostgreSQL·RLS, JSON·CSV·한글 A4 PDF 완료; 원본 포함 확장 패키지 예정 |
-| Licensing | 부분 구현 | 조건·도메인·기본 기간 템플릿과 추가 전용 리비전, 발급·수락·취소, 해시 토큰 구매자 제한 세션·버전 고정 클릭랩 증적, 불변 갱신 체인·만료 알림 자동 해소, 유효 시점 pending 탐지 소급 판정, 불변 PDF·재현 SHA 완료; 외부 전자서명 공급자 예정 |
+| Licensing | 부분 구현 | 조건·도메인 템플릿, 발급·수락·취소, 클릭랩, 불변 갱신·만료 알림·소급 판정·PDF, 공급자 중립 외부 전자서명 봉투·HMAC webhook·완료 증명·원자 수락 완료; 공급자 인증서 WORM 보존 예정 |
 | 인증 | 완료 | OIDC JWT 검증, Workspace Membership, RBAC와 운영 fail-closed |
 | 감사·알림 | 부분 구현 | 사용자별 만료 알림 설정, 멱등 인앱 원장·읽음, HTTP 이메일 공급자·lease·backoff 전달, 갱신 수락 기반 파생 해소 상태와 Outbox 감사 이벤트 완료; 관리자 감사·알림 UI 예정 |
 
@@ -206,6 +206,10 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 | `POST` | `/v1/licenses/{licenseId}/documents` | 완료 | 발급 가능 상태의 현재 리비전 문서 멱등 생성 |
 | `GET` | `/v1/license-documents/{documentId}` | 완료 | 라이선스·작품 스냅샷, 렌더러 버전과 SHA-256 조회 |
 | `GET` | `/v1/license-documents/{documentId}/document.pdf` | 완료 | 동일 스냅샷 재렌더 SHA-256 검증과 감사 다운로드 |
+| `GET` | `/v1/licenses/{licenseId}/signature-envelopes` | 완료 | 리비전별 외부 전자서명 봉투·완료 증명 목록 |
+| `POST` | `/v1/licenses/{licenseId}/signature-envelopes` | 완료 | 정확한 불변 PDF로 멱등 공급자 봉투 생성 |
+| `GET` | `/v1/license-signature-envelopes/{envelopeId}` | 완료 | 봉투 상태·서명자·완료 문서 해시와 증명 ID 조회 |
+| `POST` | `/v1/webhooks/license-signatures/{provider}` | 완료 | HMAC·replay 검증, 불변 이벤트와 조건부 라이선스 수락 원자 저장 |
 | `GET` | `/v1/notification-preferences/me` | 완료 | 내 알림 채널·이메일·사전 기간 또는 기본값 조회 |
 | `PUT` | `/v1/notification-preferences/me` | 완료 | 내 라이선스 만료 알림 설정 변경 |
 | `GET` | `/v1/notifications` | 완료 | 내 인앱·이메일 전달과 수락된 갱신의 자동 해소 상태 조회 |
@@ -228,7 +232,7 @@ OIDC 설정이 있으면 업무 API에 `Authorization: Bearer ...`도 필요하�
 - 보존 예외 만료 파기 API
 - 악성 파일 검사와 공개 파생본 처리 API
 - live-page·로그인 세션 캡처와 실제 공급자 발송/webhook 어댑터
-- 외부 전자서명 공급자 봉투·webhook·완료 증명과 라이선스 삭제 요청
+- 외부 전자서명 공급자 인증서·감사 PDF WORM 보존과 라이선스 삭제 요청
 - 멤버 초대·삭제, Owner 이전과 강화 인증 세션
 
 ## 5. 영속화 모드
@@ -395,10 +399,10 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 
 다음 구현 공백을 우선순위대로 정리한다.
 
-1. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
+1. 전자서명 공급자 인증서·감사 PDF WORM 보존과 secret manager·키 회전
 2. 삭제 due worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 3. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집
-4. 전체 데이터 내보내기와 감사·알림 UI·공급자 webhook
+4. 전체 데이터 내보내기와 감사·알림 UI
 
 데이터베이스 런타임 역할 자동 구성, 백업·복구와 권한 회귀 테스트는 배포 기반 작업과 함께 진행한다.
 
@@ -407,6 +411,7 @@ Google Vision 기능을 명시적으로 활성화하면 `vault.file.available`, 
 - [제품 기획안](./artist-guild-product-plan.md)
 - [시스템 아키텍처](./system-architecture.md)
 - [핵심 권리 관리 흐름](./core-rights-workflow.md)
+- [외부 전자서명 봉투와 완료 증명](./license-signatures.md)
 - [작품 창작 출처와 메타데이터 리비전](./work-provenance.md)
 - [PostgreSQL 영속화](./postgres-persistence.md)
 - [데이터베이스 스키마](./database-schema.md)

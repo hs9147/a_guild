@@ -58,6 +58,8 @@ export const MONITORING_PROVIDER_BILLING_FETCH_TARGETS_MIGRATION_ID =
   "040_monitoring_provider_billing_fetch_targets";
 export const MONITORING_PROVIDER_BILLING_IMPORT_COUNT_GUARD_FIX_MIGRATION_ID =
   "041_monitoring_provider_billing_import_count_guard_fix";
+export const LICENSE_SIGNATURE_ENVELOPES_MIGRATION_ID =
+  "042_license_signature_envelopes";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -3873,4 +3875,238 @@ BEGIN
   RETURN NULL;
 END;
 $$;
+`;
+
+export const LICENSE_SIGNATURE_ENVELOPES_SQL = `
+ALTER TABLE license_documents
+  ADD CONSTRAINT license_documents_signature_link_unique UNIQUE (
+    workspace_id, id, license_id, license_revision_number
+  );
+
+CREATE TABLE license_signature_envelopes (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  license_id text NOT NULL,
+  license_revision_number integer NOT NULL CHECK (
+    license_revision_number > 0
+  ),
+  license_document_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  provider_envelope_id text NOT NULL CHECK (
+    char_length(provider_envelope_id) BETWEEN 1 AND 500
+  ),
+  signer_email text NOT NULL CHECK (
+    char_length(signer_email) BETWEEN 3 AND 320 AND
+    signer_email = lower(signer_email)
+  ),
+  signer_name text NOT NULL CHECK (
+    char_length(signer_name) BETWEEN 1 AND 200
+  ),
+  status text NOT NULL CHECK (
+    status IN ('pending', 'sent', 'completed', 'declined', 'voided', 'failed')
+  ),
+  sent_at timestamptz,
+  completed_at timestamptz,
+  completed_signer_email text CHECK (
+    completed_signer_email IS NULL OR (
+      char_length(completed_signer_email) BETWEEN 3 AND 320 AND
+      completed_signer_email = lower(completed_signer_email)
+    )
+  ),
+  completed_signer_name text CHECK (
+    completed_signer_name IS NULL OR
+    char_length(completed_signer_name) BETWEEN 1 AND 200
+  ),
+  completed_document_sha256 text CHECK (
+    completed_document_sha256 IS NULL OR
+    completed_document_sha256 ~ '^[a-f0-9]{64}$'
+  ),
+  completion_proof_id text CHECK (
+    completion_proof_id IS NULL OR
+    char_length(completion_proof_id) BETWEEN 1 AND 500
+  ),
+  declined_at timestamptz,
+  decline_reason text CHECK (
+    decline_reason IS NULL OR char_length(decline_reason) BETWEEN 1 AND 2000
+  ),
+  voided_at timestamptz,
+  failed_at timestamptz,
+  failure_code text CHECK (
+    failure_code IS NULL OR failure_code ~ '^[a-z0-9_]{1,100}$'
+  ),
+  last_provider_event_id text CHECK (
+    last_provider_event_id IS NULL OR
+    char_length(last_provider_event_id) BETWEEN 1 AND 500
+  ),
+  last_provider_event_at timestamptz,
+  created_by_subject text NOT NULL CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= created_at),
+  CHECK (sent_at IS NULL OR sent_at >= created_at),
+  CHECK (completed_at IS NULL OR completed_at >= created_at),
+  CHECK (declined_at IS NULL OR declined_at >= created_at),
+  CHECK (voided_at IS NULL OR voided_at >= created_at),
+  CHECK (failed_at IS NULL OR failed_at >= created_at),
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, license_id, license_revision_number),
+  UNIQUE (provider, provider_envelope_id),
+  FOREIGN KEY (workspace_id, license_id)
+    REFERENCES licenses (workspace_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (
+    workspace_id, license_document_id, license_id, license_revision_number
+  ) REFERENCES license_documents (
+    workspace_id, id, license_id, license_revision_number
+  ) ON DELETE CASCADE,
+  CONSTRAINT license_signature_envelope_last_event_check CHECK (
+    (last_provider_event_id IS NULL AND last_provider_event_at IS NULL) OR
+    (last_provider_event_id IS NOT NULL AND last_provider_event_at >= created_at)
+  ),
+  CONSTRAINT license_signature_envelope_status_shape_check CHECK (
+    (
+      status = 'pending' AND sent_at IS NULL AND completed_at IS NULL AND
+      completed_signer_email IS NULL AND completed_signer_name IS NULL AND
+      completed_document_sha256 IS NULL AND completion_proof_id IS NULL AND
+      declined_at IS NULL AND decline_reason IS NULL AND voided_at IS NULL AND
+      failed_at IS NULL AND failure_code IS NULL
+    ) OR (
+      status = 'sent' AND sent_at IS NOT NULL AND completed_at IS NULL AND
+      completed_signer_email IS NULL AND completed_signer_name IS NULL AND
+      completed_document_sha256 IS NULL AND completion_proof_id IS NULL AND
+      declined_at IS NULL AND decline_reason IS NULL AND voided_at IS NULL AND
+      failed_at IS NULL AND failure_code IS NULL
+    ) OR (
+      status = 'completed' AND completed_at IS NOT NULL AND
+      completed_signer_email = signer_email AND
+      completed_signer_name IS NOT NULL AND
+      completed_document_sha256 IS NOT NULL AND completion_proof_id IS NOT NULL AND
+      declined_at IS NULL AND decline_reason IS NULL AND voided_at IS NULL AND
+      failed_at IS NULL AND failure_code IS NULL
+    ) OR (
+      status = 'declined' AND declined_at IS NOT NULL AND completed_at IS NULL AND
+      completed_signer_email IS NULL AND completed_signer_name IS NULL AND
+      completed_document_sha256 IS NULL AND completion_proof_id IS NULL AND
+      voided_at IS NULL AND failed_at IS NULL AND failure_code IS NULL
+    ) OR (
+      status = 'voided' AND voided_at IS NOT NULL AND completed_at IS NULL AND
+      completed_signer_email IS NULL AND completed_signer_name IS NULL AND
+      completed_document_sha256 IS NULL AND completion_proof_id IS NULL AND
+      declined_at IS NULL AND decline_reason IS NULL AND failed_at IS NULL AND
+      failure_code IS NULL
+    ) OR (
+      status = 'failed' AND failed_at IS NOT NULL AND failure_code IS NOT NULL AND
+      completed_at IS NULL AND completed_signer_email IS NULL AND
+      completed_signer_name IS NULL AND completed_document_sha256 IS NULL AND
+      completion_proof_id IS NULL AND declined_at IS NULL AND
+      decline_reason IS NULL AND voided_at IS NULL
+    )
+  )
+);
+
+CREATE TABLE license_signature_envelope_events (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  envelope_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  provider_event_id text NOT NULL CHECK (
+    char_length(provider_event_id) BETWEEN 1 AND 500
+  ),
+  status text NOT NULL CHECK (
+    status IN ('sent', 'completed', 'declined', 'voided', 'failed')
+  ),
+  applied boolean NOT NULL,
+  payload_sha256 text NOT NULL CHECK (payload_sha256 ~ '^[a-f0-9]{64}$'),
+  occurred_at timestamptz NOT NULL,
+  received_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (provider, provider_event_id),
+  FOREIGN KEY (workspace_id, envelope_id)
+    REFERENCES license_signature_envelopes (workspace_id, id)
+    ON DELETE CASCADE
+);
+
+CREATE INDEX license_signature_envelopes_license_idx
+  ON license_signature_envelopes (
+    workspace_id, license_id, license_revision_number DESC, created_at DESC
+  );
+CREATE INDEX license_signature_envelope_events_envelope_idx
+  ON license_signature_envelope_events (
+    workspace_id, envelope_id, received_at ASC, id ASC
+  );
+
+ALTER TABLE license_signature_envelopes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_signature_envelopes FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_signature_envelopes_workspace_isolation
+  ON license_signature_envelopes
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+ALTER TABLE license_signature_envelope_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_signature_envelope_events FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_signature_envelope_events_workspace_isolation
+  ON license_signature_envelope_events
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+CREATE FUNCTION protect_license_signature_envelope_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR
+     NEW.workspace_id IS DISTINCT FROM OLD.workspace_id OR
+     NEW.license_id IS DISTINCT FROM OLD.license_id OR
+     NEW.license_revision_number IS DISTINCT FROM OLD.license_revision_number OR
+     NEW.license_document_id IS DISTINCT FROM OLD.license_document_id OR
+     NEW.provider IS DISTINCT FROM OLD.provider OR
+     NEW.provider_envelope_id IS DISTINCT FROM OLD.provider_envelope_id OR
+     NEW.signer_email IS DISTINCT FROM OLD.signer_email OR
+     NEW.signer_name IS DISTINCT FROM OLD.signer_name OR
+     NEW.created_by_subject IS DISTINCT FROM OLD.created_by_subject OR
+     NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'license signature envelope identity is immutable';
+  END IF;
+  IF OLD.status IN ('completed', 'declined', 'voided', 'failed') THEN
+    RAISE EXCEPTION 'terminal license signature envelope is immutable';
+  END IF;
+  IF NOT (
+    (OLD.status = 'pending' AND NEW.status IN (
+      'sent', 'completed', 'declined', 'voided', 'failed'
+    )) OR
+    (OLD.status = 'sent' AND NEW.status IN (
+      'completed', 'declined', 'voided', 'failed'
+    ))
+  ) THEN
+    RAISE EXCEPTION 'license signature envelope transition is invalid';
+  END IF;
+  IF NEW.last_provider_event_id IS NULL OR
+     NEW.last_provider_event_at IS NULL OR
+     (OLD.last_provider_event_at IS NOT NULL AND
+       NEW.last_provider_event_at < OLD.last_provider_event_at) OR
+     NEW.updated_at < OLD.updated_at THEN
+    RAISE EXCEPTION 'license signature envelope event audit is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_signature_envelope_update_guard
+BEFORE UPDATE ON license_signature_envelopes
+FOR EACH ROW EXECUTE FUNCTION protect_license_signature_envelope_update();
+
+CREATE FUNCTION prevent_license_signature_envelope_event_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'license signature envelope events are immutable';
+END;
+$$;
+CREATE TRIGGER license_signature_envelope_events_immutable
+BEFORE UPDATE ON license_signature_envelope_events
+FOR EACH ROW EXECUTE FUNCTION prevent_license_signature_envelope_event_update();
 `;

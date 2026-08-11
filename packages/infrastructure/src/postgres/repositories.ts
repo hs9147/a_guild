@@ -9,6 +9,7 @@ import type {
   LicenseAcceptanceSessionRepository,
   LicenseDocumentRepository,
   LicenseRepository,
+  LicenseSignatureEnvelopeRepository,
   LicenseTemplateRepository,
   MonitoringAllowlistRepository,
   MonitoringProviderBillingRepository,
@@ -35,6 +36,7 @@ import { PostgresDetectionRepository } from "./postgres-detection-repository.js"
 import { PostgresEvidencePackageRepository } from "./postgres-evidence-package-repository.js";
 import { PostgresLicenseAcceptanceSessionRepository } from "./postgres-license-acceptance-session-repository.js";
 import { PostgresLicenseRepository } from "./postgres-license-repository.js";
+import { PostgresLicenseSignatureEnvelopeRepository } from "./postgres-license-signature-envelope-repository.js";
 import { PostgresLicenseTemplateRepository } from "./postgres-license-template-repository.js";
 import { PostgresLicenseDocumentRepository } from "./postgres-license-document-repository.js";
 import { PostgresMonitoringAllowlistRepository } from "./postgres-monitoring-allowlist-repository.js";
@@ -61,6 +63,7 @@ export interface RepositorySet {
   licenseAcceptanceSessions: LicenseAcceptanceSessionRepository;
   licenseDocuments: LicenseDocumentRepository;
   licenses: LicenseRepository;
+  licenseSignatureEnvelopes: LicenseSignatureEnvelopeRepository;
   licenseTemplates: LicenseTemplateRepository;
   monitoringAllowlist: MonitoringAllowlistRepository;
   monitoringProviderBilling: MonitoringProviderBillingRepository;
@@ -90,6 +93,8 @@ export function createPostgresRepositories(pool: Pool): RepositorySet {
       new PostgresLicenseAcceptanceSessionRepository(pool),
     licenseDocuments: new PostgresLicenseDocumentRepository(pool),
     licenses: new PostgresLicenseRepository(pool),
+    licenseSignatureEnvelopes:
+      new PostgresLicenseSignatureEnvelopeRepository(pool),
     licenseTemplates: new PostgresLicenseTemplateRepository(pool),
     monitoringAllowlist:
       new PostgresMonitoringAllowlistRepository(pool),

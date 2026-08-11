@@ -44,6 +44,7 @@
 - 추가 전용 리비전 라이선스 템플릿과 템플릿 출처를 고정한 Draft 생성
 - Accepted 최신 계약에서 기존 행을 보존하는 비중첩 라이선스 갱신 체인
 - 해시 토큰으로 제한한 구매자 발급본 열람과 버전 고정 클릭랩 수락 증적
+- 정확한 불변 PDF를 연결한 외부 전자서명 봉투·HMAC webhook·완료 증명 원장
 - 라이선스 리비전별 불변 발급 스냅샷과 SHA-256 검증 한글 A4 PDF
 - 수락된 갱신 리비전에 따른 이전 만료 알림 자동 해소 상태
 - 만료·중도 취소 계약의 실제 유효 시점 pending 탐지 소급 승인
@@ -67,7 +68,7 @@
 - 공통 API 계약
 - 타입 검사, 단위·통합 테스트와 프로덕션 빌드
 
-`DATABASE_URL`을 설정하면 작품·탐지·사건·URL 캡처·사용자 증거 첨부·대응 발송/수신·라이선스·라이선스 문서·구매자 수락 증적·청구 export·매칭 행·증거 패키지와 Outbox·Inbox 상태가 PostgreSQL에 보존됩니다. 설정하지 않으면 API는 인메모리 저장소로 실행되며 재시작 시 초기화됩니다. Worker에 `OUTBOX_QUEUE_URL`을 추가하면 SQS publisher가, `INBOX_QUEUE_URL`을 추가하면 멱등 consumer가 활성화됩니다. URL 캡처 Worker는 비공개 `CASE_CAPTURE_BUCKET`을, 사용자 증거 처리는 비공개 `CASE_EVIDENCE_BUCKET`과 ClamAV를 추가로 요구합니다. 외부 대응 발송 공급자는 기본 비활성화 상태이며 운영 어댑터를 App Context에 명시적으로 주입해야 합니다.
+`DATABASE_URL`을 설정하면 작품·탐지·사건·URL 캡처·사용자 증거 첨부·대응 발송/수신·라이선스·라이선스 문서·클릭랩·외부 전자서명 증적·청구 export·매칭 행·증거 패키지와 Outbox·Inbox 상태가 PostgreSQL에 보존됩니다. 설정하지 않으면 API는 인메모리 저장소로 실행되며 재시작 시 초기화됩니다. Worker에 `OUTBOX_QUEUE_URL`을 추가하면 SQS publisher가, `INBOX_QUEUE_URL`을 추가하면 멱등 consumer가 활성화됩니다. URL 캡처 Worker는 비공개 `CASE_CAPTURE_BUCKET`을, 사용자 증거 처리는 비공개 `CASE_EVIDENCE_BUCKET`과 ClamAV를 추가로 요구합니다. 외부 대응 발송과 전자서명 공급자는 기본 비활성화 상태이며 전자서명은 공급자 URL·ID·인증 token·webhook secret을 모두 설정해야 활성화됩니다.
 
 OIDC 변수가 없으면 비운영 환경에서만 로컬 개발 모드로 실행됩니다. `NODE_ENV=production`에서는 OIDC 설정이 없으면 API가 시작되지 않습니다.
 
@@ -497,10 +498,10 @@ deploy/
 
 ## 다음 구현 순서
 
-1. 외부 전자서명 공급자 봉투·webhook·완료 증명 연동
+1. 전자서명 공급자 인증서·감사 PDF WORM 보존과 secret manager·키 회전
 2. 삭제 due-worker·보존 만료 파기와 추가 업무 handler·운영 자동화
 3. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집
-4. 작품 출처·Vault·사건·라이선스 전체 내보내기와 감사·알림 UI·공급자 webhook
+4. 작품 출처·Vault·사건·라이선스 전체 내보내기와 감사·알림 UI
 
 ## 문서
 
@@ -511,6 +512,7 @@ deploy/
 - [핵심 권리 관리 흐름](./docs/core-rights-workflow.md)
 - [데이터베이스 스키마](./docs/database-schema.md)
 - [PostgreSQL 영속화](./docs/postgres-persistence.md)
+- [외부 전자서명 봉투와 완료 증명](./docs/license-signatures.md)
 - [Transactional Outbox](./docs/transactional-outbox.md)
 - [Identity & Tenant Isolation](./docs/identity-and-tenant-isolation.md)
 - [Vault 업로드·무결성](./docs/vault-upload.md)

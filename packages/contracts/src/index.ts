@@ -1253,6 +1253,74 @@ export interface ListLicenseDocumentsResponse {
   nextCursor: null | string;
 }
 
+export type LicenseSignatureEnvelopeStatus =
+  | "completed"
+  | "declined"
+  | "failed"
+  | "pending"
+  | "sent"
+  | "voided";
+
+export interface LicenseSignatureEnvelopeResponse {
+  completedAt?: string;
+  completedDocumentSha256?: string;
+  completedSignerEmail?: string;
+  completedSignerName?: string;
+  completionProofId?: string;
+  createdAt: string;
+  createdBySubject: string;
+  declinedAt?: string;
+  declineReason?: string;
+  failedAt?: string;
+  failureCode?: string;
+  id: string;
+  lastProviderEventAt?: string;
+  lastProviderEventId?: string;
+  licenseDocumentId: string;
+  licenseId: string;
+  licenseRevisionNumber: number;
+  provider: string;
+  providerEnvelopeId: string;
+  sentAt?: string;
+  signerEmail: string;
+  signerName: string;
+  status: LicenseSignatureEnvelopeStatus;
+  updatedAt: string;
+  voidedAt?: string;
+  workspaceId: string;
+}
+
+export interface ListLicenseSignatureEnvelopesResponse {
+  items: LicenseSignatureEnvelopeResponse[];
+  nextCursor: null | string;
+}
+
+export type LicenseSignatureWebhookStatus = Exclude<
+  LicenseSignatureEnvelopeStatus,
+  "pending"
+>;
+
+export interface LicenseSignatureWebhookRequest {
+  completedDocumentSha256?: string;
+  completionProofId?: string;
+  declineReason?: string;
+  envelopeId: string;
+  eventId: string;
+  failureCode?: string;
+  occurredAt: string;
+  providerEnvelopeId: string;
+  signerEmail?: string;
+  signerName?: string;
+  status: LicenseSignatureWebhookStatus;
+  workspaceId: string;
+}
+
+export interface LicenseSignatureWebhookResponse {
+  duplicate: boolean;
+  envelopeId: string;
+  status: LicenseSignatureEnvelopeStatus;
+}
+
 export type EvidenceRecordOrigin =
   | "provider_recorded"
   | "system_generated"

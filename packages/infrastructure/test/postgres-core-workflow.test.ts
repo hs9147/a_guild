@@ -8,11 +8,13 @@ import {
   CaseResponseService,
   CaseResponseDeliveryService,
   CaseService,
+  canonicalLicenseAcceptanceValue,
   createOutboxEvent,
   EvidencePackageService,
   IdempotentEventConsumer,
   LicenseAcceptanceService,
   LicenseService,
+  LicenseSignatureEnvelopeService,
   LicenseTemplateService,
   LicenseDocumentService,
   LicenseExpirationNotificationSchedulerService,
@@ -2370,6 +2372,167 @@ describePostgres("PostgreSQL core rights workflow", () => {
         client.release();
       }
     }
+  });
+
+  it("atomically persists external signature completion and license acceptance", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-license-signature-${randomUUID()}`;
+    let sequence = 0;
+    let now = new Date("2026-08-01T04:00:00.000Z");
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => `${workspaceId}-${++sequence}` },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const licenses = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      dependencies,
+    );
+    const documents = new LicenseDocumentService(
+      repositories.licenses,
+      repositories.works,
+      repositories.licenseDocuments,
+      {
+        rendererVersion: "postgres-license-signature-v1",
+        render: async (input: LicenseDocumentRenderInput) =>
+          new TextEncoder().encode(
+            canonicalLicenseAcceptanceValue(input),
+          ),
+      },
+      dependencies,
+    );
+    const signatures = new LicenseSignatureEnvelopeService(
+      repositories.licenseSignatureEnvelopes,
+      repositories.licenses,
+      documents,
+      {
+        providerId: "postgres-signature-provider",
+        async createEnvelope(input) {
+          return {
+            providerEnvelopeId: `provider-${input.clientEnvelopeId}`,
+            status: "sent" as const,
+          };
+        },
+      },
+      dependencies,
+    );
+    const work = await works.create({
+      title: "PostgreSQL 전자서명 작품",
+      workspaceId,
+    });
+    const license = await licenses.create({
+      buyerEmail: "postgres-signer@example.com",
+      buyerName: "PostgreSQL 서명자",
+      createdBySubject: "artist-signature",
+      terms: {
+        allowAiTraining: false,
+        allowMerchandise: false,
+        allowModification: false,
+        allowRedistribution: false,
+        allowSublicensing: false,
+        amountMicros: "3000000",
+        creditRequired: true,
+        currency: "KRW",
+        exclusive: false,
+        media: ["웹"],
+        paymentStatus: "paid",
+        territories: ["KR"],
+        usageType: "commercial",
+      },
+      validFrom: "2026-08-01T00:00:00.000Z",
+      validUntil: "2026-09-01T00:00:00.000Z",
+      workId: work.id,
+      workspaceId,
+    });
+    await licenses.changeStatus(
+      workspaceId,
+      license.id,
+      { status: "issued" },
+      "artist-signature",
+    );
+    const envelope = await signatures.create(
+      workspaceId,
+      license.id,
+      "artist-signature",
+    );
+    now = new Date("2026-08-02T04:00:00.000Z");
+    const webhook = {
+      completedDocumentSha256: "c".repeat(64),
+      completionProofId: "postgres-completion-proof-1",
+      envelopeId: envelope.id,
+      eventId: "postgres-provider-event-1",
+      occurredAt: now.toISOString(),
+      payloadSha256: "d".repeat(64),
+      provider: "postgres-signature-provider",
+      providerEnvelopeId: envelope.providerEnvelopeId,
+      signerEmail: "postgres-signer@example.com",
+      signerName: "PostgreSQL 서명자",
+      status: "completed" as const,
+      workspaceId,
+    };
+    const completed = await signatures.processWebhook(webhook);
+    const duplicate = await signatures.processWebhook(webhook);
+    const accepted = await licenses.get(workspaceId, license.id);
+    const events = await pool.query<{
+      applied: boolean;
+      provider_event_id: string;
+    }>(
+      `SELECT applied, provider_event_id
+       FROM license_signature_envelope_events
+       WHERE workspace_id = $1 AND envelope_id = $2`,
+      [workspaceId, envelope.id],
+    );
+    const outbox = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspaceId, license.id],
+    );
+
+    expect(completed).toEqual({
+      duplicate: false,
+      envelopeId: envelope.id,
+      status: "completed",
+    });
+    expect(duplicate).toEqual({
+      duplicate: true,
+      envelopeId: envelope.id,
+      status: "completed",
+    });
+    expect(accepted).toMatchObject({
+      acceptedAt: now.toISOString(),
+      acceptedBySubject: `license-signature-envelope:${envelope.id}`,
+      status: "accepted",
+    });
+    expect(events.rows).toEqual([
+      { applied: true, provider_event_id: "postgres-provider-event-1" },
+    ]);
+    expect(outbox.rows.map((row) => row.event_type)).toContain(
+      "license.signature.completed",
+    );
+    expect(
+      await repositories.licenseSignatureEnvelopes.findById(
+        "another-workspace",
+        envelope.id,
+      ),
+    ).toBeNull();
+    await expect(
+      pool.query(
+        `UPDATE license_signature_envelopes
+         SET updated_at = updated_at
+         WHERE id = $1`,
+        [envelope.id],
+      ),
+    ).rejects.toThrow("terminal license signature envelope is immutable");
+    await expect(
+      pool.query(
+        `UPDATE license_signature_envelope_events
+         SET received_at = received_at
+         WHERE provider_event_id = $1`,
+        [webhook.eventId],
+      ),
+    ).rejects.toThrow("license signature envelope events are immutable");
   });
 
   it("executes policy-scoped workspace deletion while retaining licensed works", async () => {

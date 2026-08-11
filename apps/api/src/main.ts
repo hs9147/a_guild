@@ -2,6 +2,8 @@ import {
   createPostgresPool,
   createPostgresRepositories,
   HmacEvidenceManifestIntegrity,
+  HmacLicenseSignatureWebhookVerifier,
+  HttpJsonLicenseSignatureProvider,
   PdfLibEvidenceRenderer,
   PdfLibLicenseRenderer,
   S3VaultObjectStore,
@@ -48,6 +50,20 @@ const evidencePdfFontPath =
   process.env.EVIDENCE_PDF_FONT_PATH?.trim();
 const licensePdfFontPath =
   process.env.LICENSE_PDF_FONT_PATH?.trim() || evidencePdfFontPath;
+const licenseSignatureProviderId =
+  process.env.LICENSE_SIGNATURE_PROVIDER_ID?.trim();
+const licenseSignatureProviderUrl =
+  process.env.LICENSE_SIGNATURE_PROVIDER_URL?.trim();
+const licenseSignatureProviderAuthToken =
+  process.env.LICENSE_SIGNATURE_PROVIDER_AUTH_TOKEN?.trim();
+const licenseSignatureWebhookSecret =
+  process.env.LICENSE_SIGNATURE_WEBHOOK_SECRET?.trim();
+const hasLicenseSignatureConfiguration = Boolean(
+  licenseSignatureProviderId ||
+    licenseSignatureProviderUrl ||
+    licenseSignatureProviderAuthToken ||
+    licenseSignatureWebhookSecret,
+);
 
 if (hasS3VaultConfiguration && !vaultBucket) {
   throw new Error(
@@ -99,6 +115,27 @@ if (!evidencePdfFontPath && process.env.NODE_ENV === "production") {
     "운영 환경에는 EVIDENCE_PDF_FONT_PATH 설정이 필요합니다.",
   );
 }
+
+if (
+  hasLicenseSignatureConfiguration &&
+  (!licenseSignatureProviderId ||
+    !licenseSignatureProviderUrl ||
+    !licenseSignatureWebhookSecret)
+) {
+  throw new Error(
+    "전자서명 연동에는 LICENSE_SIGNATURE_PROVIDER_ID, LICENSE_SIGNATURE_PROVIDER_URL, LICENSE_SIGNATURE_WEBHOOK_SECRET 설정이 필요합니다.",
+  );
+}
+
+if (
+  hasLicenseSignatureConfiguration &&
+  process.env.NODE_ENV === "production" &&
+  !licenseSignatureProviderAuthToken
+) {
+  throw new Error(
+    "운영 전자서명 연동에는 LICENSE_SIGNATURE_PROVIDER_AUTH_TOKEN 설정이 필요합니다.",
+  );
+}
 const pool = databaseUrl
   ? createPostgresPool({ connectionString: databaseUrl })
   : null;
@@ -130,6 +167,46 @@ const context = createAppContext({
   licensePdfRenderer: new PdfLibLicenseRenderer({
     ...(licensePdfFontPath ? { fontPath: licensePdfFontPath } : {}),
   }),
+  ...(licenseSignatureProviderId &&
+  licenseSignatureProviderUrl &&
+  licenseSignatureWebhookSecret
+    ? {
+        licenseSignatureProvider: new HttpJsonLicenseSignatureProvider(
+          licenseSignatureProviderId,
+          licenseSignatureProviderUrl,
+          {
+            ...(licenseSignatureProviderAuthToken
+              ? { authToken: licenseSignatureProviderAuthToken }
+              : {}),
+            maximumDocumentBytes: positiveInteger(
+              process.env.LICENSE_SIGNATURE_PROVIDER_MAX_DOCUMENT_BYTES,
+              20 * 1024 * 1024,
+            ),
+            maximumResponseBytes: positiveInteger(
+              process.env.LICENSE_SIGNATURE_PROVIDER_MAX_RESPONSE_BYTES,
+              64 * 1024,
+            ),
+            requireAuthToken: process.env.NODE_ENV === "production",
+            requireHttps: process.env.NODE_ENV === "production",
+            timeoutMs: positiveInteger(
+              process.env.LICENSE_SIGNATURE_PROVIDER_TIMEOUT_MS,
+              30_000,
+            ),
+          },
+        ),
+        licenseSignatureWebhookVerifier:
+          new HmacLicenseSignatureWebhookVerifier(
+            licenseSignatureProviderId,
+            licenseSignatureWebhookSecret,
+            {
+              maximumAgeSeconds: positiveInteger(
+                process.env.LICENSE_SIGNATURE_WEBHOOK_MAX_AGE_SECONDS,
+                300,
+              ),
+            },
+          ),
+      }
+    : {}),
   workspaceDeletionObjectStores: {
     ...(vaultBucket
       ? {

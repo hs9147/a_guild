@@ -47,6 +47,9 @@ export type OutboxEventType =
   | "license.acceptance.session.cancelled"
   | "license.acceptance.session.expired"
   | "license.acceptance.completed"
+  | "license.signature.completed"
+  | "license.signature.envelope.created"
+  | "license.signature.envelope.status.changed"
   | "license.status.changed"
   | "license.document.created"
   | "license.document.downloaded"
@@ -202,6 +205,9 @@ const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
   "license.acceptance.session.cancelled",
   "license.acceptance.session.expired",
   "license.acceptance.completed",
+  "license.signature.completed",
+  "license.signature.envelope.created",
+  "license.signature.envelope.status.changed",
   "license.status.changed",
   "license.document.created",
   "license.document.downloaded",
