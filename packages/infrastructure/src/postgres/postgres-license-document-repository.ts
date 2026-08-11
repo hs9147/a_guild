@@ -5,7 +5,7 @@ import type {
   OutboxEvent,
 } from "@artist-guild/domain";
 import type {
-  LicenseResponse,
+  LicenseRecordSnapshot,
   WorkResponse,
 } from "@artist-guild/contracts";
 import type { Pool, QueryResultRow } from "pg";
@@ -21,7 +21,7 @@ interface LicenseDocumentRow extends QueryResultRow {
   id: string;
   license_id: string;
   license_revision_number: number;
-  license_snapshot: LicenseResponse;
+  license_snapshot: LicenseRecordSnapshot;
   renderer_version: string;
   work_id: string;
   work_snapshot: WorkResponse;

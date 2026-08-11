@@ -5,6 +5,8 @@ import {
   CaseEvidenceFormatValidationService,
   CaseEvidenceMalwareScanService,
   CaseService,
+  DomainConflictError,
+  DomainForbiddenError,
   MonitoringService,
   WorkService,
   type MalwareScanner,
@@ -63,6 +65,12 @@ describe("case evidence attachments", () => {
       sha256,
       status: "quarantined",
     });
+    await expect(
+      fixture.uploads.createDownload(
+        fixture.workspaceId,
+        created.attachment.id,
+      ),
+    ).rejects.toBeInstanceOf(DomainConflictError);
 
     const verified = await fixture.malware.scan(
       fixture.workspaceId,
@@ -95,6 +103,59 @@ describe("case evidence attachments", () => {
     await expect(
       fixture.objects.inspectAndHash(stored!.evidenceObjectKey!),
     ).resolves.toMatchObject({ sha256, sizeBytes: bytes.byteLength });
+
+    const download = await fixture.uploads.createDownload(
+      fixture.workspaceId,
+      created.attachment.id,
+    );
+    expect(download).toMatchObject({
+      attachment: { id: created.attachment.id, status: "available" },
+      target: {
+        expiresAt: "2026-08-01T00:05:00.000Z",
+        headers: {},
+        method: "GET",
+      },
+    });
+    expect(download.target).not.toHaveProperty("objectKey");
+    const token = new URL(
+      download.target.url,
+      "http://localhost",
+    ).searchParams.get("token");
+    expect(token).toBeTruthy();
+    const opened = await fixture.uploads.openDownload(
+      fixture.workspaceId,
+      created.attachment.id,
+      token!,
+    );
+    expect(await collect(opened.body)).toEqual(Buffer.from(bytes));
+    await expect(
+      fixture.uploads.openDownload(
+        fixture.workspaceId,
+        created.attachment.id,
+        "invalid-download-token",
+      ),
+    ).rejects.toBeInstanceOf(DomainForbiddenError);
+
+    fixture.setNow("2026-08-01T00:05:00.001Z");
+    await expect(
+      fixture.uploads.openDownload(
+        fixture.workspaceId,
+        created.attachment.id,
+        token!,
+      ),
+    ).rejects.toBeInstanceOf(DomainForbiddenError);
+
+    await fixture.objects.putObject({
+      body: Uint8Array.from([...PNG_SIGNATURE, 99]),
+      contentType: "image/png",
+      objectKey: stored!.evidenceObjectKey!,
+    });
+    await expect(
+      fixture.uploads.createDownload(
+        fixture.workspaceId,
+        created.attachment.id,
+      ),
+    ).rejects.toBeInstanceOf(DomainConflictError);
 
     const next = await fixture.uploads.createUpload(
       fixture.workspaceId,
@@ -190,9 +251,10 @@ describe("case evidence attachments", () => {
 
 async function createFixture() {
   let sequence = 0;
+  let now = new Date("2026-08-01T00:00:00.000Z");
   const workspaceId = "workspace-attachment";
   const dependencies = {
-    clock: { now: () => new Date("2026-08-01T00:00:00.000Z") },
+    clock: { now: () => new Date(now) },
     ids: { next: () => `attachment-test-${++sequence}` },
   };
   const works = new InMemoryWorkRepository();
@@ -261,6 +323,9 @@ async function createFixture() {
       dependencies,
     ),
     objects,
+    setNow: (value: string) => {
+      now = new Date(value);
+    },
     uploads: new CaseEvidenceAttachmentService(
       cases,
       attachments,
@@ -269,4 +334,14 @@ async function createFixture() {
     ),
     workspaceId,
   };
+}
+
+async function collect(
+  source: AsyncIterable<Uint8Array>,
+): Promise<Buffer> {
+  const chunks: Uint8Array[] = [];
+  for await (const chunk of source) {
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
 }

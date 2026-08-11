@@ -24,6 +24,9 @@ describe("GoogleCloudVisionWebProvider", () => {
         expect(headers.get("x-goog-user-project")).toBe(
           "quota-project",
         );
+        expect(headers.get("x-goog-request-reason")).toBe(
+          "artist-guild monitoring call call-42",
+        );
         const request = JSON.parse(String(init?.body));
 
         expect(request).toEqual({
@@ -109,10 +112,17 @@ describe("GoogleCloudVisionWebProvider", () => {
         sizeBytes: 11,
       }),
     ).toBe(true);
-    const result = await provider.search({
-      body: fragmented(Buffer.from("public-webp"), 2),
-      contentType: "image/webp",
-    });
+    const result = await provider.search(
+      {
+        body: fragmented(Buffer.from("public-webp"), 2),
+        contentType: "image/webp",
+      },
+      {
+        requestCorrelationId: "call-42",
+        workId: "work-1",
+        workspaceId: "workspace-1",
+      },
+    );
 
     expect(result).toHaveLength(3);
     expect(result[0]).toMatchObject({

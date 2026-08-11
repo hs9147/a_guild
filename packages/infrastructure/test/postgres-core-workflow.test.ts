@@ -8,19 +8,29 @@ import {
   CaseResponseService,
   CaseResponseDeliveryService,
   CaseService,
+  canonicalLicenseAcceptanceValue,
   createOutboxEvent,
   EvidencePackageService,
   IdempotentEventConsumer,
+  LicenseAcceptanceService,
   LicenseService,
+  LicenseSignatureEnvelopeService,
+  LicenseTemplateService,
   LicenseDocumentService,
+  LicenseExpirationNotificationSchedulerService,
+  LicenseDetectionReclassificationService,
   type LicenseDocumentRenderInput,
   MeteredDetectionProvider,
   MonitoringAuthorizationService,
   MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
   MonitoringProviderBillingService,
+  MonitoringProviderBillingImportService,
+  MonitoringProviderBillingFetchConfigurationService,
   MonitoringExecutionService,
   MonitoringService,
+  NotificationEmailDeliveryService,
+  NotificationService,
   type OutboxEvent,
   OutboxDispatcher,
   type OutboxAggregateType,
@@ -49,6 +59,8 @@ import {
   createPostgresRepositories,
   HmacEvidenceManifestIntegrity,
   InMemoryVaultObjectStore,
+  monitoringProviderBillingSourceObjectKey,
+  NodeLicenseAcceptanceSecurity,
   PngStructureValidator,
   PostgresInboxRepository,
   PostgresMonitoringRunRepository,
@@ -417,10 +429,15 @@ describePostgres("PostgreSQL core rights workflow", () => {
       },
     };
     const works = new WorkService(repositories.works, dependencies);
+    const templates = new LicenseTemplateService(
+      repositories.licenseTemplates,
+      dependencies,
+    );
     const licenses = new LicenseService(
       repositories.licenses,
       repositories.works,
       dependencies,
+      repositories.licenseTemplates,
     );
     const allowlist = new MonitoringAllowlistService(
       repositories.monitoringAllowlist,
@@ -439,10 +456,9 @@ describePostgres("PostgreSQL core rights workflow", () => {
     });
 
     await works.changeStatus(workspaceId, work.id, "active");
-    const created = await licenses.create({
-      buyerEmail: "buyer@example.com",
-      buyerName: "PostgreSQL 구매자",
+    const template = await templates.create({
       createdBySubject: "artist-1",
+      defaultValidityDays: 45,
       domains: [
         {
           domain: "licensed.example",
@@ -464,8 +480,21 @@ describePostgres("PostgreSQL core rights workflow", () => {
         territories: ["KR"],
         usageType: "commercial",
       },
+      name: "PostgreSQL 웹 상업 템플릿",
+      workspaceId,
+    });
+    const revisedTemplate = await templates.revise(
+      workspaceId,
+      template.id,
+      { description: "PostgreSQL 템플릿 리비전" },
+      "template-editor",
+    );
+    const created = await licenses.create({
+      buyerEmail: "buyer@example.com",
+      buyerName: "PostgreSQL 구매자",
+      createdBySubject: "artist-1",
+      templateId: template.id,
       validFrom: "2026-07-01T00:00:00.000Z",
-      validUntil: "2026-09-01T00:00:00.000Z",
       workId: work.id,
       workspaceId,
     });
@@ -481,6 +510,33 @@ describePostgres("PostgreSQL core rights workflow", () => {
       { status: "accepted" },
       "buyer-1",
     );
+    const pendingHistorical = await new MonitoringService(
+      repositories.works,
+      repositories.detections,
+      dependencies,
+    ).record({
+      detectedAt: "2026-07-15T00:00:00.000Z",
+      matchType: "exact",
+      provider: "postgres-license-retro-provider",
+      sourceUrl: "https://retro.licensed.example/historical",
+      workId: work.id,
+      workspaceId,
+    });
+    const reclassified = await new LicenseDetectionReclassificationService(
+      repositories.licenses,
+      repositories.detections,
+      dependencies,
+    ).reclassify(workspaceId, created.id);
+    const renewal = await licenses.renew({
+      buyerEmail: null,
+      createdBySubject: "artist-2",
+      licenseId: created.id,
+      workspaceId,
+    });
+    const renewalChain = await licenses.listRenewalChain(
+      workspaceId,
+      renewal.id,
+    );
     const authorized = await monitoring.record({
       matchType: "exact",
       provider: "postgres-license-provider",
@@ -493,15 +549,161 @@ describePostgres("PostgreSQL core rights workflow", () => {
       acceptedBySubject: "buyer-1",
       effectivityStatus: "active",
       status: "accepted",
+      templateId: template.id,
+      templateRevisionNumber: 2,
       terms: {
         amountMicros: "99000000",
         currency: "KRW",
       },
     });
+    expect(reclassified).toEqual({ authorized: 1, scanned: 1 });
+    await expect(
+      repositories.detections.findById(workspaceId, pendingHistorical.id),
+    ).resolves.toMatchObject({
+      reviewNote: `라이선스 소급 판정: ${created.id} (licensed.example)`,
+      reviewStatus: "authorized",
+    });
+    expect(renewal).toMatchObject({
+      renewedFromLicenseId: created.id,
+      renewalRootLicenseId: created.id,
+      revisionNumber: 2,
+      status: "draft",
+      templateId: template.id,
+      templateRevisionNumber: 2,
+      validFrom: created.validUntil,
+    });
+    expect(renewal).not.toHaveProperty("buyerEmail");
+    expect(renewalChain.map((item) => item.id)).toEqual([
+      created.id,
+      renewal.id,
+    ]);
     expect(authorized).toMatchObject({
       reviewNote: `유효한 라이선스 자동 판정: ${created.id} (licensed.example)`,
       reviewStatus: "authorized",
     });
+    expect(revisedTemplate.revisions).toHaveLength(2);
+    const templateEvents = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspaceId, template.id],
+    );
+    expect(templateEvents.rows.map((row) => row.event_type)).toEqual([
+      "license.template.created",
+      "license.template.revised",
+    ]);
+    const renewalEvents = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspaceId, renewal.id],
+    );
+    expect(renewalEvents.rows.map((row) => row.event_type)).toEqual([
+      "license.renewal.created",
+    ]);
+    await expect(
+      pool.query(
+        "UPDATE license_template_revisions SET name = name WHERE template_id = $1",
+        [template.id],
+      ),
+    ).rejects.toThrow("license template revision is immutable");
+    await expect(
+      pool.query(
+        `UPDATE license_templates
+         SET name = 'tampered', current_revision_number = current_revision_number + 1
+         WHERE id = $1`,
+        [template.id],
+      ),
+    ).rejects.toThrow("revision snapshot is missing");
+    await expect(
+      pool.query(
+        "UPDATE licenses SET template_revision_number = 1 WHERE id = $1",
+        [created.id],
+      ),
+    ).rejects.toThrow("license template origin is immutable");
+    await expect(
+      pool.query(
+        "UPDATE licenses SET revision_number = 3 WHERE id = $1",
+        [renewal.id],
+      ),
+    ).rejects.toThrow("license renewal identity is immutable");
+    await expect(
+      pool.query(
+        `INSERT INTO licenses (
+           id, workspace_id, work_id, buyer_name, buyer_email,
+           external_reference, status, terms, template_id,
+           template_revision_number, valid_from, valid_until,
+           revision_number, renewed_from_license_id,
+           renewal_root_license_id, created_by_subject, issued_at,
+           issued_by_subject, accepted_at, accepted_by_subject,
+           revoked_at, revoked_by_subject, revocation_reason,
+           created_at, updated_at
+         )
+         SELECT $3, workspace_id, work_id, buyer_name, buyer_email,
+           external_reference, 'draft', terms, template_id,
+           template_revision_number, valid_until, valid_until + interval '1 day',
+           4, id, renewal_root_license_id, created_by_subject, NULL,
+           NULL, NULL, NULL, NULL, NULL, NULL, created_at, updated_at
+         FROM licenses
+         WHERE workspace_id = $1 AND id = $2`,
+        [workspaceId, created.id, `${workspaceId}-tampered-renewal`],
+      ),
+    ).rejects.toThrow("license renewal predecessor is invalid");
+    expect(
+      await repositories.licenseTemplates.findById(
+        "another-workspace",
+        template.id,
+      ),
+    ).toBeNull();
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (role.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$ BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON license_templates, license_template_revisions TO artist_guild_rls_test",
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hidden = await client.query(
+          "SELECT id FROM license_templates WHERE id = $1",
+          [template.id],
+        );
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspaceId],
+        );
+        const visible = await client.query(
+          "SELECT revision_number FROM license_template_revisions WHERE template_id = $1",
+          [template.id],
+        );
+        expect(hidden.rows).toEqual([]);
+        expect(visible.rows).toHaveLength(2);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
     await expect(
       licenses.get("another-workspace", created.id),
     ).rejects.toBeInstanceOf(Error);
@@ -522,6 +724,466 @@ describePostgres("PostgreSQL core rights workflow", () => {
     });
 
     expect(pending.reviewStatus).toBe("pending");
+  });
+
+  it("atomically persists buyer license acceptance evidence and isolates sessions", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `acceptance-${randomUUID()}`;
+    let sequence = 0;
+    const dependencies = {
+      clock: { now: () => new Date("2026-08-08T00:00:00.000Z") },
+      ids: { next: () => `${workspaceId}-${++sequence}` },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const licenses = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      dependencies,
+    );
+    const security = new NodeLicenseAcceptanceSecurity();
+    const acceptances = new LicenseAcceptanceService(
+      repositories.licenseAcceptanceSessions,
+      repositories.licenses,
+      repositories.works,
+      security,
+      dependencies,
+    );
+    const work = await works.create({
+      title: "PostgreSQL 구매자 수락 작품",
+      workspaceId,
+    });
+    const license = await licenses.create({
+      buyerEmail: "buyer@example.com",
+      buyerName: "PostgreSQL 구매자",
+      createdBySubject: "artist-acceptance",
+      terms: {
+        allowAiTraining: false,
+        allowMerchandise: false,
+        allowModification: false,
+        allowRedistribution: false,
+        allowSublicensing: false,
+        amountMicros: "1000000",
+        creditRequired: true,
+        currency: "KRW",
+        exclusive: false,
+        media: ["웹"],
+        paymentStatus: "paid",
+        territories: ["KR"],
+        usageType: "commercial",
+      },
+      validFrom: "2026-08-01T00:00:00.000Z",
+      validUntil: "2027-08-01T00:00:00.000Z",
+      workId: work.id,
+      workspaceId,
+    });
+    await licenses.changeStatus(
+      workspaceId,
+      license.id,
+      { status: "issued" },
+      "artist-acceptance",
+    );
+    const session = await acceptances.create(
+      workspaceId,
+      license.id,
+      "artist-acceptance",
+      3_600,
+    );
+    const command = {
+      accessToken: session.accessToken,
+      clientIp: "127.0.0.1",
+      consent: true as const,
+      sessionId: session.id,
+      signerEmail: "buyer@example.com",
+      signerName: "PostgreSQL 구매자",
+      userAgent: "postgres-vitest",
+      workspaceId,
+    };
+    const [first, second] = await Promise.all([
+      acceptances.acceptPublic(command),
+      acceptances.acceptPublic(command),
+    ]);
+    const acceptedLicense = await licenses.get(workspaceId, license.id);
+    const stored = await pool.query<{
+      acceptance_evidence_sha256: string;
+      license_snapshot: { status: string };
+      status: string;
+      token_hash: string;
+    }>(
+      `SELECT acceptance_evidence_sha256, license_snapshot, status, token_hash
+       FROM license_acceptance_sessions
+       WHERE workspace_id = $1 AND id = $2`,
+      [workspaceId, session.id],
+    );
+    const eventTypes = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspaceId, license.id],
+    );
+
+    expect(first.session.status).toBe("accepted");
+    expect(second.session).toEqual(first.session);
+    expect(acceptedLicense).toMatchObject({
+      acceptedBySubject: `license-acceptance-session:${session.id}`,
+      status: "accepted",
+    });
+    expect(stored.rows[0]).toMatchObject({
+      license_snapshot: { status: "issued" },
+      status: "accepted",
+      token_hash: security.sha256(session.accessToken),
+    });
+    expect(stored.rows[0]?.token_hash).not.toBe(session.accessToken);
+    expect(stored.rows[0]?.license_snapshot).not.toHaveProperty(
+      "createdBySubject",
+    );
+    expect(stored.rows[0]?.license_snapshot).not.toHaveProperty(
+      "issuedBySubject",
+    );
+    expect(stored.rows[0]?.acceptance_evidence_sha256).toMatch(
+      /^[a-f0-9]{64}$/u,
+    );
+    expect(eventTypes.rows.map((row) => row.event_type)).toEqual([
+      "license.created",
+      "license.status.changed",
+      "license.acceptance.session.created",
+      "license.status.changed",
+      "license.acceptance.completed",
+    ]);
+    const acceptanceEventPayloads = await pool.query<{ payload: unknown }>(
+      `SELECT payload FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+         AND event_type LIKE 'license.acceptance.%'`,
+      [workspaceId, license.id],
+    );
+    expect(JSON.stringify(acceptanceEventPayloads.rows)).not.toContain(
+      session.accessToken,
+    );
+    await expect(
+      pool.query(
+        `UPDATE license_acceptance_sessions
+         SET accepted_by_name = 'tampered'
+         WHERE workspace_id = $1 AND id = $2`,
+        [workspaceId, session.id],
+      ),
+    ).rejects.toThrow("terminal license acceptance session is immutable");
+    expect(
+      await repositories.licenseAcceptanceSessions.findById(
+        "another-workspace",
+        session.id,
+      ),
+    ).toBeNull();
+
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (role.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$ BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        "GRANT SELECT ON license_acceptance_sessions TO artist_guild_rls_test",
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hidden = await client.query(
+          "SELECT id FROM license_acceptance_sessions WHERE id = $1",
+          [session.id],
+        );
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspaceId],
+        );
+        const visible = await client.query(
+          "SELECT id FROM license_acceptance_sessions WHERE id = $1",
+          [session.id],
+        );
+        expect(hidden.rows).toEqual([]);
+        expect(visible.rows).toEqual([{ id: session.id }]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
+  });
+
+  it("persists, deduplicates, delivers, and isolates license expiry notifications", async () => {
+    const repositories = createPostgresRepositories(pool);
+    let now = new Date("2026-08-01T00:00:00.000Z");
+    let sequence = 0;
+    const prefix = `notification-${randomUUID()}`;
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => `${prefix}-${++sequence}` },
+    };
+    const workspace = await new WorkspaceService(
+      repositories.workspaces,
+      dependencies,
+    ).create({
+      name: "만료 알림 작업공간",
+      subject: "notification-artist",
+    });
+    const works = new WorkService(repositories.works, dependencies);
+    const work = await works.create(
+      {
+        title: "만료 예정 PostgreSQL 작품",
+        workspaceId: workspace.id,
+      },
+      "notification-artist",
+    );
+    const licenses = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      dependencies,
+    );
+    const license = await licenses.create({
+      buyerName: "만료 예정 구매자",
+      createdBySubject: "notification-artist",
+      terms: {
+        allowAiTraining: false,
+        allowMerchandise: false,
+        allowModification: false,
+        allowRedistribution: false,
+        allowSublicensing: false,
+        amountMicros: "1000000",
+        creditRequired: true,
+        currency: "KRW",
+        exclusive: false,
+        media: ["웹"],
+        paymentStatus: "paid",
+        territories: ["KR"],
+        usageType: "commercial",
+      },
+      validFrom: "2026-07-01T00:00:00.000Z",
+      validUntil: "2026-08-10T00:00:00.000Z",
+      workId: work.id,
+      workspaceId: workspace.id,
+    });
+    await licenses.changeStatus(
+      workspace.id,
+      license.id,
+      { status: "issued" },
+      "notification-artist",
+    );
+    await licenses.changeStatus(
+      workspace.id,
+      license.id,
+      { status: "accepted" },
+      "notification-buyer",
+    );
+    const notifications = new NotificationService(
+      repositories.notifications,
+      dependencies,
+      repositories.licenses,
+    );
+    await notifications.updatePreference(
+      workspace.id,
+      "notification-artist",
+      {
+        email: "notification-artist@example.com",
+        licenseExpiryEmail: true,
+        licenseExpiryLeadDays: 14,
+      },
+    );
+    const scheduler = new LicenseExpirationNotificationSchedulerService(
+      repositories.notifications,
+      dependencies,
+      { batchSize: 100 },
+    );
+
+    const firstTick = await scheduler.tick();
+    const secondTick = await scheduler.tick();
+    const [created] = await notifications.list(
+      workspace.id,
+      "notification-artist",
+    );
+    expect(firstTick.created).toBeGreaterThanOrEqual(1);
+    expect(secondTick.created).toBe(0);
+    expect(created).toMatchObject({
+      licenseId: license.id,
+      recipientSubject: "notification-artist",
+      type: "license_expiring",
+      validUntil: "2026-08-10T00:00:00.000Z",
+    });
+    await expect(
+      notifications.list(workspace.id, "another-artist"),
+    ).resolves.toEqual([]);
+
+    now = new Date("2026-08-01T00:01:00.000Z");
+    const delivery = new NotificationEmailDeliveryService(
+      repositories.notifications,
+      {
+        providerId: "postgres-test-provider",
+        send: async () => ({
+          providerMessageId: "postgres-provider-message",
+          sentAt: now.toISOString(),
+        }),
+      },
+      dependencies,
+      { workerId: "postgres-notification-worker" },
+    );
+    await expect(delivery.dispatchBatch()).resolves.toMatchObject({
+      failed: 0,
+      sent: 1,
+    });
+    const delivered = (
+      await notifications.list(workspace.id, "notification-artist")
+    )[0]!;
+    expect(delivered.deliveries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          attempts: 1,
+          channel: "email",
+          provider: "postgres-test-provider",
+          status: "sent",
+        }),
+      ]),
+    );
+
+    now = new Date("2026-08-01T00:02:00.000Z");
+    let concurrentSequence = 0;
+    const concurrentNotifications = new NotificationService(
+      repositories.notifications,
+      {
+        clock: { now: () => new Date("2026-08-01T00:03:00.000Z") },
+        ids: { next: () => `${prefix}-concurrent-${++concurrentSequence}` },
+      },
+      repositories.licenses,
+    );
+    const [read, concurrentRead] = await Promise.all([
+      notifications.markRead(
+        workspace.id,
+        delivered.id,
+        "notification-artist",
+      ),
+      concurrentNotifications.markRead(
+        workspace.id,
+        delivered.id,
+        "notification-artist",
+      ),
+    ]);
+    expect([
+      now.toISOString(),
+      "2026-08-01T00:03:00.000Z",
+    ]).toContain(read.readAt);
+    expect(concurrentRead.readAt).toBe(read.readAt);
+    const renewal = await licenses.renew({
+      createdBySubject: "notification-artist",
+      licenseId: license.id,
+      workspaceId: workspace.id,
+    });
+    await licenses.changeStatus(
+      workspace.id,
+      renewal.id,
+      { status: "issued" },
+      "notification-artist",
+    );
+    await licenses.changeStatus(
+      workspace.id,
+      renewal.id,
+      { status: "accepted" },
+      "notification-buyer",
+    );
+    const [resolved] = await notifications.list(
+      workspace.id,
+      "notification-artist",
+    );
+    expect(resolved).toMatchObject({
+      id: delivered.id,
+      resolution: {
+        at: now.toISOString(),
+        licenseId: renewal.id,
+        type: "license_renewed",
+      },
+    });
+    const eventTypes = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspace.id, delivered.id],
+    );
+    expect(eventTypes.rows.map((row) => row.event_type)).toEqual([
+      "notification.created",
+      "notification.delivery.sent",
+      "notification.read",
+    ]);
+    await expect(
+      pool.query(
+        "UPDATE notifications SET title = 'tampered' WHERE id = $1",
+        [delivered.id],
+      ),
+    ).rejects.toThrow("notification content is immutable");
+    expect(
+      await repositories.notifications.findByIdForRecipient(
+        "another-workspace",
+        delivered.id,
+        "notification-artist",
+      ),
+    ).toBeNull();
+    const role = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (role.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$ BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END $$
+      `);
+      await pool.query(
+        `GRANT SELECT ON notification_preferences, notifications,
+           notification_deliveries TO artist_guild_rls_test`,
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SET LOCAL ROLE artist_guild_rls_test");
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hidden = await client.query(
+          "SELECT id FROM notifications WHERE id = $1",
+          [delivered.id],
+        );
+        await client.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspace.id],
+        );
+        const visible = await client.query(
+          "SELECT id FROM notifications WHERE id = $1",
+          [delivered.id],
+        );
+        expect(hidden.rows).toEqual([]);
+        expect(visible.rows).toEqual([{ id: delivered.id }]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      } finally {
+        client.release();
+      }
+    }
   });
 
   it("persists signed evidence manifests, download audits, immutability, and RLS", async () => {
@@ -744,6 +1406,20 @@ describePostgres("PostgreSQL core rights workflow", () => {
             httpStatus: 200,
           }),
         },
+        browserScreenshotProvider: {
+          capture: async (sourceUrl) => ({
+            browserRenderer: "playwright-chromium-test-v1",
+            bytes: Uint8Array.from([
+              0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a,
+              0x0a, 1,
+            ]),
+            contentType: "image/png",
+            finalUrl: sourceUrl,
+            httpStatus: 200,
+            screenshotHeight: 900,
+            screenshotWidth: 1440,
+          }),
+        },
       },
     );
     const work = await works.create({
@@ -777,8 +1453,19 @@ describePostgres("PostgreSQL core rights workflow", () => {
       rightsCase.id,
       "capture-artist",
     );
+    const browserRequest = await captureService.request(
+      workspaceId,
+      rightsCase.id,
+      "capture-artist",
+      undefined,
+      "browser_screenshot",
+    );
     now = new Date("2026-08-01T00:01:00.000Z");
     const captured = await captureService.execute(workspaceId, first.id);
+    const browserCaptured = await captureService.execute(
+      workspaceId,
+      browserRequest.id,
+    );
     const listed = await captureService.list(workspaceId, rightsCase.id);
     const events = await pool.query<{ event_type: string }>(
       `
@@ -791,12 +1478,21 @@ describePostgres("PostgreSQL core rights workflow", () => {
     );
 
     expect(second.versionNumber).toBe(2);
+    expect(browserRequest.versionNumber).toBe(3);
     expect(captured).toMatchObject({
       status: "captured",
       versionNumber: 1,
     });
     expect(captured).not.toHaveProperty("objectKey");
-    expect(listed).toHaveLength(2);
+    expect(browserCaptured).toMatchObject({
+      browserRenderer: "playwright-chromium-test-v1",
+      captureType: "browser_screenshot",
+      contentType: "image/png",
+      screenshotHeight: 900,
+      screenshotWidth: 1440,
+      status: "captured",
+    });
+    expect(listed).toHaveLength(3);
     expect(events.rows.map((row) => row.event_type)).toEqual([
       "case.capture.requested",
       "case.capture.completed",
@@ -807,6 +1503,12 @@ describePostgres("PostgreSQL core rights workflow", () => {
         [captured.id],
       ),
     ).rejects.toThrow("case capture terminal record is immutable");
+    await expect(
+      pool.query(
+        "UPDATE case_captures SET capture_type = 'browser_screenshot' WHERE id = $1",
+        [second.id],
+      ),
+    ).rejects.toThrow("case capture request metadata is immutable");
 
     const role = await pool.query<{ rolsuper: boolean }>(
       "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
@@ -1672,6 +2374,167 @@ describePostgres("PostgreSQL core rights workflow", () => {
     }
   });
 
+  it("atomically persists external signature completion and license acceptance", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-license-signature-${randomUUID()}`;
+    let sequence = 0;
+    let now = new Date("2026-08-01T04:00:00.000Z");
+    const dependencies = {
+      clock: { now: () => now },
+      ids: { next: () => `${workspaceId}-${++sequence}` },
+    };
+    const works = new WorkService(repositories.works, dependencies);
+    const licenses = new LicenseService(
+      repositories.licenses,
+      repositories.works,
+      dependencies,
+    );
+    const documents = new LicenseDocumentService(
+      repositories.licenses,
+      repositories.works,
+      repositories.licenseDocuments,
+      {
+        rendererVersion: "postgres-license-signature-v1",
+        render: async (input: LicenseDocumentRenderInput) =>
+          new TextEncoder().encode(
+            canonicalLicenseAcceptanceValue(input),
+          ),
+      },
+      dependencies,
+    );
+    const signatures = new LicenseSignatureEnvelopeService(
+      repositories.licenseSignatureEnvelopes,
+      repositories.licenses,
+      documents,
+      {
+        providerId: "postgres-signature-provider",
+        async createEnvelope(input) {
+          return {
+            providerEnvelopeId: `provider-${input.clientEnvelopeId}`,
+            status: "sent" as const,
+          };
+        },
+      },
+      dependencies,
+    );
+    const work = await works.create({
+      title: "PostgreSQL 전자서명 작품",
+      workspaceId,
+    });
+    const license = await licenses.create({
+      buyerEmail: "postgres-signer@example.com",
+      buyerName: "PostgreSQL 서명자",
+      createdBySubject: "artist-signature",
+      terms: {
+        allowAiTraining: false,
+        allowMerchandise: false,
+        allowModification: false,
+        allowRedistribution: false,
+        allowSublicensing: false,
+        amountMicros: "3000000",
+        creditRequired: true,
+        currency: "KRW",
+        exclusive: false,
+        media: ["웹"],
+        paymentStatus: "paid",
+        territories: ["KR"],
+        usageType: "commercial",
+      },
+      validFrom: "2026-08-01T00:00:00.000Z",
+      validUntil: "2026-09-01T00:00:00.000Z",
+      workId: work.id,
+      workspaceId,
+    });
+    await licenses.changeStatus(
+      workspaceId,
+      license.id,
+      { status: "issued" },
+      "artist-signature",
+    );
+    const envelope = await signatures.create(
+      workspaceId,
+      license.id,
+      "artist-signature",
+    );
+    now = new Date("2026-08-02T04:00:00.000Z");
+    const webhook = {
+      completedDocumentSha256: "c".repeat(64),
+      completionProofId: "postgres-completion-proof-1",
+      envelopeId: envelope.id,
+      eventId: "postgres-provider-event-1",
+      occurredAt: now.toISOString(),
+      payloadSha256: "d".repeat(64),
+      provider: "postgres-signature-provider",
+      providerEnvelopeId: envelope.providerEnvelopeId,
+      signerEmail: "postgres-signer@example.com",
+      signerName: "PostgreSQL 서명자",
+      status: "completed" as const,
+      workspaceId,
+    };
+    const completed = await signatures.processWebhook(webhook);
+    const duplicate = await signatures.processWebhook(webhook);
+    const accepted = await licenses.get(workspaceId, license.id);
+    const events = await pool.query<{
+      applied: boolean;
+      provider_event_id: string;
+    }>(
+      `SELECT applied, provider_event_id
+       FROM license_signature_envelope_events
+       WHERE workspace_id = $1 AND envelope_id = $2`,
+      [workspaceId, envelope.id],
+    );
+    const outbox = await pool.query<{ event_type: string }>(
+      `SELECT event_type FROM outbox_events
+       WHERE workspace_id = $1 AND aggregate_id = $2
+       ORDER BY occurred_at, id`,
+      [workspaceId, license.id],
+    );
+
+    expect(completed).toEqual({
+      duplicate: false,
+      envelopeId: envelope.id,
+      status: "completed",
+    });
+    expect(duplicate).toEqual({
+      duplicate: true,
+      envelopeId: envelope.id,
+      status: "completed",
+    });
+    expect(accepted).toMatchObject({
+      acceptedAt: now.toISOString(),
+      acceptedBySubject: `license-signature-envelope:${envelope.id}`,
+      status: "accepted",
+    });
+    expect(events.rows).toEqual([
+      { applied: true, provider_event_id: "postgres-provider-event-1" },
+    ]);
+    expect(outbox.rows.map((row) => row.event_type)).toContain(
+      "license.signature.completed",
+    );
+    expect(
+      await repositories.licenseSignatureEnvelopes.findById(
+        "another-workspace",
+        envelope.id,
+      ),
+    ).toBeNull();
+    await expect(
+      pool.query(
+        `UPDATE license_signature_envelopes
+         SET updated_at = updated_at
+         WHERE id = $1`,
+        [envelope.id],
+      ),
+    ).rejects.toThrow("terminal license signature envelope is immutable");
+    await expect(
+      pool.query(
+        `UPDATE license_signature_envelope_events
+         SET received_at = received_at
+         WHERE provider_event_id = $1`,
+        [webhook.eventId],
+      ),
+    ).rejects.toThrow("license signature envelope events are immutable");
+  });
+
   it("executes policy-scoped workspace deletion while retaining licensed works", async () => {
     const repositories = createPostgresRepositories(pool);
     let now = new Date("2026-08-01T03:00:00.000Z");
@@ -1697,6 +2560,144 @@ describePostgres("PostgreSQL core rights workflow", () => {
       title: "삭제 대상 작품",
       workspaceId: workspace.id,
     });
+    const deletionRunRepository =
+      new PostgresMonitoringRunRepository(pool);
+    const deletionRun = await deletionRunRepository.claim({
+      id: `deletion-run-${randomUUID()}`,
+      idempotencyKey: "deletion-billing-run",
+      provider: "deletion-billing-provider",
+      reclaimBefore: "2026-08-01T02:55:00.000Z",
+      startedAt: now.toISOString(),
+      trigger: "manual",
+      workId: deletableWork.id,
+      workspaceId: workspace.id,
+    });
+    if (!deletionRun.acquired) {
+      throw new Error("삭제 검증용 모니터링 실행을 획득하지 못했습니다.");
+    }
+    const deletionCallRepository =
+      new PostgresMonitoringProviderCallRepository(pool);
+    const deletionCallId = `deletion-call-${randomUUID()}`;
+    await deletionCallRepository.start({
+      id: deletionCallId,
+      monitoringRunId: deletionRun.run.id,
+      provider: "deletion-billing-provider",
+      requestedUnits: 1,
+      startedAt: now.toISOString(),
+      status: "started",
+      unitType: "billing-deletion-test",
+      updatedAt: now.toISOString(),
+      workId: deletableWork.id,
+      workspaceId: workspace.id,
+    });
+    await deletionCallRepository.finish(
+      workspace.id,
+      deletionCallId,
+      {
+        finishedAt: now.toISOString(),
+        providerRequestId: "deletion-provider-request-1",
+        status: "succeeded",
+        updatedAt: now.toISOString(),
+      },
+    );
+    const deletionBillingImportService =
+      new MonitoringProviderBillingImportService(
+        repositories.monitoringProviderCalls,
+        repositories.monitoringProviderBilling,
+        repositories.monitoringProviderBillingImports,
+        dependencies,
+      );
+    const deletionBillingImport =
+      await deletionBillingImportService.importExport(
+        workspace.id,
+        "deletion-owner",
+        {
+          periodEndedAt: "2026-08-01T23:59:59.999Z",
+          periodStartedAt: "2026-08-01T00:00:00.000Z",
+          provider: "deletion-billing-provider",
+          rows: [
+            {
+              amountMicros: "1000",
+              billableUnits: 1,
+              currency: "KRW",
+              providerReference: "deletion-invoice-line-1",
+              providerRequestId: "deletion-provider-request-1",
+            },
+          ],
+          sourceReference: "deletion-invoice.csv",
+          sourceSha256: "c".repeat(64),
+        },
+      );
+    const deletionBillingSourceKey =
+      monitoringProviderBillingSourceObjectKey({
+        provider: deletionBillingImport.record.provider,
+        sha256: deletionBillingImport.record.sourceSha256,
+        workspaceId: workspace.id,
+      });
+    await repositories.monitoringProviderBillingSources.save({
+      archivedAt: "2026-08-09T00:00:00.000Z",
+      contentType: "text/csv",
+      importId: deletionBillingImport.record.id,
+      objectKey: deletionBillingSourceKey,
+      sha256: deletionBillingImport.record.sourceSha256,
+      sizeBytes: 10,
+      workspaceId: workspace.id,
+    });
+    const deletionBillingFetchConfiguration = {
+      createdAt: "2026-08-09T00:00:00.000Z",
+      createdBySubject: "deletion-owner",
+      enabled: true,
+      endpointUrl: "https://deletion-billing.example/v1/export",
+      id: `deletion-billing-fetch-configuration-${randomUUID()}`,
+      intervalMs: 86_400_000,
+      lookbackMs: 86_400_000,
+      provider: "deletion-billing-provider",
+      updatedAt: "2026-08-09T00:00:00.000Z",
+      updatedBySubject: "deletion-owner",
+      workspaceId: workspace.id,
+    };
+    await repositories.monitoringProviderBillingFetch.createConfiguration(
+      deletionBillingFetchConfiguration,
+    );
+    const deletionBillingFetchClaim =
+      await repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: deletionBillingFetchConfiguration,
+        id: `deletion-billing-fetch-run-${randomUUID()}`,
+        periodEndedAt: "2026-08-01T23:59:59.999Z",
+        periodStartedAt: "2026-08-01T00:00:00.000Z",
+        reclaimBefore: "2026-08-09T00:00:00.000Z",
+        retryBefore: "2026-08-09T00:00:00.000Z",
+        startedAt: "2026-08-09T00:01:00.000Z",
+      });
+    if (!deletionBillingFetchClaim.acquired) {
+      throw new Error("삭제 검증용 청구 fetch 실행을 획득하지 못했습니다.");
+    }
+    await repositories.monitoringProviderBillingFetch.completeRun({
+      attemptCount: deletionBillingFetchClaim.run.attemptCount,
+      billingImportId: deletionBillingImport.record.id,
+      finishedAt: "2026-08-09T00:01:01.000Z",
+      runId: deletionBillingFetchClaim.run.id,
+      workspaceId: workspace.id,
+    });
+    await deletionBillingImportService.importExport(
+      workspace.id,
+      "deletion-owner",
+      {
+        periodEndedAt: "2026-08-02T23:59:59.999Z",
+        periodStartedAt: "2026-08-02T00:00:00.000Z",
+        provider: "manual-billing-provider",
+        rows: [
+          {
+            amountMicros: "2000",
+            billableUnits: 2,
+            currency: "KRW",
+            providerReference: "manual-invoice-line-1",
+          },
+        ],
+        sourceReference: "manual-invoice.csv",
+        sourceSha256: "d".repeat(64),
+      },
+    );
     const vaultStore = new InMemoryVaultObjectStore();
     const vault = new VaultService(
       repositories.works,
@@ -1761,6 +2762,11 @@ describePostgres("PostgreSQL core rights workflow", () => {
       repositories.workspaces,
       repositories.workspaceDeletions,
       {
+        monitoring_billing_source: {
+          deleteObject: async (objectKey) => {
+            deletedObjectKeys.push(objectKey);
+          },
+        },
         vault_source: {
           deleteObject: async (objectKey) => {
             deletedObjectKeys.push(objectKey);
@@ -1799,7 +2805,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
 
     expect(scheduled).toMatchObject({
       inventory: {
-        deletableObjects: 1,
+        deletableObjects: 2,
         deletableWorks: 1,
         retainedObjects: 1,
         retainedWorks: 1,
@@ -1810,7 +2816,27 @@ describePostgres("PostgreSQL core rights workflow", () => {
       status: "scheduled",
     });
     expect(completed.status).toBe("completed");
-    expect(deletedObjectKeys).toEqual([files[0]!.objectKey]);
+    expect(deletedObjectKeys).toEqual([
+      deletionBillingSourceKey,
+      files[0]!.objectKey,
+    ]);
+    await expect(
+      repositories.monitoringProviderBillingImports.findAll({
+        limit: 10,
+        workspaceId: workspace.id,
+      }),
+    ).resolves.toEqual([]);
+    await expect(
+      repositories.monitoringProviderBillingFetch.findAllConfigurations(
+        workspace.id,
+      ),
+    ).resolves.toEqual([]);
+    await expect(
+      repositories.monitoringProviderBillingFetch.findRuns(
+        workspace.id,
+        10,
+      ),
+    ).resolves.toEqual([]);
     expect(remainingWorks.map((work) => work.id)).toEqual([retainedWork.id]);
     expect(workspaceAfter).toMatchObject({ status: "deleted" });
     expect(
@@ -2236,7 +3262,10 @@ describePostgres("PostgreSQL core rights workflow", () => {
         new MeteredDetectionProvider(
           {
             id: "integration-web-detection",
-            search: async (asset) => {
+            search: async (asset, context) => {
+              context?.onProviderRequestId?.(
+                "integration-provider-request-1",
+              );
               for await (const chunk of asset.body) {
                 providerInput.push(Buffer.from(chunk));
               }
@@ -2297,6 +3326,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     const providerCalls = await billingService.list({
       from: "2026-07-26T00:00:00.000Z",
       provider: "integration-web-detection",
+      providerRequestId: "integration-provider-request-1",
       to: "2026-07-26T23:59:59.999Z",
       workId: work.id,
       workspaceId,
@@ -2305,6 +3335,268 @@ describePostgres("PostgreSQL core rights workflow", () => {
     if (!providerCalls[0]) {
       throw new Error("청구 대조 공급자 호출을 찾지 못했습니다.");
     }
+
+    const billingImportService = new MonitoringProviderBillingImportService(
+      repositories.monitoringProviderCalls,
+      repositories.monitoringProviderBilling,
+      repositories.monitoringProviderBillingImports,
+      dependencies,
+    );
+    const billingImport = await billingImportService.importExport(
+      workspaceId,
+      "integration-owner",
+      {
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        provider: "integration-web-detection",
+        rows: [
+          {
+            amountMicros: "2200",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-import-line-1",
+            providerRequestId: "integration-provider-request-1",
+          },
+          {
+            amountMicros: "300",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-import-line-unmatched",
+            providerRequestId: "missing-provider-request",
+          },
+        ],
+        sourceReference: "integration-invoice.csv",
+        sourceSha256: "c".repeat(64),
+      },
+    );
+    const retriedBillingImport = await billingImportService.importExport(
+      workspaceId,
+      "another-owner",
+      {
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        provider: "integration-web-detection",
+        rows: [
+          {
+            amountMicros: "2200",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-import-line-1",
+            providerRequestId: "integration-provider-request-1",
+          },
+          {
+            amountMicros: "300",
+            billableUnits: 1,
+            currency: "KRW",
+            providerReference: "invoice-import-line-unmatched",
+            providerRequestId: "missing-provider-request",
+          },
+        ],
+        sourceReference: "integration-invoice.csv",
+        sourceSha256: "c".repeat(64),
+      },
+    );
+    const billingSourceRecord = {
+      archivedAt: "2026-07-26T00:00:00.000Z",
+      contentType: "text/csv",
+      importId: billingImport.record.id,
+      objectKey: monitoringProviderBillingSourceObjectKey({
+        provider: billingImport.record.provider,
+        sha256: billingImport.record.sourceSha256,
+        workspaceId,
+      }),
+      sha256: billingImport.record.sourceSha256,
+      sizeBytes: 128,
+      workspaceId,
+    };
+    const billingSource =
+      await repositories.monitoringProviderBillingSources.save(
+        billingSourceRecord,
+      );
+    const retriedBillingSource =
+      await repositories.monitoringProviderBillingSources.save({
+        ...billingSourceRecord,
+        archivedAt: "2026-07-26T00:01:00.000Z",
+      });
+    const billingFetchConfigurationService =
+      new MonitoringProviderBillingFetchConfigurationService(
+        repositories.monitoringProviderBillingFetch,
+        dependencies,
+      );
+    const billingFetchConfiguration =
+      await billingFetchConfigurationService.create(
+        workspaceId,
+        "integration-owner",
+        {
+          authSecretReference: "env:INTEGRATION_BILLING_TOKEN",
+          endpointUrl: "https://billing.integration.example/v1/export",
+          intervalMs: 86_400_000,
+          provider: "integration-web-detection",
+        },
+      );
+    const secondaryBillingFetchConfiguration = {
+      ...billingFetchConfiguration,
+      id: `${billingFetchConfiguration.id}-z`,
+      provider: "integration-web-detection-secondary",
+    };
+    await repositories.monitoringProviderBillingFetch.createConfiguration(
+      secondaryBillingFetchConfiguration,
+    );
+    const rotatedBillingFetchConfigurations =
+      await repositories.monitoringProviderBillingFetch.findEnabledConfigurations(
+        1_000,
+        {
+          configurationId: billingFetchConfiguration.id,
+          workspaceId,
+        },
+      );
+    expect(
+      rotatedBillingFetchConfigurations.findIndex(
+        (configuration) =>
+          configuration.id === secondaryBillingFetchConfiguration.id,
+      ),
+    ).toBeLessThan(
+      rotatedBillingFetchConfigurations.findIndex(
+        (configuration) => configuration.id === billingFetchConfiguration.id,
+      ),
+    );
+    const claimedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: billingFetchConfiguration,
+        id: `${workspaceId}-billing-fetch-run`,
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        reclaimBefore: "2026-07-26T00:00:00.000Z",
+        retryBefore: "2026-07-26T00:00:00.000Z",
+        startedAt: "2026-07-27T00:00:00.000Z",
+      });
+    if (!claimedBillingFetch.acquired) {
+      throw new Error("청구 fetch 통합 실행을 claim하지 못했습니다.");
+    }
+    const failedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.failRun({
+        attemptCount: claimedBillingFetch.run.attemptCount,
+        errorCode: "provider_rejected",
+        failedAt: "2026-07-27T00:00:01.000Z",
+        runId: claimedBillingFetch.run.id,
+        workspaceId,
+      });
+    const delayedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: billingFetchConfiguration,
+        id: `${workspaceId}-billing-fetch-retry-delayed`,
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        reclaimBefore: "2026-07-27T00:00:00.000Z",
+        retryBefore: "2026-07-27T00:00:00.000Z",
+        startedAt: "2026-07-27T00:01:00.000Z",
+      });
+    const retriedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: billingFetchConfiguration,
+        id: `${workspaceId}-billing-fetch-retry`,
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        reclaimBefore: "2026-07-27T00:00:00.000Z",
+        retryBefore: "2026-07-27T00:00:01.000Z",
+        startedAt: "2026-07-27T00:15:01.000Z",
+      });
+    if (!retriedBillingFetch.acquired) {
+      throw new Error("실패한 청구 fetch 실행을 재claim하지 못했습니다.");
+    }
+    await expect(
+      repositories.monitoringProviderBillingFetch.failRun({
+        attemptCount: claimedBillingFetch.run.attemptCount,
+        errorCode: "stale_attempt",
+        failedAt: "2026-07-27T00:15:01.500Z",
+        runId: retriedBillingFetch.run.id,
+        workspaceId,
+      }),
+    ).rejects.toThrow(
+      "running 청구 fetch 실행을 실패 처리할 수 없습니다.",
+    );
+    const completedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.completeRun({
+        attemptCount: retriedBillingFetch.run.attemptCount,
+        billingImportId: billingImport.record.id,
+        finishedAt: "2026-07-27T00:15:02.000Z",
+        runId: retriedBillingFetch.run.id,
+        workspaceId,
+      });
+
+    expect(billingImport).toMatchObject({
+      created: true,
+      record: {
+        matchedRowCount: 1,
+        rowCount: 2,
+        unmatchedRowCount: 1,
+      },
+      rows: [
+        {
+          matchReason: "exact_request_id",
+          matchedCallId: providerCalls[0].id,
+        },
+        {
+          matchReason: "no_matching_call",
+          matchStatus: "unmatched",
+        },
+      ],
+    });
+    expect(retriedBillingImport).toMatchObject({
+      created: false,
+      record: { id: billingImport.record.id },
+    });
+    expect(billingSource).toEqual({
+      created: true,
+      record: billingSourceRecord,
+    });
+    expect(retriedBillingSource).toEqual({
+      created: false,
+      record: billingSourceRecord,
+    });
+    expect(failedBillingFetch).toMatchObject({
+      attemptCount: 1,
+      errorCode: "provider_rejected",
+      lastFailureCode: "provider_rejected",
+      status: "failed",
+    });
+    expect(delayedBillingFetch).toMatchObject({
+      acquired: false,
+      reason: "retry_delayed",
+    });
+    expect(completedBillingFetch).toMatchObject({
+      attemptCount: 2,
+      billingImportId: billingImport.record.id,
+      lastFailureCode: "provider_rejected",
+      status: "succeeded",
+    });
+    await expect(
+      billingFetchConfigurationService.runs(
+        workspaceId,
+        10,
+        billingFetchConfiguration.id,
+      ),
+    ).resolves.toEqual([completedBillingFetch]);
+    await repositories.monitoringProviderBillingFetch.updateConfiguration({
+      ...billingFetchConfiguration,
+      endpointUrl: "https://billing.integration.example/v2/export",
+      updatedAt: "2026-07-27T00:16:00.000Z",
+      updatedBySubject: "integration-admin",
+    });
+    await expect(
+      repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: billingFetchConfiguration,
+        id: `${workspaceId}-billing-fetch-stale-configuration`,
+        periodEndedAt: "2026-07-27T23:59:59.999Z",
+        periodStartedAt: "2026-07-27T00:00:00.000Z",
+        reclaimBefore: "2026-07-27T00:00:00.000Z",
+        retryBefore: "2026-07-27T00:00:00.000Z",
+        startedAt: "2026-07-28T00:00:00.000Z",
+      }),
+    ).resolves.toEqual({
+      acquired: false,
+      reason: "configuration_changed",
+    });
 
     const billingRecord = await billingService.reconcile(
       workspaceId,
@@ -2318,6 +3610,251 @@ describePostgres("PostgreSQL core rights workflow", () => {
         status: "billed",
       },
     );
+    const correctedBillingRecord = await billingService.correct(
+      workspaceId,
+      providerCalls[0].id,
+      "integration-admin",
+      "integration-correction-1",
+      {
+        amountMicros: "2300",
+        billableUnits: 2,
+        correctionReason: "공급자 청구서 수정본 반영",
+        currency: "KRW",
+        providerReference: "invoice-line-integration-1-revised",
+        status: "billed",
+      },
+    );
+    const retriedBillingCorrection = await billingService.correct(
+      workspaceId,
+      providerCalls[0].id,
+      "another-admin",
+      "integration-correction-1",
+      {
+        amountMicros: "2300",
+        billableUnits: 2,
+        correctionReason: "공급자 청구서 수정본 반영",
+        currency: "KRW",
+        providerReference: "invoice-line-integration-1-revised",
+        status: "billed",
+      },
+    );
+    const concurrentBillingCorrections = await Promise.all([
+      billingService.correct(
+        workspaceId,
+        providerCalls[0].id,
+        "integration-admin-a",
+        "integration-correction-2",
+        {
+          amountMicros: "2300",
+          billableUnits: 2,
+          correctionReason: "동시 정정 A",
+          currency: "KRW",
+          status: "billed",
+        },
+      ),
+      billingService.correct(
+        workspaceId,
+        providerCalls[0].id,
+        "integration-admin-b",
+        "integration-correction-3",
+        {
+          amountMicros: "2300",
+          billableUnits: 2,
+          correctionReason: "동시 정정 B",
+          currency: "KRW",
+          status: "billed",
+        },
+      ),
+    ]);
+    const billingHistory = await billingService.history(
+      workspaceId,
+      providerCalls[0].id,
+    );
+    const immutableBillingClient = await pool.connect();
+
+    try {
+      await immutableBillingClient.query("BEGIN");
+      await immutableBillingClient.query(
+        "SELECT set_config('app.workspace_id', $1, true)",
+        [workspaceId],
+      );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_record",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_records
+            SET note = $1
+            WHERE workspace_id = $2 AND id = $3
+          `,
+          ["변경 금지", workspaceId, billingHistory[0]?.id],
+        ),
+      ).rejects.toThrow("provider billing records are immutable");
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_record",
+      );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_import",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_imports
+            SET source_reference = $1
+            WHERE workspace_id = $2 AND id = $3
+          `,
+          ["변경 금지", workspaceId, billingImport.record.id],
+        ),
+      ).rejects.toThrow("provider billing imports are immutable");
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_import",
+      );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_source",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_sources
+            SET content_type = $1
+            WHERE workspace_id = $2 AND import_id = $3
+          `,
+          ["application/json", workspaceId, billingImport.record.id],
+        ),
+      ).rejects.toThrow("provider billing source records are immutable");
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_source",
+      );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_fetch_configuration",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_fetch_configurations
+            SET provider = $1
+            WHERE workspace_id = $2 AND id = $3
+          `,
+          ["changed-provider", workspaceId, billingFetchConfiguration.id],
+        ),
+      ).rejects.toThrow(
+        "provider billing fetch configuration identity is immutable",
+      );
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_fetch_configuration",
+      );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_fetch_run",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_fetch_runs
+            SET attempt_count = attempt_count + 1
+            WHERE workspace_id = $1 AND id = $2
+          `,
+          [workspaceId, completedBillingFetch.id],
+        ),
+      ).rejects.toThrow(
+        "provider billing fetch succeeded runs are immutable",
+      );
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_fetch_run",
+      );
+      await immutableBillingClient.query("COMMIT");
+    } finally {
+      immutableBillingClient.release();
+    }
+    const billingSourceRlsRole = await pool.query<{ rolsuper: boolean }>(
+      "SELECT rolsuper FROM pg_roles WHERE rolname = current_user",
+    );
+    if (billingSourceRlsRole.rows[0]?.rolsuper === true) {
+      await pool.query(`
+        DO $$
+        BEGIN
+          IF NOT EXISTS (
+            SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_rls_test'
+          ) THEN
+            CREATE ROLE artist_guild_rls_test NOLOGIN;
+          END IF;
+        END
+        $$
+      `);
+      await pool.query(
+        "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
+      );
+      await pool.query(
+        `GRANT SELECT ON monitoring_provider_billing_sources,
+          monitoring_provider_billing_fetch_configurations,
+          monitoring_provider_billing_fetch_runs
+          TO artist_guild_rls_test`,
+      );
+      const billingSourceRlsClient = await pool.connect();
+      try {
+        await billingSourceRlsClient.query("BEGIN");
+        await billingSourceRlsClient.query(
+          "SET LOCAL ROLE artist_guild_rls_test",
+        );
+        await billingSourceRlsClient.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          ["another-workspace"],
+        );
+        const hiddenBillingSource = await billingSourceRlsClient.query(
+          `
+            SELECT import_id
+            FROM monitoring_provider_billing_sources
+            WHERE import_id = $1
+          `,
+          [billingImport.record.id],
+        );
+        const hiddenBillingFetchConfiguration =
+          await billingSourceRlsClient.query(
+            `
+              SELECT id
+              FROM monitoring_provider_billing_fetch_configurations
+              WHERE id = $1
+            `,
+            [billingFetchConfiguration.id],
+          );
+        await billingSourceRlsClient.query(
+          "SELECT set_config('app.workspace_id', $1, true)",
+          [workspaceId],
+        );
+        const visibleBillingSource =
+          await billingSourceRlsClient.query<{ import_id: string }>(
+            `
+              SELECT import_id
+              FROM monitoring_provider_billing_sources
+              WHERE import_id = $1
+            `,
+            [billingImport.record.id],
+          );
+        const visibleBillingFetchConfiguration =
+          await billingSourceRlsClient.query<{ id: string }>(
+            `
+              SELECT id
+              FROM monitoring_provider_billing_fetch_configurations
+              WHERE id = $1
+            `,
+            [billingFetchConfiguration.id],
+          );
+        expect(hiddenBillingSource.rows).toEqual([]);
+        expect(hiddenBillingFetchConfiguration.rows).toEqual([]);
+        expect(visibleBillingSource.rows).toEqual([
+          { import_id: billingImport.record.id },
+        ]);
+        expect(visibleBillingFetchConfiguration.rows).toEqual([
+          { id: billingFetchConfiguration.id },
+        ]);
+        await billingSourceRlsClient.query("COMMIT");
+      } catch (error) {
+        await billingSourceRlsClient.query("ROLLBACK");
+        throw error;
+      } finally {
+        billingSourceRlsClient.release();
+      }
+    }
     const reconciledProviderCalls = await billingService.list({
       from: "2026-07-26T00:00:00.000Z",
       provider: "integration-web-detection",
@@ -2486,12 +4023,37 @@ describePostgres("PostgreSQL core rights workflow", () => {
       billableUnits: 1,
       currency: "KRW",
       providerReference: "invoice-line-integration-1",
+      revisionNumber: 1,
       status: "billed",
+    });
+    expect(correctedBillingRecord).toMatchObject({
+      amountMicros: "2300",
+      billableUnits: 2,
+      correctionReason: "공급자 청구서 수정본 반영",
+      idempotencyKey: "integration-correction-1",
+      revisionNumber: 2,
+      status: "billed",
+      supersedesBillingRecordId: billingRecord.id,
+    });
+    expect(retriedBillingCorrection).toEqual(correctedBillingRecord);
+    expect(
+      concurrentBillingCorrections
+        .map((record) => record.revisionNumber)
+        .sort((left, right) => left - right),
+    ).toEqual([3, 4]);
+    expect(
+      billingHistory.map((record) => record.revisionNumber),
+    ).toEqual([4, 3, 2, 1]);
+    expect(billingHistory[2]).toEqual(correctedBillingRecord);
+    expect(billingHistory[3]).toEqual(billingRecord);
+    expect(providerCalls[0]).toMatchObject({
+      providerRequestId: "integration-provider-request-1",
     });
     expect(reconciledProviderCalls).toEqual([
       expect.objectContaining({
         billing: expect.objectContaining({
-          id: billingRecord.id,
+          id: billingHistory[0]?.id,
+          revisionNumber: 4,
         }),
         id: providerCalls[0].id,
       }),
@@ -2528,8 +4090,8 @@ describePostgres("PostgreSQL core rights workflow", () => {
         billing: {
           confirmedCosts: [
             {
-              amountMicros: "2200",
-              billableUnits: 1,
+              amountMicros: "2300",
+              billableUnits: 2,
               currency: "KRW",
             },
           ],

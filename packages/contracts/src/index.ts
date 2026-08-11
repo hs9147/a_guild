@@ -260,6 +260,13 @@ export interface VaultUploadTargetResponse {
   url: string;
 }
 
+export interface VaultDownloadTargetResponse {
+  expiresAt: string;
+  headers: Record<string, string>;
+  method: "GET";
+  url: string;
+}
+
 export interface CreateVaultUploadResponse {
   file: VaultFileResponse;
   target: VaultUploadTargetResponse;
@@ -373,12 +380,16 @@ export interface ListCasesResponse {
 }
 
 export type CaseCaptureStatus = "captured" | "failed" | "requested";
+export type CaseCaptureType = "browser_screenshot" | "http_snapshot";
 
 export interface RequestCaseCaptureRequest {
+  captureType?: CaseCaptureType;
   sourceUrl?: string;
 }
 
 export interface CaseCaptureResponse {
+  browserRenderer?: string;
+  captureType: CaseCaptureType;
   capturedAt?: string;
   caseId: string;
   completedAt?: string;
@@ -390,6 +401,8 @@ export interface CaseCaptureResponse {
   id: string;
   requestedAt: string;
   requestedBySubject: string;
+  screenshotHeight?: number;
+  screenshotWidth?: number;
   sha256?: string;
   sizeBytes?: number;
   sourceUrl: string;
@@ -453,6 +466,11 @@ export interface CaseEvidenceAttachmentResponse {
 export interface CreateCaseEvidenceAttachmentResponse {
   attachment: CaseEvidenceAttachmentResponse;
   target: VaultUploadTargetResponse;
+}
+
+export interface CreateCaseEvidenceAttachmentDownloadResponse {
+  attachment: CaseEvidenceAttachmentResponse;
+  target: VaultDownloadTargetResponse;
 }
 
 export interface ListCaseEvidenceAttachmentsResponse {
@@ -758,19 +776,32 @@ export type ReconcileMonitoringProviderCallRequest =
       status: "not_billed";
     };
 
+export type CorrectMonitoringProviderCallBillingRequest =
+  ReconcileMonitoringProviderCallRequest & {
+    correctionReason: string;
+  };
+
 export interface MonitoringProviderBillingRecordResponse {
   amountMicros?: string;
   billableUnits: number;
+  correctionReason?: string;
   createdAt: string;
   createdBySubject: string;
   currency?: string;
   id: string;
+  idempotencyKey?: string;
   monitoringProviderCallId: string;
   note?: string;
   providerReference?: string;
   reconciledAt: string;
+  revisionNumber: number;
   status: MonitoringProviderBillingStatus;
+  supersedesBillingRecordId?: string;
   workspaceId: string;
+}
+
+export interface ListMonitoringProviderBillingRecordsResponse {
+  items: MonitoringProviderBillingRecordResponse[];
 }
 
 export interface MonitoringProviderConfirmedCost {
@@ -788,6 +819,154 @@ export interface MonitoringProviderBillingSummary {
   };
 }
 
+export type MonitoringProviderBillingImportMatchStatus =
+  | "ambiguous"
+  | "matched"
+  | "unmatched";
+
+export type MonitoringProviderBillingImportMatchReason =
+  | "duplicate_export_request_id"
+  | "exact_request_id"
+  | "missing_request_id"
+  | "multiple_matching_calls"
+  | "no_matching_call";
+
+export interface ImportMonitoringProviderBillingExportRowRequest {
+  amountMicros: string;
+  billableUnits: number;
+  currency: string;
+  providerReference: string;
+  providerRequestId?: string;
+  usageEndedAt?: string;
+  usageStartedAt?: string;
+}
+
+export interface ImportMonitoringProviderBillingExportRequest {
+  periodEndedAt: string;
+  periodStartedAt: string;
+  provider: string;
+  rows: ImportMonitoringProviderBillingExportRowRequest[];
+  sourceReference: string;
+  sourceSha256: string;
+}
+
+export interface MonitoringProviderBillingImportResponse {
+  ambiguousRowCount: number;
+  id: string;
+  importedAt: string;
+  importedBySubject: string;
+  matchedRowCount: number;
+  normalizedSha256: string;
+  periodEndedAt: string;
+  periodStartedAt: string;
+  provider: string;
+  rowCount: number;
+  sourceReference: string;
+  sourceSha256: string;
+  unmatchedRowCount: number;
+  workspaceId: string;
+}
+
+export interface MonitoringProviderBillingImportRowResponse {
+  amountMicros: string;
+  billableUnits: number;
+  candidateCallCount: number;
+  currency: string;
+  existingBillingRecordId?: string;
+  id: string;
+  importId: string;
+  matchReason: MonitoringProviderBillingImportMatchReason;
+  matchStatus: MonitoringProviderBillingImportMatchStatus;
+  matchedCallId?: string;
+  providerReference: string;
+  providerRequestId?: string;
+  recommendedReconciliation?: ReconcileMonitoringProviderCallRequest;
+  rowNumber: number;
+  usageEndedAt?: string;
+  usageStartedAt?: string;
+  workspaceId: string;
+}
+
+export interface ListMonitoringProviderBillingImportsResponse {
+  items: MonitoringProviderBillingImportResponse[];
+  nextCursor: null | string;
+}
+
+export interface ListMonitoringProviderBillingImportRowsResponse {
+  items: MonitoringProviderBillingImportRowResponse[];
+}
+
+export interface ImportMonitoringProviderBillingExportResponse {
+  created: boolean;
+  import: MonitoringProviderBillingImportResponse;
+  rows: MonitoringProviderBillingImportRowResponse[];
+}
+
+export interface CreateMonitoringProviderBillingFetchConfigurationRequest {
+  authSecretReference?: string;
+  enabled?: boolean;
+  endpointUrl: string;
+  intervalMs?: number;
+  lookbackMs?: number;
+  provider: string;
+}
+
+export interface UpdateMonitoringProviderBillingFetchConfigurationRequest {
+  authSecretReference?: null | string;
+  enabled?: boolean;
+  endpointUrl?: string;
+  intervalMs?: number;
+  lookbackMs?: number;
+}
+
+export interface MonitoringProviderBillingFetchConfigurationResponse {
+  authSecretReference?: string;
+  createdAt: string;
+  createdBySubject: string;
+  enabled: boolean;
+  endpointUrl: string;
+  id: string;
+  intervalMs: number;
+  lookbackMs: number;
+  provider: string;
+  updatedAt: string;
+  updatedBySubject: string;
+  workspaceId: string;
+}
+
+export interface ListMonitoringProviderBillingFetchConfigurationsResponse {
+  items: MonitoringProviderBillingFetchConfigurationResponse[];
+  nextCursor: null | string;
+}
+
+export type MonitoringProviderBillingFetchRunStatus =
+  | "failed"
+  | "running"
+  | "succeeded";
+
+export interface MonitoringProviderBillingFetchRunResponse {
+  attemptCount: number;
+  billingImportId?: string;
+  configurationId: string;
+  errorCode?: string;
+  finishedAt?: string;
+  id: string;
+  lastFailedAt?: string;
+  lastFailureCode?: string;
+  periodEndedAt: string;
+  periodStartedAt: string;
+  provider: string;
+  startedAt: string;
+  status: MonitoringProviderBillingFetchRunStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface ListMonitoringProviderBillingFetchRunsResponse {
+  items: MonitoringProviderBillingFetchRunResponse[];
+  nextCursor: null | string;
+}
+
 export interface MonitoringProviderCallResponse {
   billing?: MonitoringProviderBillingRecordResponse;
   currency?: string;
@@ -797,6 +976,7 @@ export interface MonitoringProviderCallResponse {
   monitoringRunId: string;
   pricingVersion?: string;
   provider: string;
+  providerRequestId?: string;
   requestedUnits: number;
   startedAt: string;
   status: MonitoringProviderCallStatus;
@@ -863,10 +1043,69 @@ export interface CreateLicenseRequest {
   buyerName: string;
   domains?: LicenseDomainRule[];
   externalReference?: string;
-  terms: LicenseTerms;
+  templateId?: string;
+  terms?: LicenseTerms;
   validFrom: string;
-  validUntil: string;
+  validUntil?: string;
   workId: string;
+}
+
+export interface CreateLicenseRenewalRequest {
+  buyerEmail?: null | string;
+  buyerName?: string;
+  domains?: LicenseDomainRule[];
+  externalReference?: null | string;
+  templateId?: string;
+  terms?: LicenseTerms;
+  validFrom?: string;
+  validUntil?: string;
+}
+
+export interface CreateLicenseTemplateRequest {
+  defaultValidityDays: number;
+  description?: string;
+  domains?: LicenseDomainRule[];
+  name: string;
+  terms: LicenseTerms;
+}
+
+export interface UpdateLicenseTemplateRequest {
+  defaultValidityDays?: number;
+  description?: null | string;
+  domains?: LicenseDomainRule[];
+  name?: string;
+  terms?: LicenseTerms;
+}
+
+export interface LicenseTemplateRevisionResponse {
+  changedAt: string;
+  changedBySubject: string;
+  defaultValidityDays: number;
+  description?: string;
+  domains: LicenseDomainRule[];
+  name: string;
+  revisionNumber: number;
+  terms: LicenseTerms;
+}
+
+export interface LicenseTemplateResponse {
+  createdAt: string;
+  createdBySubject: string;
+  currentRevisionNumber: number;
+  defaultValidityDays: number;
+  description?: string;
+  domains: LicenseDomainRule[];
+  id: string;
+  name: string;
+  revisions: LicenseTemplateRevisionResponse[];
+  terms: LicenseTerms;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface ListLicenseTemplatesResponse {
+  items: LicenseTemplateResponse[];
+  nextCursor: null | string;
 }
 
 export interface ChangeLicenseStatusRequest {
@@ -888,10 +1127,14 @@ export interface LicenseResponse {
   issuedAt?: string;
   issuedBySubject?: string;
   revisionNumber: number;
+  renewedFromLicenseId?: string;
+  renewalRootLicenseId: string;
   revokedAt?: string;
   revokedBySubject?: string;
   revocationReason?: string;
   status: LicenseStatus;
+  templateId?: string;
+  templateRevisionNumber?: number;
   terms: LicenseTerms;
   updatedAt: string;
   validFrom: string;
@@ -905,6 +1148,92 @@ export interface ListLicensesResponse {
   nextCursor: null | string;
 }
 
+export interface ListLicenseRenewalsResponse {
+  items: LicenseResponse[];
+  nextCursor: null | string;
+}
+
+export interface ReclassifyLicenseDetectionsResponse {
+  authorized: number;
+  scanned: number;
+}
+
+export type LicenseAcceptanceSessionStatus =
+  | "accepted"
+  | "cancelled"
+  | "expired"
+  | "pending";
+
+export interface CreateLicenseAcceptanceSessionRequest {
+  expiresInSeconds?: number;
+}
+
+export interface AcceptLicenseRequest {
+  consent: true;
+  signerEmail: string;
+  signerName: string;
+}
+
+export interface LicenseAcceptanceSessionResponse {
+  acceptanceEvidenceSha256?: string;
+  acceptedAt?: string;
+  acceptedByEmail?: string;
+  acceptedByName?: string;
+  acceptedClientIp?: string;
+  acceptedUserAgent?: string;
+  buyerEmail: string;
+  consentVersion: "artist-guild-license-clickwrap-v1";
+  createdAt: string;
+  createdBySubject: string;
+  expiresAt: string;
+  id: string;
+  licenseId: string;
+  licenseRevisionNumber: number;
+  licenseSnapshotSha256: string;
+  signatureMethod: "clickwrap";
+  status: LicenseAcceptanceSessionStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface CreateLicenseAcceptanceSessionResponse
+  extends LicenseAcceptanceSessionResponse {
+  accessToken: string;
+  publicPath: string;
+}
+
+export interface ListLicenseAcceptanceSessionsResponse {
+  items: LicenseAcceptanceSessionResponse[];
+  nextCursor: null | string;
+}
+
+export type LicenseAcceptanceSnapshot = Omit<
+  LicenseRecordSnapshot,
+  | "acceptedBySubject"
+  | "createdBySubject"
+  | "issuedBySubject"
+  | "revokedBySubject"
+>;
+
+export type PublicLicenseAcceptanceSessionResponse = Omit<
+  LicenseAcceptanceSessionResponse,
+  "acceptedClientIp" | "acceptedUserAgent" | "createdBySubject"
+>;
+
+export interface PublicLicenseAcceptanceViewResponse {
+  consentText: string;
+  licenseSnapshot: LicenseAcceptanceSnapshot;
+  session: PublicLicenseAcceptanceSessionResponse;
+  workTitle: string;
+}
+
+export type LicenseRecordSnapshot = Omit<
+  LicenseResponse,
+  "renewalRootLicenseId"
+> & {
+  renewalRootLicenseId?: string;
+};
+
 export interface LicenseDocumentResponse {
   createdAt: string;
   createdBySubject: string;
@@ -912,7 +1241,7 @@ export interface LicenseDocumentResponse {
   id: string;
   licenseId: string;
   licenseRevisionNumber: number;
-  licenseSnapshot: LicenseResponse;
+  licenseSnapshot: LicenseRecordSnapshot;
   rendererVersion: string;
   workId: string;
   workSnapshot: WorkResponse;
@@ -922,6 +1251,74 @@ export interface LicenseDocumentResponse {
 export interface ListLicenseDocumentsResponse {
   items: LicenseDocumentResponse[];
   nextCursor: null | string;
+}
+
+export type LicenseSignatureEnvelopeStatus =
+  | "completed"
+  | "declined"
+  | "failed"
+  | "pending"
+  | "sent"
+  | "voided";
+
+export interface LicenseSignatureEnvelopeResponse {
+  completedAt?: string;
+  completedDocumentSha256?: string;
+  completedSignerEmail?: string;
+  completedSignerName?: string;
+  completionProofId?: string;
+  createdAt: string;
+  createdBySubject: string;
+  declinedAt?: string;
+  declineReason?: string;
+  failedAt?: string;
+  failureCode?: string;
+  id: string;
+  lastProviderEventAt?: string;
+  lastProviderEventId?: string;
+  licenseDocumentId: string;
+  licenseId: string;
+  licenseRevisionNumber: number;
+  provider: string;
+  providerEnvelopeId: string;
+  sentAt?: string;
+  signerEmail: string;
+  signerName: string;
+  status: LicenseSignatureEnvelopeStatus;
+  updatedAt: string;
+  voidedAt?: string;
+  workspaceId: string;
+}
+
+export interface ListLicenseSignatureEnvelopesResponse {
+  items: LicenseSignatureEnvelopeResponse[];
+  nextCursor: null | string;
+}
+
+export type LicenseSignatureWebhookStatus = Exclude<
+  LicenseSignatureEnvelopeStatus,
+  "pending"
+>;
+
+export interface LicenseSignatureWebhookRequest {
+  completedDocumentSha256?: string;
+  completionProofId?: string;
+  declineReason?: string;
+  envelopeId: string;
+  eventId: string;
+  failureCode?: string;
+  occurredAt: string;
+  providerEnvelopeId: string;
+  signerEmail?: string;
+  signerName?: string;
+  status: LicenseSignatureWebhookStatus;
+  workspaceId: string;
+}
+
+export interface LicenseSignatureWebhookResponse {
+  duplicate: boolean;
+  envelopeId: string;
+  status: LicenseSignatureEnvelopeStatus;
 }
 
 export type EvidenceRecordOrigin =
@@ -953,7 +1350,7 @@ export interface EvidenceManifest {
   generatedAt: string;
   generatedBySubject: string;
   inboundResponses?: CaseResponseInboundResponse[];
-  licenses: LicenseResponse[];
+  licenses: LicenseRecordSnapshot[];
   packageId: string;
   recordOrigins: EvidenceManifestRecordOrigins;
   responses: ApprovedCaseResponseEvidence[];
@@ -993,4 +1390,73 @@ export interface EvidencePackageSummaryResponse {
 export interface ListEvidencePackagesResponse {
   items: EvidencePackageSummaryResponse[];
   nextCursor: null | string;
+}
+
+export type NotificationType = "license_expiring";
+
+export type NotificationDeliveryChannel = "email" | "in_app";
+
+export type NotificationDeliveryStatus =
+  | "failed"
+  | "pending"
+  | "sent";
+
+export interface NotificationResolutionResponse {
+  at: string;
+  licenseId: string;
+  type: "license_renewed";
+}
+
+export interface NotificationDeliveryResponse {
+  attempts: number;
+  channel: NotificationDeliveryChannel;
+  createdAt: string;
+  id: string;
+  lastError?: string;
+  notificationId: string;
+  provider?: string;
+  providerMessageId?: string;
+  recipientAddress?: string;
+  sentAt?: string;
+  status: NotificationDeliveryStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface NotificationResponse {
+  body: string;
+  createdAt: string;
+  dedupeKey: string;
+  deliveries: NotificationDeliveryResponse[];
+  id: string;
+  licenseId: string;
+  occurredAt: string;
+  readAt?: string;
+  recipientSubject: string;
+  resolution?: NotificationResolutionResponse;
+  title: string;
+  type: NotificationType;
+  validUntil: string;
+  workspaceId: string;
+}
+
+export interface ListNotificationsResponse {
+  items: NotificationResponse[];
+  nextCursor: null | string;
+}
+
+export interface NotificationPreferenceResponse {
+  email?: string;
+  licenseExpiryEmail: boolean;
+  licenseExpiryInApp: boolean;
+  licenseExpiryLeadDays: number;
+  subject: string;
+  workspaceId: string;
+}
+
+export interface UpdateNotificationPreferenceRequest {
+  email?: null | string;
+  licenseExpiryEmail?: boolean;
+  licenseExpiryInApp?: boolean;
+  licenseExpiryLeadDays?: number;
 }

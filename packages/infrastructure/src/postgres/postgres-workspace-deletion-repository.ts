@@ -50,6 +50,10 @@ interface ObjectRow extends QueryResultRow {
   work_id: string;
 }
 
+interface MonitoringBillingSourceRow extends QueryResultRow {
+  object_key: string;
+}
+
 interface DeletionObjectRow extends QueryResultRow {
   action: WorkspaceDeletionObject["action"];
   attempts: number;
@@ -137,6 +141,16 @@ export class PostgresWorkspaceDeletionRepository
         `,
         [workspaceId],
       );
+      const monitoringBillingSources =
+        await client.query<MonitoringBillingSourceRow>(
+          `
+            SELECT object_key
+            FROM monitoring_provider_billing_sources
+            WHERE workspace_id = $1
+            ORDER BY object_key ASC
+          `,
+          [workspaceId],
+        );
       const deduplicated = new Map<string, WorkspaceDeletionObject>();
       for (const row of objectsResult.rows) {
         const reason = row.force_delete ? undefined : reasons.get(row.work_id);
@@ -154,6 +168,20 @@ export class PostgresWorkspaceDeletionRepository
         if (!existing || (existing.action === "delete" && object.action === "retain")) {
           deduplicated.set(key, object);
         }
+      }
+      for (const row of monitoringBillingSources.rows) {
+        const object: WorkspaceDeletionObject = {
+          action: "delete",
+          attempts: 0,
+          objectKey: row.object_key,
+          status: "pending",
+          storeKind: "monitoring_billing_source",
+          updatedAt: at,
+        };
+        deduplicated.set(
+          `${object.storeKind}\u0000${object.objectKey}`,
+          object,
+        );
       }
       const objects = [...deduplicated.values()].sort(
         (a, b) => a.storeKind.localeCompare(b.storeKind) || a.objectKey.localeCompare(b.objectKey),
@@ -252,12 +280,42 @@ export class PostgresWorkspaceDeletionRepository
     await withWorkspaceTransaction(this.pool, snapshot.workspaceId, async (client) => {
       const values: [string, string[]] = [snapshot.workspaceId, heldWorkIds];
       await client.query(
+        `DELETE FROM notifications WHERE workspace_id = $1`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
+        `DELETE FROM notification_preferences WHERE workspace_id = $1`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
         `DELETE FROM rights_cases WHERE workspace_id = $1 AND NOT (work_id = ANY($2::text[]))`,
         values,
       );
       await client.query(
         `DELETE FROM licenses WHERE workspace_id = $1 AND NOT (work_id = ANY($2::text[]))`,
         values,
+      );
+      await client.query(
+        `DELETE FROM license_templates template
+         WHERE template.workspace_id = $1
+           AND NOT EXISTS (
+             SELECT 1 FROM licenses license
+             WHERE license.workspace_id = template.workspace_id
+               AND license.template_id = template.id
+           )`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
+        `DELETE FROM monitoring_provider_billing_fetch_runs WHERE workspace_id = $1`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
+        `DELETE FROM monitoring_provider_billing_fetch_configurations WHERE workspace_id = $1`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
+        `DELETE FROM monitoring_provider_billing_imports WHERE workspace_id = $1`,
+        [snapshot.workspaceId],
       );
       await client.query(
         `DELETE FROM monitoring_provider_calls WHERE workspace_id = $1 AND NOT (work_id = ANY($2::text[]))`,

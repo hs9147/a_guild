@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-02 |
+| 기준일 | 2026-08-11 |
 | 구현 범위 | 작품 활성화 → 공개 파생본 탐지·정규화·검토 → 사건 전환·진행 → 불변 증거 패키지 |
 | 저장 방식 | PostgreSQL 또는 개발용 인메모리 저장소 |
 
@@ -39,11 +39,17 @@ sequenceDiagram
     Case->>Repo: 허용 전이와 타임라인 추가
     User->>API: 공개 URL 캡처 요청
     Capture->>Capture: 공개 IP 고정·응답 제한 수집
+    opt browser_screenshot
+        Capture->>Capture: 선취 HTML을 무외부통신 Chromium PNG로 렌더링
+    end
     Capture->>Repo: 성공·실패 종결 버전과 Outbox 저장
     User->>API: 사용자 증거 파일 제출
     API->>Repo: 첨부 버전·격리 상태 저장
     Capture->>Capture: 악성·형식 검사와 불변 복사
     Capture->>Repo: available 또는 rejected 종결
+    User->>API: 검증 첨부 원본 다운로드 승인 요청
+    API->>Repo: available 메타데이터 조회
+    API->>Capture: 전체 객체 무결성 재검증·단기 GET 승인
     User->>API: 대응 초안 작성·편집·승인
     Case->>Repo: 불변 리비전과 승인 이력 저장
     User->>API: 증거 패키지 생성
@@ -104,9 +110,11 @@ sequenceDiagram
 
 - 사건 대상 URL 또는 지정 URL을 비동기로 수집하고 같은 URL의 재수집은 새 버전으로 추가한다.
 - HTTP·HTTPS 기본 포트만 허용하며 DNS 결과와 모든 리디렉션을 공개 IP 정책으로 다시 검증한다.
-- 응답은 실행하지 않고 허용 형식·10초·10 MiB 기본 상한 안의 원본 바이트와 SHA-256을 비공개 저장한다.
+- `http_snapshot`은 응답을 실행하지 않고 허용 형식·10초·10 MiB 기본 상한 안의 원본 바이트와 SHA-256을 비공개 저장한다.
+- `browser_screenshot`은 같은 SSRF 방어로 선취한 HTML·XHTML만 JavaScript·service worker·모든 network route가 차단된 별도 Chromium container에 전달하고 제한된 전체 페이지 PNG를 저장한다.
+- browser screenshot은 PNG renderer ID·width·height를 유형과 함께 불변 원장과 증거 패키지에 기록한다.
 - 예상된 네트워크·HTTP·정책 실패도 `failed` 종결 기록으로 보존한다.
-- 현재 범위는 HTTP 응답 스냅샷이며 브라우저 screenshot과 로그인 뒤 화면은 아직 지원하지 않는다.
+- browser sandbox가 외부 URL을 직접 방문하지 않으므로 JavaScript 실행 결과, 외부 resource가 적용된 live page와 로그인 뒤 화면은 지원하지 않는다.
 
 ### 사용자 제출 증거
 
@@ -114,6 +122,7 @@ sequenceDiagram
 - 저장된 실제 바이트의 크기·Content-Type·SHA-256·magic bytes를 검사하고 ClamAV와 제한 형식 검사를 순차 수행한다.
 - 검증 완료 바이트만 SHA-256 기반 불변 key로 승격하며 내부 key는 공개 응답과 manifest에서 제거한다.
 - `available` 첨부만 새 증거 패키지에 `user_submitted` origin으로 포함한다.
+- 읽기 권한 사용자의 원본 요청도 전체 객체 SHA-256·크기·Content-Type을 다시 확인한 뒤 기본 5분, 최대 15분의 승인 URL로만 제공한다.
 
 ### 대응 문서와 승인
 
@@ -154,19 +163,25 @@ stateDiagram-v2
 | `PATCH` | `/v1/works/{workId}/status` | 작품 활성·보관 상태 변경 |
 | `POST` | `/v1/detections` | 정규화된 공급자 결과 기록 |
 | `GET` | `/v1/detections` | 작업공간 또는 작품별 탐지 결과 조회 |
+| `GET` | `/v1/detections/{detectionId}` | 단일 탐지·판정 상세 조회 |
 | `PATCH` | `/v1/detections/{detectionId}/review` | 사용자 판정과 메모 기록 |
 | `GET` | `/v1/monitoring/runs` | 모니터링 실행 이력 조회 |
 | `GET` | `/v1/monitoring/runs/summary` | 상태·처리량·실행시간 요약 |
 | `GET` | `/v1/monitoring/provider-calls` | 공급자 호출·청구 대조 상태 조회 |
 | `PUT` | `/v1/monitoring/provider-calls/{callId}/billing` | Owner·Admin 청구 대조 |
+| `GET` | `/v1/monitoring/provider-calls/{callId}/billing` | 청구 대조·정정 리비전 조회 |
+| `POST` | `/v1/monitoring/provider-calls/{callId}/billing/corrections` | 멱등 정정 리비전 추가 |
 | `PATCH` | `/v1/monitoring/allowlist/{entryId}` | 허용 규칙 수정 |
 | `POST` | `/v1/monitoring/allowlist/{entryId}/reclassify` | 일치하는 pending 결과 소급 승인 |
 | `POST` | `/v1/cases` | 의심 결과를 사건으로 전환 |
 | `GET` | `/v1/cases` | 작업공간 사건 조회 |
+| `GET` | `/v1/cases/{caseId}` | 단일 사건과 전체 타임라인 상세 조회 |
 | `PATCH` | `/v1/cases/{caseId}/status` | 사건 상태 변경과 타임라인 추가 |
 | `GET`, `POST` | `/v1/cases/{caseId}/captures` | URL 캡처 버전 조회·비동기 요청 |
 | `GET`, `POST` | `/v1/cases/{caseId}/evidence-attachments` | 사용자 증거 버전 조회·업로드 생성 |
 | `POST` | `/v1/case-evidence/uploads/{attachmentId}/complete` | 실바이트 검증과 격리 전이 |
+| `POST` | `/v1/case-evidence/attachments/{attachmentId}/download` | available 원본 무결성 재검증과 단기 다운로드 승인 |
+| `GET` | `/v1/case-evidence/attachments/{attachmentId}/content` | 개발 모드 만료 토큰 원본 스트리밍 |
 | `GET`, `POST` | `/v1/cases/{caseId}/responses` | 대응 문서 목록·초안 생성 |
 | `GET`, `PATCH` | `/v1/case-responses/{responseId}` | 대응 문서 조회·새 리비전 추가 |
 | `POST` | `/v1/case-responses/{responseId}/approve` | 현재 리비전 명시 승인 |
@@ -184,9 +199,9 @@ stateDiagram-v2
 ## 다음 연결 지점
 
 1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
-2. 공급자 요청 ID·청구서 자동 가져오기와 비용·health 지표
-3. 격리 브라우저 screenshot과 첨부 원본 승인 다운로드
-4. 라이선스 새 조건 리비전·갱신·만료 알림
+2. 전자서명 공급자 인증서·감사 PDF WORM 보존과 secret manager·키 회전
+3. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집
+4. 실제 플랫폼 발송 어댑터와 webhook 서명 검증
+5. 청구 비용·health 지표와 외부 secret manager resolver
 
 작품 생성 출처와 메타데이터 이력은 [작품 창작 출처와 메타데이터 리비전](./work-provenance.md)을 따른다.
-5. 실제 이메일·플랫폼 발송 어댑터와 webhook 서명 검증

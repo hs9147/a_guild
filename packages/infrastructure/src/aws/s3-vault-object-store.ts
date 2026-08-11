@@ -8,11 +8,15 @@ import {
   S3Client,
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
-import type { VaultUploadTargetResponse } from "@artist-guild/contracts";
+import type {
+  VaultDownloadTargetResponse,
+  VaultUploadTargetResponse,
+} from "@artist-guild/contracts";
 import {
   VAULT_SIGNATURE_SAMPLE_SIZE,
   VaultObjectNotFoundError,
   type CopyVaultObjectInput,
+  type CreateVaultDownloadTargetInput,
   type CreateVaultUploadTargetInput,
   type StoreVaultObjectInput,
   type VaultObjectInspection,
@@ -123,6 +127,36 @@ export class S3VaultObjectStore implements VaultObjectStore {
       expiresAt: input.expiresAt,
       headers,
       method: "PUT",
+      url,
+    };
+  }
+
+  async createDownloadTarget(
+    input: CreateVaultDownloadTargetInput,
+  ): Promise<VaultDownloadTargetResponse> {
+    const command = new GetObjectCommand({
+      Bucket: this.bucket,
+      Key: input.objectKey,
+      ResponseContentDisposition: contentDisposition(input.fileName),
+      ResponseContentType: input.contentType,
+      ...(this.expectedBucketOwner
+        ? { ExpectedBucketOwner: this.expectedBucketOwner }
+        : {}),
+    });
+    const secondsUntilExpiry = Math.max(
+      1,
+      Math.floor(
+        (new Date(input.expiresAt).getTime() - Date.now()) / 1_000,
+      ),
+    );
+    const url = await this.signer(this.client, command, {
+      expiresIn: secondsUntilExpiry,
+    });
+
+    return {
+      expiresAt: input.expiresAt,
+      headers: {},
+      method: "GET",
       url,
     };
   }
@@ -331,6 +365,18 @@ export class S3VaultObjectStore implements VaultObjectStore {
       sizeBytes: body.byteLength,
     };
   }
+}
+
+function contentDisposition(fileName: string): string {
+  const fallback = fileName
+    .replace(/[^A-Za-z0-9._-]/gu, "_")
+    .slice(0, 255) || "evidence";
+  const encoded = encodeURIComponent(fileName).replace(
+    /[!'()*]/gu,
+    (character) =>
+      `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+  return `attachment; filename="${fallback}"; filename*=UTF-8''${encoded}`;
 }
 
 function isS3NotFound(error: unknown): boolean {

@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.5 |
-| 기준일 | 2026-07-29 |
+| 문서 버전 | v1.8 |
+| 기준일 | 2026-08-11 |
 | 구현 공급자 | Google Cloud Vision Web Detection |
 | 입력 | Public Derivative bucket의 `image/webp` |
 | 인증 | Google Application Default Credentials |
@@ -39,11 +39,13 @@ sequenceDiagram
     else 대상 있음
         Worker->>Public: derivative_object_key GET stream
         Public-->>Worker: image/webp
-        Worker->>Adapter: contentType + body
+        Worker->>DB: 공급자 호출 started + 내부 call ID
+        Worker->>Adapter: contentType + body + 내부 상관 ID
         Adapter->>Adapter: 7 MiB 상한·Base64 인코딩
-        Adapter->>Vision: WEB_DETECTION + OAuth Bearer
+        Adapter->>Vision: WEB_DETECTION + OAuth Bearer + request reason
         Vision-->>Adapter: pages·full·partial·similar images
-        Adapter-->>Worker: 정규화된 match 목록
+        Adapter-->>Worker: 정규화된 match 목록 + 선택적 외부 request ID
+        Worker->>DB: 호출 succeeded/failed + 외부 request ID
         Worker->>DB: URL 중복 제거·허용 도메인 대조
         Worker->>DB: Detection 저장·Outbox
         Worker->>DB: completed 실행 완료
@@ -63,7 +65,7 @@ sequenceDiagram
 
 작업공간 ID, 작품 ID·제목, 사용자 파일명, Source Vault key, 원본 SHA-256과 파생본 object key는 adapter 요청에 전달하지 않는다. Worker는 Source Vault와 별도로 구성한 Public Derivative 객체 저장소만 모니터링 서비스에 주입한다.
 
-Google 요청 JSON은 `requests[].image.content`와 `requests[].features[]`만 포함한다. access token은 Authorization header에만 사용하고 로그나 데이터베이스에 저장하지 않는다.
+Google 요청 JSON은 `requests[].image.content`와 `requests[].features[]`만 포함한다. access token은 Authorization header에만 사용하고 로그나 데이터베이스에 저장하지 않는다. metering wrapper가 만든 내부 호출 ID는 Google의 공식 `X-Goog-Request-Reason` header로 전달해 Cloud Audit Logs와 내부 원장을 상관 분석할 수 있게 한다. 이 값은 작품·사용자 메타데이터가 아니며 공급자가 발급한 요청 ID와 구분한다. [Google Cloud system parameters](https://docs.cloud.google.com/apis/docs/system-parameters)
 
 ## 4. 응답 정규화
 
@@ -99,6 +101,8 @@ Google의 WebImage·WebPage score는 deprecated 상태이므로 값이 유한할
 
 수정 요청에서 `note: null`은 메모를, `workId: null`은 작품 범위를 해제해 작업공간 전체 규칙으로 바꾼다. 소급 판정 응답의 `scanned`는 현재 규칙에 일치해 조건부 승인을 시도한 `pending` 수이고 `authorized`는 저장 시점에도 `pending`이어서 실제 갱신된 수다. 저장소는 상태 조건 확인과 `detection.reviewed` Outbox 기록을 원자적으로 처리하므로 동시에 완료된 사용자 판정을 덮어쓰지 않는다. 규칙 수정·삭제만으로 기존 `authorized` 결과를 되돌리지는 않는다.
 
+라이선스도 `POST /v1/licenses/{licenseId}/reclassify`로 같은 원자적 소급 판정을 제공한다. 이 경로는 현재 시각이 아니라 각 탐지의 `detectedAt`을 계약 기간과 비교하고, 중도 취소 계약은 `revokedAt`을 종료 경계로 사용한다.
+
 ## 5. 인증과 설정
 
 Google 공식 인증 라이브러리의 Application Default Credentials를 사용한다. 로컬 개발, Google Cloud service account, Workload Identity Federation 등 실행 환경에 맞는 ADC를 배포 환경에서 구성한다. credential JSON이나 access token은 저장소와 일반 환경 설정 파일에 커밋하지 않는다. [Application Default Credentials](https://docs.cloud.google.com/docs/authentication/provide-credentials-adc)
@@ -133,6 +137,23 @@ Scheduler 설정:
 | `MONITORING_SCHEDULER_BATCH_SIZE` | `100` | tick당 최대 작품 수, 최대 1,000 |
 | `SCHEDULER_INTERVAL_MS` | `60000` | 후보 조회 tick 간격 |
 
+청구 export Scheduler 설정:
+
+| 변수 | 기본값 | 설명 |
+| --- | ---: | --- |
+| `MONITORING_BILLING_FETCH_ENABLED` | `false` | `true`일 때 DB에 활성화된 다중 target 예약 fetch 활성화 |
+| `MONITORING_BILLING_FETCH_BATCH_SIZE` | `100` | tick당 처리할 활성 설정 수, 최대 1,000 |
+| `MONITORING_BILLING_FETCH_FAILURE_RETRY_DELAY_MS` | `900000` | 같은 기간 실패 재시도 지연 |
+| `MONITORING_BILLING_FETCH_RUNNING_LEASE_MS` | `300000` | 중단된 running 실행 재claim 기준 |
+| `MONITORING_BILLING_FETCH_TIMEOUT_MS` | `30000` | adapter 전체 timeout |
+| `MONITORING_BILLING_FETCH_MAX_SOURCE_BYTES` | `10485760` | 디코딩한 원문 byte 상한 |
+| `MONITORING_BILLING_FETCH_MAX_RESPONSE_BYTES` | source base64 + 1 MiB | adapter JSON 응답 상한 |
+| `MONITORING_BILLING_FETCH_ALLOWED_HOSTS` | 없음 | 쉼표로 구분한 adapter hostname 허용 목록, 운영 필수 |
+| `MONITORING_BILLING_SOURCE_BUCKET` | 없음 | checksum·암호화 원문 보관 S3 bucket |
+| `MONITORING_BILLING_SOURCE_KMS_KEY_ID` | SSE-S3 | 선택적 원문 KMS key |
+
+작업공간별 endpoint·공급자·주기·조회 기간은 Owner·Admin 설정 API로 관리한다. endpoint 사용자 정보·query·fragment는 거부한다. 인증값은 DB에 넣지 않고 현재 지원되는 `env:VARIABLE_NAME` 참조만 저장하며 실제 환경 변수는 Scheduler에 주입한다. 운영에서는 HTTPS, 해석된 Bearer token과 `MONITORING_BILLING_FETCH_ALLOWED_HOSTS` exact hostname 일치가 모두 필요하다.
+
 명시적 enable 상태에서 데이터베이스나 Public Derivative bucket이 없으면 Worker가 시작을 거부한다. ADC 발급 실패, HTTP 오류, quota 오류, timeout과 비정상 응답은 handler 실패로 전파되어 Inbox·SQS 재시도 대상이 된다.
 
 Vision API는 이미지 파일은 20MB까지 허용하지만 JSON 요청 객체는 10MB로 제한하고 Base64가 원본보다 커질 수 있다고 명시한다. 현재 adapter는 공개 URL이나 Google Cloud Storage URI를 만들지 않고 byte를 inline 전송하므로 JSON 여유 공간을 포함해 7MiB를 강제 상한으로 둔다. 그보다 큰 정상 파생본은 결정적 오류로 재시도하지 않고 `derivative_unsupported`로 건너뛴다. [Cloud Vision quotas and limits](https://docs.cloud.google.com/vision/quotas)
@@ -156,11 +177,13 @@ Vision API는 이미지 파일은 20MB까지 허용하지만 JSON 요청 객체�
 - 실행 기간·작품·공급자·상태 필터와 작업공간 RLS
 - 상태 수·수신·기록 건수와 종료 실행 평균시간 집계
 - 요청 전 사용량 원장 기록과 성공·실패·불확실 상태 보존
+- 내부 호출 ID의 Google 감사 상관 header와 adapter 제공 외부 요청 ID 보존
+- 최초 정산·멱등 정정 리비전·최신값 집계와 PostgreSQL 불변 trigger
 
 ## 7. 현재 한계
 
 - 최초 탐지와 주기별 재탐지는 모두 실행 ledger를 사용한다. 다음 실행 시각은 별도 컬럼이 아니라 최근 실행과 설정 주기로 계산한다.
 - 공급자 호출 성공 뒤 ledger 완료 전에 Worker가 중단되면 lease 만료 뒤 호출이 반복될 수 있다. Detection URL은 병합되지만 이 짧은 장애 구간의 공급자 비용까지 exactly-once로 만들지는 않는다.
-- 실행 이력, 요청 단위 원장, 호출 시점 단가 기반 상태별 추정 비용과 Owner·Admin의 호출별 청구 대조는 제공한다. `requestedUnits`와 추정 `amountMicros`는 내부 논리 요청량·설정 단가 추정치다. 청구 대조의 확정 금액도 운영자 입력값이며 공급자 요청 ID·청구서 export로 자동 검증되지는 않는다.
+- 실행 이력, 요청 단위 원장, 호출 시점 단가 기반 상태별 추정 비용과 Owner·Admin의 호출별 청구 대조·정정 이력을 제공한다. `requestedUnits`와 추정 `amountMicros`는 내부 논리 요청량·설정 단가 추정치다. 공급자가 공식 외부 요청 ID를 제공하는 adapter는 이를 호출 원장에 보존할 수 있다. 정규화 청구 export의 원본·canonical hash와 행을 불변 저장하고 exact 1:1 request ID만 검토용 대조 payload로 추천한다. 다중 작업공간·공급자 HTTPS JSON adapter 설정, secret 참조, 기간별 분산 claim·lease·실패 이력과 checksum·암호화 source 원문 보관도 제공한다. Google Vision REST는 안정된 응답 request ID를 문서화하지 않아 현재 adapter는 내부 상관 ID만 감사 header로 보낸다. 장기 실행 원장 파티셔닝과 외부 secret manager resolver는 아직 없다.
 - 허용 목록과 구조화 라이선스 도메인 자동 승인은 적용한다. 대규모 소급 작업의 cursor·batch 처리, 승인 취소 정책과 라이선스 변경에 따른 명시적 소급 판정은 아직 없다.
 - 실제 계정의 탐지 품질·비용 검증은 credential과 과금 승인이 필요한 운영 PoC다.

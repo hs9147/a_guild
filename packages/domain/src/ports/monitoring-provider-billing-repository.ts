@@ -6,6 +6,13 @@ export interface SaveMonitoringProviderBillingRecordResult {
 }
 
 export interface MonitoringProviderBillingRepository {
+  appendCorrection(
+    candidate: MonitoringProviderBillingRecordResponse,
+  ): Promise<SaveMonitoringProviderBillingRecordResult>;
+  findAllByCallId(
+    workspaceId: string,
+    callId: string,
+  ): Promise<MonitoringProviderBillingRecordResponse[]>;
   findByCallIds(
     workspaceId: string,
     callIds: readonly string[],

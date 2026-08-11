@@ -2,10 +2,13 @@ import {
   createPostgresPool,
   createPostgresRepositories,
   HmacEvidenceManifestIntegrity,
+  HmacLicenseSignatureWebhookVerifier,
+  HttpJsonLicenseSignatureProvider,
   PdfLibEvidenceRenderer,
   PdfLibLicenseRenderer,
   S3VaultObjectStore,
   S3CaseCaptureObjectStore,
+  S3MonitoringProviderBillingSourceStore,
   runPostgresMigrations,
 } from "@artist-guild/infrastructure";
 
@@ -21,6 +24,8 @@ const vaultBucket = process.env.VAULT_SOURCE_BUCKET?.trim();
 const caseEvidenceBucket = process.env.CASE_EVIDENCE_BUCKET?.trim();
 const caseCaptureBucket = process.env.CASE_CAPTURE_BUCKET?.trim();
 const vaultPublicBucket = process.env.VAULT_PUBLIC_BUCKET?.trim();
+const monitoringBillingSourceBucket =
+  process.env.MONITORING_BILLING_SOURCE_BUCKET?.trim();
 const hasS3VaultConfiguration = Boolean(
   vaultBucket ||
     process.env.VAULT_S3_ENDPOINT ||
@@ -33,12 +38,32 @@ const hasS3CaseEvidenceConfiguration = Boolean(
     process.env.CASE_EVIDENCE_KMS_KEY_ID ||
     process.env.CASE_EVIDENCE_EXPECTED_BUCKET_OWNER,
 );
+const hasMonitoringBillingSourceConfiguration = Boolean(
+  monitoringBillingSourceBucket ||
+    process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT ||
+    process.env.MONITORING_BILLING_SOURCE_KMS_KEY_ID ||
+    process.env.MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER,
+);
 const evidenceSigningSecret =
   process.env.EVIDENCE_SIGNING_SECRET?.trim();
 const evidencePdfFontPath =
   process.env.EVIDENCE_PDF_FONT_PATH?.trim();
 const licensePdfFontPath =
   process.env.LICENSE_PDF_FONT_PATH?.trim() || evidencePdfFontPath;
+const licenseSignatureProviderId =
+  process.env.LICENSE_SIGNATURE_PROVIDER_ID?.trim();
+const licenseSignatureProviderUrl =
+  process.env.LICENSE_SIGNATURE_PROVIDER_URL?.trim();
+const licenseSignatureProviderAuthToken =
+  process.env.LICENSE_SIGNATURE_PROVIDER_AUTH_TOKEN?.trim();
+const licenseSignatureWebhookSecret =
+  process.env.LICENSE_SIGNATURE_WEBHOOK_SECRET?.trim();
+const hasLicenseSignatureConfiguration = Boolean(
+  licenseSignatureProviderId ||
+    licenseSignatureProviderUrl ||
+    licenseSignatureProviderAuthToken ||
+    licenseSignatureWebhookSecret,
+);
 
 if (hasS3VaultConfiguration && !vaultBucket) {
   throw new Error(
@@ -64,6 +89,15 @@ if (!caseEvidenceBucket && process.env.NODE_ENV === "production") {
   );
 }
 
+if (
+  hasMonitoringBillingSourceConfiguration &&
+  !monitoringBillingSourceBucket
+) {
+  throw new Error(
+    "S3 청구 원문 설정에는 MONITORING_BILLING_SOURCE_BUCKET이 필요합니다.",
+  );
+}
+
 if (!authenticator && process.env.NODE_ENV === "production") {
   throw new Error(
     "운영 환경에는 OIDC_ISSUER, OIDC_AUDIENCE, OIDC_JWKS_URL 설정이 필요합니다.",
@@ -79,6 +113,27 @@ if (!evidenceSigningSecret && process.env.NODE_ENV === "production") {
 if (!evidencePdfFontPath && process.env.NODE_ENV === "production") {
   throw new Error(
     "운영 환경에는 EVIDENCE_PDF_FONT_PATH 설정이 필요합니다.",
+  );
+}
+
+if (
+  hasLicenseSignatureConfiguration &&
+  (!licenseSignatureProviderId ||
+    !licenseSignatureProviderUrl ||
+    !licenseSignatureWebhookSecret)
+) {
+  throw new Error(
+    "전자서명 연동에는 LICENSE_SIGNATURE_PROVIDER_ID, LICENSE_SIGNATURE_PROVIDER_URL, LICENSE_SIGNATURE_WEBHOOK_SECRET 설정이 필요합니다.",
+  );
+}
+
+if (
+  hasLicenseSignatureConfiguration &&
+  process.env.NODE_ENV === "production" &&
+  !licenseSignatureProviderAuthToken
+) {
+  throw new Error(
+    "운영 전자서명 연동에는 LICENSE_SIGNATURE_PROVIDER_AUTH_TOKEN 설정이 필요합니다.",
   );
 }
 const pool = databaseUrl
@@ -112,6 +167,46 @@ const context = createAppContext({
   licensePdfRenderer: new PdfLibLicenseRenderer({
     ...(licensePdfFontPath ? { fontPath: licensePdfFontPath } : {}),
   }),
+  ...(licenseSignatureProviderId &&
+  licenseSignatureProviderUrl &&
+  licenseSignatureWebhookSecret
+    ? {
+        licenseSignatureProvider: new HttpJsonLicenseSignatureProvider(
+          licenseSignatureProviderId,
+          licenseSignatureProviderUrl,
+          {
+            ...(licenseSignatureProviderAuthToken
+              ? { authToken: licenseSignatureProviderAuthToken }
+              : {}),
+            maximumDocumentBytes: positiveInteger(
+              process.env.LICENSE_SIGNATURE_PROVIDER_MAX_DOCUMENT_BYTES,
+              20 * 1024 * 1024,
+            ),
+            maximumResponseBytes: positiveInteger(
+              process.env.LICENSE_SIGNATURE_PROVIDER_MAX_RESPONSE_BYTES,
+              64 * 1024,
+            ),
+            requireAuthToken: process.env.NODE_ENV === "production",
+            requireHttps: process.env.NODE_ENV === "production",
+            timeoutMs: positiveInteger(
+              process.env.LICENSE_SIGNATURE_PROVIDER_TIMEOUT_MS,
+              30_000,
+            ),
+          },
+        ),
+        licenseSignatureWebhookVerifier:
+          new HmacLicenseSignatureWebhookVerifier(
+            licenseSignatureProviderId,
+            licenseSignatureWebhookSecret,
+            {
+              maximumAgeSeconds: positiveInteger(
+                process.env.LICENSE_SIGNATURE_WEBHOOK_MAX_AGE_SECONDS,
+                300,
+              ),
+            },
+          ),
+      }
+    : {}),
   workspaceDeletionObjectStores: {
     ...(vaultBucket
       ? {
@@ -183,6 +278,36 @@ const context = createAppContext({
           }),
         }
       : {}),
+    ...(monitoringBillingSourceBucket
+      ? {
+          monitoring_billing_source:
+            new S3MonitoringProviderBillingSourceStore(
+              monitoringBillingSourceBucket,
+              {
+                ...(process.env.AWS_REGION
+                  ? { region: process.env.AWS_REGION }
+                  : {}),
+                ...(process.env.MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER
+                  ? {
+                      expectedBucketOwner:
+                        process.env
+                          .MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER,
+                    }
+                  : {}),
+                ...(process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT
+                  ? {
+                      endpoint:
+                        process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT,
+                    }
+                  : {}),
+                ...(process.env.MONITORING_BILLING_SOURCE_S3_FORCE_PATH_STYLE ===
+                "true"
+                  ? { forcePathStyle: true }
+                  : {}),
+              },
+            ),
+        }
+      : {}),
   },
   ...(caseEvidenceBucket
     ? {
@@ -217,6 +342,10 @@ const context = createAppContext({
           },
         ),
         caseEvidenceOptions: {
+          downloadTtlMs: positiveInteger(
+            process.env.CASE_EVIDENCE_DOWNLOAD_TTL_MS,
+            5 * 60_000,
+          ),
           maxFileSizeBytes: positiveInteger(
             process.env.CASE_EVIDENCE_MAX_FILE_SIZE_BYTES,
             25 * 1024 * 1024,

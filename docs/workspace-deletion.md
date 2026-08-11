@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.0 |
-| 기준일 | 2026-08-01 |
+| 문서 버전 | v1.3 |
+| 기준일 | 2026-08-11 |
 | 구현 상태 | 소유자 확인·7일 유예·정책 스냅샷·객체 삭제·DB 정리·법적 보존 예외·재시도 원장 완료 |
 
 ## 1. 안전 원칙
@@ -76,9 +76,9 @@ stateDiagram-v2
 - due 요청 인덱스와 두 원장 테이블의 `ENABLE/FORCE RLS`
 - `workspace_deletion` Outbox aggregate
 
-지원 저장소 종류는 `vault_source`, `vault_public`, `case_capture`, `case_evidence`다. 운영 PostgreSQL 모드에서는 해당 객체가 존재하는 모든 저장소가 구성되어야 한다. 누락된 저장소를 인메모리로 대체하지 않고 실행을 실패시킨다.
+지원 저장소 종류는 `vault_source`, `vault_public`, `case_capture`, `case_evidence`, `monitoring_billing_source`다. 마이그레이션 `039_workspace_deletion_billing_sources`가 마지막 종류를 허용한다. 운영 PostgreSQL 모드에서는 해당 객체가 존재하는 모든 저장소가 구성되어야 한다. 누락된 저장소를 인메모리로 대체하지 않고 실행을 실패시킨다.
 
-완료 트랜잭션은 비보존 사건·라이선스·모니터링·Vault·탐지·작품 행을 외래 키 순서대로 제거하고, 전역 허용 목록과 Membership을 삭제한다. 보존 작품은 데이터베이스에 남지만 Membership 제거와 `deleted` 상태 검사로 제품 API 접근이 차단된다.
+예약 fetch로 보관한 청구 원문은 작품 하나에 귀속되지 않는 작업공간 범위 자료이므로 `monitoring_provider_billing_sources`에 PUT 완료가 기록된 객체 key만 삭제 inventory에 포함한다. 수동 import처럼 source 원장이 없는 자료에는 존재하지 않는 객체 삭제를 요구하지 않는다. 완료 트랜잭션은 청구 fetch 실행·설정을 먼저 제거하고 청구 import·행·source 원장을 공급자 호출보다 먼저 제거한 뒤 비보존 사건·라이선스·모니터링·Vault·탐지·작품 행을 외래 키 순서대로 정리하고, 전역 허용 목록과 Membership을 삭제한다. 보존 작품은 데이터베이스에 남지만 Membership 제거와 `deleted` 상태 검사로 제품 API 접근이 차단된다.
 
 ## 6. 이벤트
 

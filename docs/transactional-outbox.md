@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-02 |
+| 기준일 | 2026-08-08 |
 | 상태 | PostgreSQL Outbox, SQS 발행·소비와 Inbox 멱등 처리 완료 |
 | 마이그레이션 | `003_transactional_outbox`, `004_event_inbox` |
 | 발행 어댑터 | 로컬 JSON Lines, 운영용 Amazon SQS |
@@ -67,6 +67,16 @@ sequenceDiagram
 | `case.response.delivery.failed` | 호출 또는 제출 뒤 실패 | `caseId`, `responseId`, `failureCode`, `attempts` |
 | `case.response.inbound.recorded` | 발송에 연결된 외부 응답 기록 | `caseId`, `responseId`, `inboundResponseId`, `receivedAt` |
 | `license.created` | 구조화 라이선스 Draft 생성 | `workId`, `revisionNumber`, `status` |
+| `license.renewal.created` | Accepted 최신 계약에서 다음 Draft 리비전 생성 | `workId`, `renewedFromLicenseId`, `renewalRootLicenseId`, `revisionNumber` |
+| `license.acceptance.session.created` | 정확한 Issued 리비전에 구매자 제한 세션 생성 | `sessionId`, `licenseRevisionNumber`, `expiresAt` |
+| `license.acceptance.session.cancelled` | 유효한 대기 세션 취소 | `sessionId`, `status` |
+| `license.acceptance.session.expired` | 만료된 대기 세션 상태 확정 | `sessionId`, `status` |
+| `license.acceptance.completed` | 클릭랩 증적과 라이선스 수락 완료 | `sessionId`, `licenseRevisionNumber`, `signatureMethod`, `acceptanceEvidenceSha256` |
+| `license.signature.envelope.created` | 불변 발급 PDF로 외부 공급자 봉투 생성 | `envelopeId`, `licenseDocumentId`, `licenseRevisionNumber`, `provider`, `status` |
+| `license.signature.envelope.status.changed` | 인증된 공급자 이벤트로 봉투 상태 전이 | `envelopeId`, `fromStatus`, `toStatus`, `providerEventId` |
+| `license.signature.completed` | 완료 문서 해시·증명 ID 보존과 조건부 라이선스 수락 | `envelopeId`, `licenseRevisionNumber`, `completedDocumentSha256`, `completionProofId`, `licenseTransitioned` |
+| `license.template.created` | 재사용 조건 템플릿 리비전 1 생성 | `revisionNumber` |
+| `license.template.revised` | 템플릿의 다음 불변 리비전 추가 | `revisionNumber`, `revisedBySubject` |
 | `license.status.changed` | 라이선스 발급·수락·취소 | `workId`, `fromStatus`, `toStatus` |
 | `license.document.created` | 라이선스 리비전의 불변 PDF 스냅샷 생성 | `licenseId`, `workId`, `licenseRevisionNumber`, `documentSha256` |
 | `license.document.downloaded` | 재현 SHA 검증을 통과한 PDF 다운로드 | `licenseId`, `downloadedBySubject`, `documentSha256` |
@@ -82,10 +92,10 @@ sequenceDiagram
 
 ## 원자성 경계
 
-도메인 서비스가 aggregate와 이벤트를 저장소의 단일 `save` 호출에 전달한다. PostgreSQL 작품·Vault·탐지·사건·캡처·사용자 첨부·대응 문서·발송/수신·라이선스·라이선스 문서·증거 저장소는 다음 작업을 하나의 트랜잭션으로 실행한다.
+도메인 서비스가 aggregate와 이벤트를 저장소의 단일 `save` 호출에 전달한다. PostgreSQL 작품·Vault·탐지·사건·캡처·사용자 첨부·대응 문서·발송/수신·라이선스·라이선스 문서·구매자 수락 세션·증거 저장소는 다음 작업을 하나의 트랜잭션으로 실행한다.
 
 1. 업무 레코드 insert 또는 update. 작품 메타데이터 변경이면 다음 전체 리비전 스냅샷도 insert
-2. 사건이면 신규 타임라인, 캡처·사용자 첨부 요청이면 advisory lock 기반 다음 버전, 라이선스면 허용 도메인 insert, 라이선스 문서면 리비전별 유일성 확인
+2. 사건이면 신규 타임라인, 캡처·사용자 첨부 요청이면 advisory lock 기반 다음 버전, 라이선스면 허용 도메인 insert, 라이선스 문서면 리비전별 유일성 확인, 구매자 수락이면 세션·라이선스 행을 함께 조건부 전이
 3. Outbox 이벤트 insert
 4. commit
 

@@ -1,18 +1,29 @@
 import type {
+  CorrectMonitoringProviderCallBillingRequest,
+  CreateMonitoringProviderBillingFetchConfigurationRequest,
   CreateMonitoringAllowlistEntryRequest,
   DetectionResponse,
+  ImportMonitoringProviderBillingExportRequest,
+  ImportMonitoringProviderBillingExportResponse,
   ListDetectionsResponse,
   ListMonitoringAllowlistEntriesResponse,
   ListMonitoringProviderCallsResponse,
+  ListMonitoringProviderBillingRecordsResponse,
+  ListMonitoringProviderBillingImportsResponse,
+  ListMonitoringProviderBillingImportRowsResponse,
+  ListMonitoringProviderBillingFetchConfigurationsResponse,
+  ListMonitoringProviderBillingFetchRunsResponse,
   ListMonitoringRunsResponse,
   MonitoringAllowlistEntryResponse,
   MonitoringRunStatus,
   MonitoringRunSummaryResponse,
+  MonitoringProviderBillingFetchConfigurationResponse,
   ReclassifyMonitoringAllowlistEntryResponse,
   ReconcileMonitoringProviderCallRequest,
   RecordDetectionRequest,
   ReviewDetectionRequest,
   UpdateMonitoringAllowlistEntryRequest,
+  UpdateMonitoringProviderBillingFetchConfigurationRequest,
 } from "@artist-guild/contracts";
 import type { FastifyInstance } from "fastify";
 import { z } from "zod";
@@ -89,6 +100,7 @@ const listMonitoringProviderCallsSchema = z.object({
   limit: z.coerce.number().int().min(1).max(200).optional(),
   monitoringRunId: z.string().min(1).max(200).optional(),
   provider: z.string().min(1).max(100).optional(),
+  providerRequestId: z.string().min(1).max(500).optional(),
   status: z.enum(["failed", "started", "succeeded"]).optional(),
   to: z.iso.datetime().optional(),
   workId: z.string().min(1).max(200).optional(),
@@ -114,6 +126,72 @@ const reconcileMonitoringProviderCallSchema = z.discriminatedUnion(
     }),
   ],
 );
+const correctMonitoringProviderCallBillingSchema =
+  reconcileMonitoringProviderCallSchema.and(
+    z.object({
+      correctionReason: z.string().min(1).max(2_000),
+    }),
+  );
+const idempotencyHeadersSchema = z.object({
+  "idempotency-key": z.string().min(1).max(200),
+});
+const importMonitoringProviderBillingExportSchema = z.object({
+  periodEndedAt: z.iso.datetime(),
+  periodStartedAt: z.iso.datetime(),
+  provider: z.string().min(1).max(100),
+  rows: z
+    .array(
+      z.object({
+        amountMicros: z
+          .string()
+          .regex(/^(?:0|[1-9][0-9]*)$/u)
+          .max(30),
+        billableUnits: z.number().int().min(0),
+        currency: z.string().regex(/^[A-Za-z]{3}$/u),
+        providerReference: z.string().min(1).max(500),
+        providerRequestId: z.string().min(1).max(500).optional(),
+        usageEndedAt: z.iso.datetime().optional(),
+        usageStartedAt: z.iso.datetime().optional(),
+      }),
+    )
+    .min(1)
+    .max(1_000),
+  sourceReference: z.string().min(1).max(500),
+  sourceSha256: z.string().regex(/^[A-Fa-f0-9]{64}$/u),
+});
+const listMonitoringProviderBillingImportsSchema = z.object({
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+  provider: z.string().min(1).max(100).optional(),
+});
+const monitoringProviderBillingImportParamsSchema = z.object({
+  importId: z.string().min(1).max(200),
+});
+const createMonitoringProviderBillingFetchConfigurationSchema = z.object({
+  authSecretReference: z.string().min(1).max(500).optional(),
+  enabled: z.boolean().optional(),
+  endpointUrl: z.url().max(2_048),
+  intervalMs: z.number().int().min(60_000).max(2_678_400_000).optional(),
+  lookbackMs: z.number().int().min(60_000).max(7_776_000_000).optional(),
+  provider: z.string().min(1).max(100),
+});
+const updateMonitoringProviderBillingFetchConfigurationSchema = z
+  .object({
+    authSecretReference: z.string().min(1).max(500).nullable().optional(),
+    enabled: z.boolean().optional(),
+    endpointUrl: z.url().max(2_048).optional(),
+    intervalMs: z.number().int().min(60_000).max(2_678_400_000).optional(),
+    lookbackMs: z.number().int().min(60_000).max(7_776_000_000).optional(),
+  })
+  .refine((input) => Object.keys(input).length > 0, {
+    message: "변경할 청구 fetch 설정 값을 입력해야 합니다.",
+  });
+const monitoringProviderBillingFetchConfigurationParamsSchema = z.object({
+  configurationId: z.string().min(1).max(200),
+});
+const listMonitoringProviderBillingFetchRunsSchema = z.object({
+  configurationId: z.string().min(1).max(200).optional(),
+  limit: z.coerce.number().int().min(1).max(200).optional(),
+});
 const summarizeMonitoringRunsSchema = listMonitoringRunsSchema.omit({
   limit: true,
   status: true,
@@ -123,6 +201,182 @@ export function registerMonitoringRoutes(
   app: FastifyInstance,
   context: AppContext,
 ): void {
+  app.post<{
+    Body: CreateMonitoringProviderBillingFetchConfigurationRequest;
+  }>(
+    "/v1/monitoring/billing-fetch-configurations",
+    async (
+      request,
+      reply,
+    ): Promise<MonitoringProviderBillingFetchConfigurationResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "manage_billing",
+        );
+      const input =
+        createMonitoringProviderBillingFetchConfigurationSchema.parse(
+          request.body,
+        ) as CreateMonitoringProviderBillingFetchConfigurationRequest;
+      const created =
+        await context.monitoringProviderBillingFetchConfigurationService.create(
+          workspaceId,
+          subject,
+          input,
+        );
+      reply.code(201);
+      return created;
+    },
+  );
+
+  app.get(
+    "/v1/monitoring/billing-fetch-configurations",
+    async (
+      request,
+    ): Promise<ListMonitoringProviderBillingFetchConfigurationsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "manage_billing",
+        );
+      const items =
+        await context.monitoringProviderBillingFetchConfigurationService.list(
+          workspaceId,
+        );
+      return { items, nextCursor: null };
+    },
+  );
+
+  app.patch<{
+    Body: UpdateMonitoringProviderBillingFetchConfigurationRequest;
+    Params: { configurationId: string };
+  }>(
+    "/v1/monitoring/billing-fetch-configurations/:configurationId",
+    async (
+      request,
+    ): Promise<MonitoringProviderBillingFetchConfigurationResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "manage_billing",
+        );
+      const { configurationId } =
+        monitoringProviderBillingFetchConfigurationParamsSchema.parse(
+          request.params,
+        );
+      const input =
+        updateMonitoringProviderBillingFetchConfigurationSchema.parse(
+          request.body,
+        ) as UpdateMonitoringProviderBillingFetchConfigurationRequest;
+      return context.monitoringProviderBillingFetchConfigurationService.update(
+        workspaceId,
+        configurationId,
+        subject,
+        input,
+      );
+    },
+  );
+
+  app.get<{
+    Querystring: { configurationId?: string; limit?: number | string };
+  }>(
+    "/v1/monitoring/billing-fetch-runs",
+    async (
+      request,
+    ): Promise<ListMonitoringProviderBillingFetchRunsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "manage_billing",
+        );
+      const query = listMonitoringProviderBillingFetchRunsSchema.parse(
+        request.query,
+      );
+      const items =
+        await context.monitoringProviderBillingFetchConfigurationService.runs(
+          workspaceId,
+          query.limit,
+          query.configurationId,
+        );
+      return { items, nextCursor: null };
+    },
+  );
+
+  app.post<{
+    Body: ImportMonitoringProviderBillingExportRequest;
+  }>(
+    "/v1/monitoring/billing-imports",
+    async (
+      request,
+      reply,
+    ): Promise<ImportMonitoringProviderBillingExportResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "manage_billing",
+        );
+      const input = importMonitoringProviderBillingExportSchema.parse(
+        request.body,
+      ) as ImportMonitoringProviderBillingExportRequest;
+      const saved =
+        await context.monitoringProviderBillingImportService.importExport(
+          workspaceId,
+          subject,
+          input,
+        );
+      reply.code(saved.created ? 201 : 200);
+      return {
+        created: saved.created,
+        import: saved.record,
+        rows: saved.rows,
+      };
+    },
+  );
+
+  app.get<{
+    Querystring: { limit?: number | string; provider?: string };
+  }>(
+    "/v1/monitoring/billing-imports",
+    async (
+      request,
+    ): Promise<ListMonitoringProviderBillingImportsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const query = listMonitoringProviderBillingImportsSchema.parse(
+        request.query,
+      );
+      const items = await context.monitoringProviderBillingImportService.list({
+        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+        ...(query.provider ? { provider: query.provider } : {}),
+        workspaceId,
+      });
+      return { items, nextCursor: null };
+    },
+  );
+
+  app.get<{ Params: { importId: string } }>(
+    "/v1/monitoring/billing-imports/:importId/rows",
+    async (
+      request,
+    ): Promise<ListMonitoringProviderBillingImportRowsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { importId } =
+        monitoringProviderBillingImportParamsSchema.parse(request.params);
+      const items = await context.monitoringProviderBillingImportService.rows(
+        workspaceId,
+        importId,
+      );
+      return { items };
+    },
+  );
+
   app.get<{
     Querystring: {
       from?: string;
@@ -161,6 +415,7 @@ export function registerMonitoringRoutes(
       limit?: number | string;
       monitoringRunId?: string;
       provider?: string;
+      providerRequestId?: string;
       status?: "failed" | "started" | "succeeded";
       to?: string;
       workId?: string;
@@ -185,6 +440,9 @@ export function registerMonitoringRoutes(
           ? { monitoringRunId: query.monitoringRunId }
           : {}),
         ...(query.provider ? { provider: query.provider } : {}),
+        ...(query.providerRequestId
+          ? { providerRequestId: query.providerRequestId }
+          : {}),
         ...(query.status ? { status: query.status } : {}),
         ...(query.to ? { to: query.to } : {}),
         ...(query.workId ? { workId: query.workId } : {}),
@@ -237,6 +495,61 @@ export function registerMonitoringRoutes(
         callId,
         subject,
         reconciliation,
+      );
+    },
+  );
+
+  app.get<{
+    Params: { callId: string };
+  }>(
+    "/v1/monitoring/provider-calls/:callId/billing",
+    async (
+      request,
+    ): Promise<ListMonitoringProviderBillingRecordsResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { callId } = monitoringProviderCallParamsSchema.parse(
+        request.params,
+      );
+      const items =
+        await context.monitoringProviderBillingService.history(
+          workspaceId,
+          callId,
+        );
+
+      return { items };
+    },
+  );
+
+  app.post<{
+    Body: CorrectMonitoringProviderCallBillingRequest;
+    Headers: { "idempotency-key": string };
+    Params: { callId: string };
+  }>(
+    "/v1/monitoring/provider-calls/:callId/billing/corrections",
+    async (request) => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "manage_billing",
+        );
+      const { callId } = monitoringProviderCallParamsSchema.parse(
+        request.params,
+      );
+      const headers = idempotencyHeadersSchema.parse(request.headers);
+      const input = correctMonitoringProviderCallBillingSchema.parse(
+        request.body,
+      ) as CorrectMonitoringProviderCallBillingRequest;
+
+      return context.monitoringProviderBillingService.correct(
+        workspaceId,
+        callId,
+        subject,
+        headers["idempotency-key"],
+        input,
       );
     },
   );
@@ -407,6 +720,19 @@ export function registerMonitoringRoutes(
       );
 
       return { items, nextCursor: null };
+    },
+  );
+
+  app.get<{ Params: { detectionId: string } }>(
+    "/v1/detections/:detectionId",
+    async (request): Promise<DetectionResponse> => {
+      const { workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { detectionId } = detectionParamsSchema.parse(request.params);
+      return context.monitoringService.get(workspaceId, detectionId);
     },
   );
 

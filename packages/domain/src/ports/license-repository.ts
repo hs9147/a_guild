@@ -4,7 +4,21 @@ import type {
   LicenseSnapshot,
 } from "../model/license.js";
 
+export interface LicenseRenewalResolution {
+  acceptedAt: string;
+  licenseId: string;
+  resolvedByLicenseId: string;
+}
+
 export interface LicenseRepository {
+  findRenewalResolutions(
+    workspaceId: string,
+    licenseIds: readonly string[],
+  ): Promise<LicenseRenewalResolution[]>;
+  findRenewalChain(
+    workspaceId: string,
+    renewalRootLicenseId: string,
+  ): Promise<LicenseSnapshot[]>;
   findAllByWorkspace(
     workspaceId: string,
     workId?: string,

@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 
-import type { CaseCaptureResponse } from "@artist-guild/contracts";
+import type {
+  CaseCaptureResponse,
+  CaseCaptureType,
+} from "@artist-guild/contracts";
 
 import { DomainNotFoundError } from "../errors.js";
 import { createOutboxEvent } from "../events/outbox-event.js";
@@ -19,6 +22,7 @@ import {
 } from "../ports/web-capture.js";
 
 export interface CaseCaptureProcessor {
+  browserScreenshotProvider?: WebCaptureProvider;
   objectStore: CaseCaptureObjectStore;
   provider: WebCaptureProvider;
 }
@@ -36,6 +40,7 @@ export class CaseCaptureService {
     caseId: string,
     requestedBySubject: string,
     sourceUrl?: string,
+    captureType: CaseCaptureType = "http_snapshot",
   ): Promise<CaseCaptureResponse> {
     const rightsCase = await this.cases.findById(workspaceId, caseId);
 
@@ -53,7 +58,7 @@ export class CaseCaptureService {
         aggregateId: captureId,
         aggregateType: "case_capture",
         occurredAt: requestedAt,
-        payload: { caseId: rightsCase.id },
+        payload: { captureType, caseId: rightsCase.id },
         type: "case.capture.requested",
         workspaceId,
       },
@@ -62,6 +67,7 @@ export class CaseCaptureService {
     const snapshot = await this.captures.createRequested(
       {
         caseId: rightsCase.id,
+        captureType,
         id: captureId,
         requestedAt,
         requestedBySubject,
@@ -112,7 +118,17 @@ export class CaseCaptureService {
     }
 
     try {
-      const result = await this.processor.provider.capture(
+      const provider =
+        snapshot.captureType === "browser_screenshot"
+          ? this.processor.browserScreenshotProvider
+          : this.processor.provider;
+      if (!provider) {
+        throw new WebCaptureFailure(
+          "browser_capture_unavailable",
+          "격리 브라우저 스크린샷 처리기가 구성되지 않았습니다.",
+        );
+      }
+      const result = await provider.capture(
         snapshot.sourceUrl,
       );
       const sha256 = createHash("sha256")
@@ -122,6 +138,7 @@ export class CaseCaptureService {
         bytes: result.bytes,
         captureId: snapshot.id,
         caseId: snapshot.caseId,
+        captureType: snapshot.captureType,
         contentType: result.contentType,
         sha256,
         workspaceId: snapshot.workspaceId,
@@ -129,12 +146,21 @@ export class CaseCaptureService {
       const capture = CaseCapture.restore(snapshot);
       const capturedAt = this.dependencies.clock.now().toISOString();
       capture.complete({
+        ...(result.browserRenderer
+          ? { browserRenderer: result.browserRenderer }
+          : {}),
         capturedAt,
         contentType: result.contentType,
         finalUrl: result.finalUrl,
         httpStatus: result.httpStatus,
         objectKey,
         sha256,
+        ...(result.screenshotHeight !== undefined
+          ? { screenshotHeight: result.screenshotHeight }
+          : {}),
+        ...(result.screenshotWidth !== undefined
+          ? { screenshotWidth: result.screenshotWidth }
+          : {}),
         sizeBytes: result.bytes.byteLength,
       });
       const completed = capture.snapshot();
@@ -145,6 +171,7 @@ export class CaseCaptureService {
           occurredAt: capturedAt,
           payload: {
             caseId: completed.caseId,
+            captureType: completed.captureType,
             contentType: completed.contentType,
             sha256: completed.sha256,
             sizeBytes: completed.sizeBytes,
@@ -172,6 +199,7 @@ export class CaseCaptureService {
           occurredAt: failedAt,
           payload: {
             caseId: failed.caseId,
+            captureType: failed.captureType,
             errorCode: failed.errorCode,
           },
           type: "case.capture.failed",

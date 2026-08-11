@@ -3,6 +3,7 @@ import {
   DomainForbiddenError,
   DomainNotFoundError,
   DomainValidationError,
+  LicenseSignatureProviderError,
 } from "@artist-guild/domain";
 import Fastify, { type FastifyInstance } from "fastify";
 import { ZodError } from "zod";
@@ -18,6 +19,7 @@ import { registerHealthRoutes } from "./modules/health/routes.js";
 import { registerIdentityRoutes } from "./modules/identity/routes.js";
 import { registerLicenseRoutes } from "./modules/licenses/routes.js";
 import { registerMonitoringRoutes } from "./modules/monitoring/routes.js";
+import { registerNotificationRoutes } from "./modules/notifications/routes.js";
 import { registerVaultRoutes } from "./modules/vault/routes.js";
 import { registerWorkRoutes } from "./modules/works/routes.js";
 
@@ -38,6 +40,7 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
   registerLicenseRoutes(app, context);
   registerWorkRoutes(app, context);
   registerMonitoringRoutes(app, context);
+  registerNotificationRoutes(app, context);
   registerCaseRoutes(app, context);
   registerCaptureRoutes(app, context);
   registerCaseEvidenceRoutes(app, context);
@@ -62,6 +65,16 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
       return reply
         .code(error.statusCode)
         .send(toApiError(error, request.id));
+    }
+
+    if (error instanceof LicenseSignatureProviderError) {
+      const notConfigured =
+        error.code === "signature_provider_not_configured";
+      return reply.code(notConfigured ? 503 : 502).send({
+        code: error.code,
+        message: error.message,
+        requestId: request.id,
+      });
     }
 
     if (error instanceof ZodError || error instanceof DomainValidationError) {

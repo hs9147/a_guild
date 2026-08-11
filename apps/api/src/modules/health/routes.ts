@@ -27,7 +27,7 @@ export function registerHealthRoutes(app: FastifyInstance): void {
           { id: "case-management", status: "skeleton" },
           { id: "licensing", status: "skeleton" },
           { id: "documents", status: "skeleton" },
-          { id: "notifications", status: "planned" },
+          { id: "notifications", status: "implemented" },
           { id: "subscription", status: "planned" },
           { id: "audit", status: "planned" },
         ],

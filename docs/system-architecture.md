@@ -4,8 +4,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v0.4 |
-| 작성일 | 2026-08-01 |
+| 문서 버전 | v0.5 |
+| 작성일 | 2026-08-11 |
 | 문서 상태 | MVP 기준안 + Vault·Licensing·Evidence·HTTP Capture 구현 반영 |
 | 관련 기획 | [Artist Guild 제품 기획안](./artist-guild-product-plan.md) |
 | 기본 배포 지역 | 대한민국 또는 한국 사용자에게 적합한 단일 리전 |
@@ -154,6 +154,8 @@ flowchart TB
         PdfParser["PDF parser sandbox"]
         ImageIngress["Derivative streaming ingress"]
         ImageDecoder["Raster·PDF·PSD derivative sandbox"]
+        BrowserIngress["Browser screenshot ingress"]
+        BrowserRenderer["No-egress Chromium sandbox"]
     end
 
     subgraph Data["데이터 계층"]
@@ -162,6 +164,7 @@ flowchart TB
         Source[("원본 저장소")]
         Public[("공개용 파생본 저장소")]
         Evidence[("증거·문서 저장소")]
+        BillingSource[("청구 원문 저장소")]
         Cache[("선택적 캐시")]
     end
 
@@ -170,6 +173,7 @@ flowchart TB
         DetectAPI["이미지 탐지 API"]
         Notify["이메일·알림"]
         Billing["결제대행사"]
+        BillingAdapter["청구 export adapter"]
     end
 
     Web --> CDN
@@ -185,6 +189,8 @@ flowchart TB
 
     Scheduler --> DB
     Scheduler --> Queue
+    Scheduler --> BillingAdapter
+    Scheduler --> BillingSource
     Queue --> Worker
     Worker --> DB
     Worker --> Source
@@ -192,6 +198,8 @@ flowchart TB
     PdfIngress --> PdfParser
     Worker --> ImageIngress
     ImageIngress --> ImageDecoder
+    Worker --> BrowserIngress
+    BrowserIngress --> BrowserRenderer
     Worker --> Public
     Worker --> Evidence
     Worker --> DetectAPI
@@ -205,17 +213,20 @@ flowchart TB
 | --- | --- | --- |
 | 웹 애플리케이션 | 온보딩, 작품, 탐지, 사건, 라이선스 UI | 브라우저 세션만 |
 | API 애플리케이션 | 인증·인가, 업무 규칙, 트랜잭션, 업로드 권한 | 없음 |
-| 스케줄러 | 모니터링·만료·삭제 작업 생성 | 없음 |
+| 스케줄러 | 모니터링·만료 작업 생성, 다중 청구 export claim·fetch·원문 보관 | 재시작 시 초기화되는 배치 순환 cursor, 청구 claim·lease·실패는 PostgreSQL 원장 |
 | 비동기 워커 | Vault·사건 첨부 검사, 파생본, 탐지, 캡처, PDF, 알림 | 작업 중 임시 데이터 |
 | PDF streaming ingress | Worker의 PDF stream을 internal parser로 전달 | 없음 |
 | PDF parser sandbox | non-root·read-only·무외부통신 경계에서 제한 PDF.js 파싱 | `/tmp` 16 MiB |
 | Derivative streaming ingress | Worker의 raster·PDF·PSD stream과 인증 헤더를 internal parser로 전달 | 없음 |
 | Raster·PDF·PSD derivative sandbox | non-root·read-only·무외부통신 경계에서 제한 WebP 재인코딩 | `/tmp` 16 MiB |
+| Browser screenshot ingress | Worker의 검증 완료 HTML과 인증 header만 internal renderer로 전달 | 없음 |
+| Chromium screenshot sandbox | non-root·read-only·무외부통신 경계에서 JS·service worker·route를 차단한 PNG 렌더링 | `/tmp` 128 MiB |
 | PostgreSQL | 메타데이터, 관계, 상태, Outbox, 감사 인덱스 | 영속 |
 | 작업 큐 | 비동기 명령 전달, 재시도, DLQ | 단기 영속 |
 | 원본 저장소 | 비공개 원본과 버전 | 영속 |
 | 공개용 저장소 | 탐지용 축소본·워터마크본 | 영속 또는 재생성 가능 |
 | 증거 저장소 | 캡처, 사용자 첨부 불변본, manifest, PDF와 내보내기 | 정책 기반 영속 |
+| 청구 원문 저장소 | 공급자 export 원문을 hash 결정적 key·checksum·암호화로 보존 | 정책 기반 영속 |
 | 캐시 | 속도 제한, 짧은 조회 캐시 | 선택적·재생성 가능 |
 
 ---
@@ -531,7 +542,7 @@ DetectionProvider
 
 현재 `google-cloud-vision-web-v1` adapter가 Google ADC OAuth와 `WEB_DETECTION` REST 요청을 구현한다. Worker는 활성 작품의 최신 `available` 파일을 고르고 Public Derivative bucket에서 `image/webp`만 읽는다. 공급자 요청에는 원본 key·SHA-256, 파일명, 작품·작업공간 메타데이터를 포함하지 않는다.
 
-`vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 요청 원장은 시도 상태·내부 요청 단위와 선택적 단가 스냅샷을 보존하고 상태별 추정 비용을 집계한다. Owner·Admin은 호출별 청구 여부·확정 단위·금액을 불변 대조 원장에 기록하며 요약은 추정치와 운영자 확정액을 분리한다. 공급자 요청 ID·청구서 자동 가져오기와 정정 감사 이력은 후속 범위다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
+`vault.file.available`과 `work.activated` 이벤트가 최초 탐지를 실행하고, scheduler는 최근 완료·제외 시각이 설정 주기를 지난 활성 작품을 별도 SQS 작업 queue에 넣는다. Worker는 모든 경로에서 `(workspace, work, provider, idempotency key)` 실행 ledger를 claim해 완료 중복과 동시 실행을 차단하고 실패·만료 claim만 회수한다. 공급자 요청 원장은 시도 상태·내부 요청 단위·선택적 외부 요청 ID와 단가 스냅샷을 보존하고 상태별 추정 비용을 집계한다. Google Vision은 내부 호출 ID를 공식 audit correlation header로 받는다. Owner·Admin은 최초 청구 결과와 잘못된 값을 바로잡는 추가 전용 정정 리비전을 기록한다. 정규화 청구 export는 원본·canonical hash와 행을 불변 저장하고 같은 작업공간·공급자의 request ID가 정확히 1:1일 때만 검토용 대조 payload를 추천한다. 중복·다중·누락은 자동 확정하지 않으며 요약은 추정치와 최신 운영자 확정액을 분리한다. Scheduler는 DB의 다중 작업공간·공급자 설정을 기간별로 분산 claim하고, secret 참조·HTTPS·endpoint hostname 정책을 통과한 JSON adapter를 호출한다. 응답에 포함된 실제 원문의 SHA-256을 서버에서 계산해 checksum·암호화 S3 key로 보관하며 attempt와 마지막 실패를 영속 기록한다. 상세 계약과 설정은 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)와 [모니터링 실행 이력과 운영 요약](./monitoring-operations.md)을 참고한다.
 
 정규화된 탐지 hostname은 작업공간 전체·작품별 허용 목록과 해당 작품의 수락·유효 라이선스 도메인에 차례로 대조한다. exact 규칙과 명시적 하위 도메인 포함 규칙만 사용하며, 일치한 `pending` 결과는 자동 `authorized`로 전환한다. 허용 규칙을 수정한 뒤 사용자가 소급 판정을 요청할 수 있으며 이때도 저장 시점의 `pending`만 조건부 승인하고 Outbox 이벤트를 원자적으로 기록한다. 사용자가 이미 검토한 상태는 자동·소급 판정이 덮어쓰지 않으며 규칙 축소·삭제, 라이선스 만료·취소도 과거 승인을 자동 취소하지 않는다.
 
@@ -578,7 +589,7 @@ DetectionProvider
 - manifest는 서버 서명 키로 서명해 변경 탐지를 가능하게 한다.
 - 서명은 자료 무결성 보조 수단이며 권리 귀속의 법적 보증이 아니다.
 
-현재 구현은 공개 URL의 제한된 HTTP 응답을 URL별 새 버전으로 수집하고 성공 바이트의 SHA-256 또는 실패 결과를 종결 기록으로 남긴다. 사용자가 제출한 PDF·JPEG·PNG·WebP는 별도 quarantine에서 실바이트 무결성·ClamAV·제한 형식 검사를 거쳐 content-addressed 불변 증거로 승격한다. 삭제·출처 표시·라이선스 제안 대응 문서는 추가 전용 리비전으로 보존하고 명시적 승인 주체·시각과 승인 리비전을 고정한다. 새 발송은 승인 리비전을 복제한 불변 스냅샷과 멱등 키를 사용하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 별도 원장에 기록한다. 이 기록과 작품·공개 파일 메타데이터·탐지·사건 타임라인·관련 라이선스를 `schemaVersion: 1` manifest로 고정하고 canonical JSON SHA-256과 HMAC-SHA-256으로 봉인한다. PostgreSQL 행은 전이·UPDATE trigger와 RLS로 보호하며 조회와 JSON·CSV·A4 PDF 다운로드 전에 서명을 다시 검증한다. 기본 외부 발송 공급자는 비활성화되어 있고 실제 공급자 어댑터와 격리 브라우저 screenshot은 다음 단계다.
+현재 구현은 공개 URL의 제한된 HTTP 응답을 URL별 새 버전으로 수집하고 성공 바이트의 SHA-256 또는 실패 결과를 종결 기록으로 남긴다. 선택적 browser screenshot은 동일한 SSRF 방어로 선취한 HTML만 JavaScript·service worker·network가 차단된 no-egress Chromium container에서 제한 PNG로 렌더링하고 capture type·renderer·dimensions를 불변 기록한다. 사용자가 제출한 PDF·JPEG·PNG·WebP는 별도 quarantine에서 실바이트 무결성·ClamAV·제한 형식 검사를 거쳐 content-addressed 불변 증거로 승격한다. 삭제·출처 표시·라이선스 제안 대응 문서는 추가 전용 리비전으로 보존하고 명시적 승인 주체·시각과 승인 리비전을 고정한다. 새 발송은 승인 리비전을 복제한 불변 스냅샷과 멱등 키를 사용하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 별도 원장에 기록한다. 이 기록과 작품·공개 파일 메타데이터·탐지·사건 타임라인·관련 라이선스를 `schemaVersion: 1` manifest로 고정하고 canonical JSON SHA-256과 HMAC-SHA-256으로 봉인한다. PostgreSQL 행은 전이·UPDATE trigger와 RLS로 보호하며 조회와 JSON·CSV·A4 PDF 다운로드 전에 서명을 다시 검증한다. 기본 외부 발송 공급자는 비활성화되어 있고 실제 공급자 어댑터가 다음 단계다.
 
 ### 9.2 외부 연락 안전장치
 

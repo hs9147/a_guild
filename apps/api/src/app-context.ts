@@ -10,18 +10,32 @@ import {
   type EvidenceManifestIntegrityService,
   type EvidencePdfRenderer,
   LicenseDocumentService,
+  LicenseAcceptanceService,
+  type LicenseAcceptanceSecurity,
+  LicenseSignatureEnvelopeService,
+  type LicenseSignatureProvider,
+  type LicenseSignatureWebhookVerifier,
+  LicenseDetectionReclassificationService,
   type LicensePdfRenderer,
   LicenseService,
+  LicenseTemplateService,
+  NotificationService,
   MonitoringAuthorizationService,
   MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
   MonitoringProviderBillingService,
+  MonitoringProviderBillingImportService,
+  MonitoringProviderBillingFetchConfigurationService,
   MonitoringRunQueryService,
   MonitoringService,
   WorkService,
   WorkspaceService,
   VaultService,
   type MonitoringRunQueryRepository,
+  type MonitoringProviderBillingImportRepository,
+  type MonitoringProviderBillingRepository,
+  type MonitoringProviderCallRepository,
+  type NotificationRepository,
   type VaultObjectStore,
   type VaultServiceOptions,
   WorkspaceDeletionService,
@@ -39,11 +53,18 @@ import {
   InMemoryDetectionRepository,
   InMemoryEvidencePackageRepository,
   InMemoryLicenseRepository,
+  InMemoryLicenseAcceptanceSessionRepository,
+  InMemoryLicenseTemplateRepository,
   InMemoryLicenseDocumentRepository,
+  InMemoryLicenseSignatureEnvelopeRepository,
   InMemoryMonitoringAllowlistRepository,
   InMemoryMonitoringProviderBillingRepository,
+  InMemoryMonitoringProviderBillingImportRepository,
+  InMemoryMonitoringProviderBillingSourceRepository,
+  InMemoryMonitoringProviderBillingFetchRepository,
   InMemoryMonitoringProviderCallRepository,
   InMemoryMonitoringRunQueryRepository,
+  InMemoryNotificationRepository,
   InMemoryWorkRepository,
   InMemoryWorkspaceRepository,
   InMemoryWorkspaceDeletionRepository,
@@ -52,9 +73,12 @@ import {
   HmacEvidenceManifestIntegrity,
   PdfLibEvidenceRenderer,
   PdfLibLicenseRenderer,
+  NodeLicenseAcceptanceSecurity,
   RandomIdGenerator,
   SystemClock,
   DisabledCaseResponseDeliveryProvider,
+  DisabledLicenseSignatureProvider,
+  DisabledLicenseSignatureWebhookVerifier,
 } from "@artist-guild/infrastructure";
 
 import type { RequestAuthenticator } from "./auth/oidc-authenticator.js";
@@ -68,10 +92,18 @@ export interface AppContext {
   caseService: CaseService;
   evidencePackageService: EvidencePackageService;
   licenseDocumentService: LicenseDocumentService;
+  licenseAcceptanceService: LicenseAcceptanceService;
+  licenseSignatureEnvelopeService: LicenseSignatureEnvelopeService;
+  licenseSignatureWebhookVerifier: LicenseSignatureWebhookVerifier;
+  licenseDetectionReclassificationService: LicenseDetectionReclassificationService;
   licenseService: LicenseService;
+  licenseTemplateService: LicenseTemplateService;
+  notificationService: NotificationService;
   monitoringAllowlistReclassificationService: MonitoringAllowlistReclassificationService;
   monitoringAllowlistService: MonitoringAllowlistService;
   monitoringProviderBillingService: MonitoringProviderBillingService;
+  monitoringProviderBillingImportService: MonitoringProviderBillingImportService;
+  monitoringProviderBillingFetchConfigurationService: MonitoringProviderBillingFetchConfigurationService;
   monitoringRunQueryService: MonitoringRunQueryService;
   monitoringService: MonitoringService;
   workspaceAccess: WorkspaceAccess;
@@ -89,7 +121,15 @@ export interface AppContextOptions {
   evidenceIntegrity?: EvidenceManifestIntegrityService;
   evidencePdfRenderer?: EvidencePdfRenderer;
   licensePdfRenderer?: LicensePdfRenderer;
+  licenseAcceptanceSecurity?: LicenseAcceptanceSecurity;
+  licenseSignatureProvider?: LicenseSignatureProvider;
+  licenseSignatureWebhookVerifier?: LicenseSignatureWebhookVerifier;
   monitoringRunQueryRepository?: MonitoringRunQueryRepository;
+  monitoringProviderBillingImportRepository?:
+    MonitoringProviderBillingImportRepository;
+  monitoringProviderBillingRepository?: MonitoringProviderBillingRepository;
+  monitoringProviderCallRepository?: MonitoringProviderCallRepository;
+  notificationRepository?: NotificationRepository;
   repositories?: RepositorySet;
   vaultObjectStore?: VaultObjectStore;
   vaultOptions?: VaultServiceOptions;
@@ -103,6 +143,7 @@ export function createAppContext(
   options: AppContextOptions = {},
 ): AppContext {
   const inMemoryWorkspaces = new InMemoryWorkspaceRepository();
+  const inMemoryLicenses = new InMemoryLicenseRepository();
   const repositories = options.repositories ?? {
     caseCaptures: new InMemoryCaseCaptureRepository(),
     caseEvidenceAttachments:
@@ -113,15 +154,30 @@ export function createAppContext(
     cases: new InMemoryCaseRepository(),
     detections: new InMemoryDetectionRepository(),
     evidencePackages: new InMemoryEvidencePackageRepository(),
+    licenseAcceptanceSessions:
+      new InMemoryLicenseAcceptanceSessionRepository(inMemoryLicenses),
     licenseDocuments: new InMemoryLicenseDocumentRepository(),
-    licenses: new InMemoryLicenseRepository(),
+    licenses: inMemoryLicenses,
+    licenseSignatureEnvelopes:
+      new InMemoryLicenseSignatureEnvelopeRepository(inMemoryLicenses),
+    licenseTemplates: new InMemoryLicenseTemplateRepository(),
     monitoringAllowlist:
       new InMemoryMonitoringAllowlistRepository(),
     monitoringProviderBilling:
+      options.monitoringProviderBillingRepository ??
       new InMemoryMonitoringProviderBillingRepository(),
+    monitoringProviderBillingImports:
+      options.monitoringProviderBillingImportRepository ??
+      new InMemoryMonitoringProviderBillingImportRepository(),
+    monitoringProviderBillingSources:
+      new InMemoryMonitoringProviderBillingSourceRepository(),
+    monitoringProviderBillingFetch:
+      new InMemoryMonitoringProviderBillingFetchRepository(),
     monitoringProviderCalls:
+      options.monitoringProviderCallRepository ??
       new InMemoryMonitoringProviderCallRepository(),
     monitoringRuns: new InMemoryMonitoringRunQueryRepository(),
+    notifications: new InMemoryNotificationRepository(),
     works: new InMemoryWorkRepository(),
     workspaces: inMemoryWorkspaces,
     workspaceDeletions: new InMemoryWorkspaceDeletionRepository(
@@ -176,6 +232,7 @@ export function createAppContext(
     repositories.licenses,
     repositories.works,
     dependencies,
+    repositories.licenseTemplates,
   );
   const monitoringAuthorizationService =
     new MonitoringAuthorizationService(
@@ -188,6 +245,16 @@ export function createAppContext(
       "development-only-evidence-signing-secret-change-me",
       { keyId: "development-evidence-hmac-v1" },
     );
+  const licenseDocumentService = new LicenseDocumentService(
+    repositories.licenses,
+    repositories.works,
+    repositories.licenseDocuments,
+    options.licensePdfRenderer ?? new PdfLibLicenseRenderer(),
+    dependencies,
+  );
+  const licenseSignatureProvider =
+    options.licenseSignatureProvider ??
+    new DisabledLicenseSignatureProvider();
 
   return {
     caseCaptureService: new CaseCaptureService(
@@ -237,14 +304,36 @@ export function createAppContext(
       options.evidencePdfRenderer ?? new PdfLibEvidenceRenderer(),
       dependencies,
     ),
-    licenseDocumentService: new LicenseDocumentService(
+    licenseDocumentService,
+    licenseAcceptanceService: new LicenseAcceptanceService(
+      repositories.licenseAcceptanceSessions,
       repositories.licenses,
       repositories.works,
-      repositories.licenseDocuments,
-      options.licensePdfRenderer ?? new PdfLibLicenseRenderer(),
+      options.licenseAcceptanceSecurity ??
+        new NodeLicenseAcceptanceSecurity(),
       dependencies,
     ),
+    licenseSignatureEnvelopeService: new LicenseSignatureEnvelopeService(
+      repositories.licenseSignatureEnvelopes,
+      repositories.licenses,
+      licenseDocumentService,
+      licenseSignatureProvider,
+      dependencies,
+    ),
+    licenseSignatureWebhookVerifier:
+      options.licenseSignatureWebhookVerifier ??
+      new DisabledLicenseSignatureWebhookVerifier(),
+    licenseDetectionReclassificationService:
+      new LicenseDetectionReclassificationService(
+        repositories.licenses,
+        repositories.detections,
+        dependencies,
+      ),
     licenseService,
+    licenseTemplateService: new LicenseTemplateService(
+      repositories.licenseTemplates,
+      dependencies,
+    ),
     monitoringAllowlistReclassificationService:
       new MonitoringAllowlistReclassificationService(
         repositories.monitoringAllowlist,
@@ -258,6 +347,18 @@ export function createAppContext(
         repositories.monitoringProviderBilling,
         dependencies,
       ),
+    monitoringProviderBillingImportService:
+      new MonitoringProviderBillingImportService(
+        repositories.monitoringProviderCalls,
+        repositories.monitoringProviderBilling,
+        repositories.monitoringProviderBillingImports,
+        dependencies,
+      ),
+    monitoringProviderBillingFetchConfigurationService:
+      new MonitoringProviderBillingFetchConfigurationService(
+        repositories.monitoringProviderBillingFetch,
+        dependencies,
+      ),
     monitoringRunQueryService: new MonitoringRunQueryService(
       options.monitoringRunQueryRepository ??
         repositories.monitoringRuns,
@@ -268,6 +369,11 @@ export function createAppContext(
       repositories.detections,
       dependencies,
       monitoringAuthorizationService,
+    ),
+    notificationService: new NotificationService(
+      options.notificationRepository ?? repositories.notifications,
+      dependencies,
+      repositories.licenses,
     ),
     workspaceAccess: new WorkspaceAccess(
       workspaceService,

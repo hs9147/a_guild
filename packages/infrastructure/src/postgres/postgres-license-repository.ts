@@ -1,6 +1,7 @@
 import type {
   License,
   LicenseRepository,
+  LicenseRenewalResolution,
   LicenseSnapshot,
   OutboxEvent,
 } from "@artist-guild/domain";
@@ -32,11 +33,15 @@ interface LicenseRow extends QueryResultRow {
   issued_at: Date | string | null;
   issued_by_subject: string | null;
   revision_number: number;
+  renewed_from_license_id: string | null;
+  renewal_root_license_id: string;
   revoked_at: Date | string | null;
   revoked_by_subject: string | null;
   revocation_reason: string | null;
   status: LicenseSnapshot["status"];
   terms: LicenseTermsRow;
+  template_id: string | null;
+  template_revision_number: number | null;
   updated_at: Date | string;
   valid_from: Date | string;
   valid_until: Date | string;
@@ -69,6 +74,12 @@ interface LicenseDomainRow extends QueryResultRow {
   license_id: string;
 }
 
+interface LicenseRenewalResolutionRow extends QueryResultRow {
+  accepted_at: Date | string;
+  license_id: string;
+  resolved_by_license_id: string;
+}
+
 const SELECT_COLUMNS = `
   id,
   workspace_id,
@@ -78,9 +89,13 @@ const SELECT_COLUMNS = `
   external_reference,
   status,
   terms,
+  template_id,
+  template_revision_number,
   valid_from,
   valid_until,
   revision_number,
+  renewed_from_license_id,
+  renewal_root_license_id,
   created_by_subject,
   issued_at,
   issued_by_subject,
@@ -161,6 +176,59 @@ export class PostgresLicenseRepository implements LicenseRepository {
     );
   }
 
+  async findRenewalChain(
+    workspaceId: string,
+    renewalRootLicenseId: string,
+  ): Promise<LicenseSnapshot[]> {
+    return withWorkspaceTransaction(this.pool, workspaceId, async (client) => {
+      const result = await client.query<LicenseRow>(
+        `SELECT ${SELECT_COLUMNS}
+         FROM licenses
+         WHERE workspace_id = $1 AND renewal_root_license_id = $2
+         ORDER BY revision_number ASC`,
+        [workspaceId, renewalRootLicenseId],
+      );
+      const domains = await findDomains(
+        client,
+        workspaceId,
+        result.rows.map((row) => row.id),
+      );
+      return result.rows.map((row) =>
+        mapLicense(row, domains.get(row.id) ?? []),
+      );
+    });
+  }
+
+  async findRenewalResolutions(
+    workspaceId: string,
+    licenseIds: readonly string[],
+  ): Promise<LicenseRenewalResolution[]> {
+    if (licenseIds.length === 0) return [];
+    return withWorkspaceTransaction(this.pool, workspaceId, async (client) => {
+      const result = await client.query<LicenseRenewalResolutionRow>(
+        `SELECT DISTINCT ON (source.id)
+           source.id AS license_id,
+           successor.id AS resolved_by_license_id,
+           successor.accepted_at
+         FROM licenses AS source
+         INNER JOIN licenses AS successor
+           ON successor.workspace_id = source.workspace_id
+          AND successor.renewal_root_license_id = source.renewal_root_license_id
+          AND successor.revision_number > source.revision_number
+          AND successor.accepted_at IS NOT NULL
+         WHERE source.workspace_id = $1
+           AND source.id = ANY($2::text[])
+         ORDER BY source.id, successor.revision_number`,
+        [workspaceId, [...new Set(licenseIds)]],
+      );
+      return result.rows.map((row) => ({
+        acceptedAt: toIsoString(row.accepted_at),
+        licenseId: row.license_id,
+        resolvedByLicenseId: row.resolved_by_license_id,
+      }));
+    });
+  }
+
   async save(
     license: License,
     events: readonly OutboxEvent[] = [],
@@ -181,9 +249,13 @@ export class PostgresLicenseRepository implements LicenseRepository {
               external_reference,
               status,
               terms,
+              template_id,
+              template_revision_number,
               valid_from,
               valid_until,
               revision_number,
+              renewed_from_license_id,
+              renewal_root_license_id,
               created_by_subject,
               issued_at,
               issued_by_subject,
@@ -196,8 +268,9 @@ export class PostgresLicenseRepository implements LicenseRepository {
               updated_at
             )
             VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10,
-              $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+              $1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10, $11, $12,
+              $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23,
+              $24, $25
             )
             ON CONFLICT (id) DO UPDATE SET
               status = EXCLUDED.status,
@@ -220,9 +293,13 @@ export class PostgresLicenseRepository implements LicenseRepository {
             snapshot.externalReference ?? null,
             snapshot.status,
             JSON.stringify(snapshot.terms),
+            snapshot.templateId ?? null,
+            snapshot.templateRevisionNumber ?? null,
             snapshot.validFrom,
             snapshot.validUntil,
             snapshot.revisionNumber,
+            snapshot.renewedFromLicenseId ?? null,
+            snapshot.renewalRootLicenseId,
             snapshot.createdBySubject,
             snapshot.issuedAt ?? null,
             snapshot.issuedBySubject ?? null,
@@ -306,6 +383,7 @@ function mapLicense(
     domains,
     id: row.id,
     revisionNumber: row.revision_number,
+    renewalRootLicenseId: row.renewal_root_license_id,
     status: row.status,
     terms: structuredClone(row.terms) as LicenseTerms,
     updatedAt: toIsoString(row.updated_at),
@@ -317,6 +395,11 @@ function mapLicense(
 
   optional(snapshot, "buyerEmail", row.buyer_email);
   optional(snapshot, "externalReference", row.external_reference);
+  optional(snapshot, "templateId", row.template_id);
+  if (row.template_revision_number) {
+    snapshot.templateRevisionNumber = row.template_revision_number;
+  }
+  optional(snapshot, "renewedFromLicenseId", row.renewed_from_license_id);
   optionalDate(snapshot, "issuedAt", row.issued_at);
   optional(snapshot, "issuedBySubject", row.issued_by_subject);
   optionalDate(snapshot, "acceptedAt", row.accepted_at);
@@ -334,7 +417,9 @@ function optional<
     | "issuedBySubject"
     | "acceptedBySubject"
     | "revokedBySubject"
-    | "revocationReason",
+    | "revocationReason"
+    | "templateId"
+    | "renewedFromLicenseId"
 >(snapshot: LicenseSnapshot, key: TKey, value: null | string): void {
   if (value) {
     snapshot[key] = value;

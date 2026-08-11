@@ -2,11 +2,11 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.14 |
-| 기준일 | 2026-08-02 |
+| 문서 버전 | v1.22 |
+| 기준일 | 2026-08-11 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
-| 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스·발급 문서, 증거 패키지, Outbox, Inbox, RLS |
+| 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스 갱신·발급 문서·구매자 수락 증적·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
 
 ## 1. 스키마 요약
 
@@ -27,16 +27,29 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `work_metadata_revisions` | 작품 메타데이터 추가 전용 이력 | 리비전별 제목·설명·창작/공개 시각·URL과 변경 주체·시각 |
 | `vault_files` | 파일 버전·무결성 | source·파생본 key와 hash, 선언·판별 MIME, 처리 상태 |
 | `monitoring_runs` | 탐지 실행 ledger | 공급자·트리거·멱등 키, 실행 결과와 재시도 횟수 |
-| `monitoring_provider_calls` | 공급자 요청 단위 원장 | 실행별 요청 상태·논리 단위·단가 스냅샷·시작과 종료 시각 |
-| `monitoring_provider_billing_records` | 공급자 청구 대조 원장 | 호출별 청구 여부·확정 단위·금액·근거·수행 주체 |
+| `monitoring_provider_calls` | 공급자 요청 단위 원장 | 실행별 요청 상태·외부 요청 ID·논리 단위·단가 스냅샷·시작과 종료 시각 |
+| `monitoring_provider_billing_records` | 공급자 청구 대조 원장 | 호출별 추가 전용 대조·정정 리비전, 확정 단위·금액·근거·수행 주체 |
+| `monitoring_provider_billing_imports` | 공급자 청구 export 원장 | 원본·정규화 SHA-256, 기간, 행별 매칭 집계와 가져오기 주체 |
+| `monitoring_provider_billing_import_rows` | 청구 export 불변 행 | request ID·금액·통화, exact/중복/다중 매칭 판단과 추천 대상 호출 |
+| `monitoring_provider_billing_sources` | 자동 수집 청구 원문 원장 | import에 연결된 비공개 객체 key·SHA-256·형식·크기·보관 시각 |
+| `monitoring_provider_billing_fetch_configurations` | 청구 자동 수집 target | 공급자·endpoint·secret 참조·주기·활성 상태와 생성/변경 감사 |
+| `monitoring_provider_billing_fetch_runs` | 기간별 분산 실행 원장 | claim 상태·attempt·lease 시각·성공 import와 마지막 실패 |
 | `monitoring_allowlist_entries` | 정상 사용 허용 규칙 | 작업공간·작품 범위 도메인과 하위 도메인 정책 |
 | `licenses` | 라이선스 계약 스냅샷 | 구매자·기간·상태·구조화 조건·수행 주체 |
+| `license_templates` | 재사용 라이선스 조건 | 현재 이름·조건·도메인·기본 이용 기간과 생성 출처 |
+| `license_template_revisions` | 템플릿 추가 전용 이력 | 리비전별 전체 조건과 변경 주체·시각 |
 | `license_domains` | 라이선스 허용 사용처 | 라이선스별 정규화 도메인과 하위 도메인 정책 |
 | `license_documents` | 불변 라이선스 발급본 | 라이선스·작품 스냅샷, 렌더러 버전과 PDF SHA-256 |
+| `license_acceptance_sessions` | 구매자 제한 수락 증적 | 토큰 해시, Issued 스냅샷·해시, 동의 버전·서명자·수락 환경 |
+| `license_signature_envelopes` | 외부 전자서명 봉투 | 정확한 발급 문서·공급자 봉투·서명자·상태·완료 증명 |
+| `license_signature_envelope_events` | 전자서명 공급자 이벤트 원장 | 이벤트 ID·payload SHA-256·상태·적용 여부·발생/수신 시각 |
+| `notification_preferences` | 사용자 알림 설정 | 작업공간·주체별 이메일, 만료 채널과 1~90일 사전 기간 |
+| `notifications` | 인앱 알림 원장 | 수신 주체, 라이선스·만료 시각, 멱등 키, 제목·본문과 읽음 시각 |
+| `notification_deliveries` | 채널 전달 원장 | 인앱·이메일 상태, 수신 주소, claim·시도·오류·공급자 message ID |
 | `detections` | 탐지 결과 | 발견 URL, 공급자 정보, 판정, 반복 발견 정보 |
 | `rights_cases` | 권리 사건 | 연결 작품·탐지, 사건 상태, 대상 URL |
 | `case_timeline_events` | 사건 변경 이력 | 생성·상태 변경 이벤트와 메모 |
-| `case_captures` | 공개 URL 응답 스냅샷 | URL별 버전, 성공 무결성·저장 위치 또는 실패 결과 |
+| `case_captures` | 공개 URL HTTP·browser 캡처 | URL별 버전·유형, 성공 무결성·렌더링 메타데이터·저장 위치 또는 실패 결과 |
 | `case_evidence_attachments` | 사용자 제출 사건 증거 | 사건별 버전, 격리·검사·불변 저장 메타데이터 |
 | `case_responses` | 사건 대응 문서 승인 원장 | 유형, 현재 리비전, 상태, 승인 리비전·주체·시각 |
 | `case_response_revisions` | 대응 문서 추가 전용 이력 | 수신처·제목·본문과 작성 주체·시각 |
@@ -52,6 +65,7 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 ```mermaid
 erDiagram
     WORKSPACES ||--o{ WORKSPACE_MEMBERSHIPS : "workspace_id"
+    WORKSPACES ||--o{ NOTIFICATION_PREFERENCES : "workspace_id"
     WORKSPACES ||--o{ WORKSPACE_DELETION_REQUESTS : "logical workspace scope"
     WORKSPACE_DELETION_REQUESTS ||--o{ WORKSPACE_DELETION_OBJECTS : "workspace_id + request_id"
     WORKSPACES ||--o{ WORKS : "logical tenant scope"
@@ -61,10 +75,22 @@ erDiagram
     WORKS ||--o{ LICENSES : "workspace_id + work_id"
     LICENSES ||--o{ LICENSE_DOMAINS : "workspace_id + license_id"
     LICENSES ||--o{ LICENSE_DOCUMENTS : "workspace_id + license_id"
+    LICENSES ||--o{ LICENSE_ACCEPTANCE_SESSIONS : "workspace_id + license_id"
+    LICENSES ||--o{ LICENSE_SIGNATURE_ENVELOPES : "workspace_id + license_id"
+    LICENSE_DOCUMENTS ||--o| LICENSE_SIGNATURE_ENVELOPES : "exact revision document"
+    LICENSE_SIGNATURE_ENVELOPES ||--o{ LICENSE_SIGNATURE_ENVELOPE_EVENTS : "workspace_id + envelope_id"
+    LICENSES ||--o{ NOTIFICATIONS : "workspace_id + license_id"
+    NOTIFICATIONS ||--|{ NOTIFICATION_DELIVERIES : "workspace_id + notification_id"
     WORKS ||--o{ LICENSE_DOCUMENTS : "workspace_id + work_id"
     WORKS ||--o{ MONITORING_RUNS : "workspace_id + work_id"
     MONITORING_RUNS ||--o{ MONITORING_PROVIDER_CALLS : "workspace_id + monitoring_run_id"
-    MONITORING_PROVIDER_CALLS ||--o| MONITORING_PROVIDER_BILLING_RECORDS : "workspace_id + call_id"
+    MONITORING_PROVIDER_CALLS ||--o{ MONITORING_PROVIDER_BILLING_RECORDS : "workspace_id + call_id"
+    MONITORING_PROVIDER_BILLING_IMPORTS ||--|{ MONITORING_PROVIDER_BILLING_IMPORT_ROWS : "workspace_id + import_id"
+    MONITORING_PROVIDER_BILLING_IMPORTS ||--o| MONITORING_PROVIDER_BILLING_SOURCES : "workspace_id + import_id + source_sha256"
+    WORKSPACES ||--o{ MONITORING_PROVIDER_BILLING_FETCH_CONFIGURATIONS : "workspace_id"
+    MONITORING_PROVIDER_BILLING_FETCH_CONFIGURATIONS ||--o{ MONITORING_PROVIDER_BILLING_FETCH_RUNS : "workspace_id + configuration_id"
+    MONITORING_PROVIDER_BILLING_IMPORTS ||--o{ MONITORING_PROVIDER_BILLING_FETCH_RUNS : "successful billing_import_id"
+    MONITORING_PROVIDER_CALLS ||--o{ MONITORING_PROVIDER_BILLING_IMPORT_ROWS : "exact matched_call_id"
     WORKS ||--o{ DETECTIONS : "workspace_id + work_id"
     WORKS ||--o{ RIGHTS_CASES : "workspace_id + work_id"
     DETECTIONS ||--o| RIGHTS_CASES : "workspace_id + detection_id"
@@ -176,6 +202,56 @@ erDiagram
         timestamptz created_at
     }
 
+    LICENSE_ACCEPTANCE_SESSIONS {
+        text id PK
+        text workspace_id
+        text license_id FK
+        integer license_revision_number
+        text token_hash UK
+        jsonb license_snapshot
+        text license_snapshot_sha256
+        text consent_version
+        text consent_text
+        text signature_method
+        text status
+        timestamptz expires_at
+        text acceptance_evidence_sha256
+        timestamptz accepted_at
+    }
+
+    NOTIFICATION_PREFERENCES {
+        text workspace_id PK
+        text subject PK
+        text email
+        boolean license_expiry_in_app
+        boolean license_expiry_email
+        integer license_expiry_lead_days
+        timestamptz updated_at
+    }
+
+    NOTIFICATIONS {
+        text id PK
+        text workspace_id
+        text recipient_subject
+        text type
+        text license_id FK
+        text dedupe_key
+        timestamptz valid_until
+        timestamptz read_at
+    }
+
+    NOTIFICATION_DELIVERIES {
+        text id PK
+        text workspace_id
+        text notification_id FK
+        text channel
+        text status
+        integer attempts
+        timestamptz available_at
+        timestamptz claimed_until
+        text provider_message_id
+    }
+
     VAULT_FILES {
         text id PK
         text workspace_id
@@ -230,6 +306,85 @@ erDiagram
         timestamptz finished_at
     }
 
+    MONITORING_PROVIDER_BILLING_RECORDS {
+        text id PK
+        text workspace_id
+        text monitoring_provider_call_id FK
+        integer revision_number
+        text status
+        numeric amount_micros
+        text currency
+        text created_by_subject
+    }
+
+    MONITORING_PROVIDER_BILLING_IMPORTS {
+        text id PK
+        text workspace_id
+        text provider
+        text source_sha256
+        text normalized_sha256
+        integer row_count
+        integer matched_row_count
+        integer ambiguous_row_count
+        integer unmatched_row_count
+        timestamptz imported_at
+    }
+
+    MONITORING_PROVIDER_BILLING_IMPORT_ROWS {
+        text id PK
+        text workspace_id
+        text import_id FK
+        integer row_number
+        text provider_request_id
+        numeric amount_micros
+        text currency
+        text match_status
+        text match_reason
+        text matched_call_id FK
+    }
+
+    MONITORING_PROVIDER_BILLING_SOURCES {
+        text workspace_id PK
+        text import_id PK, FK
+        text sha256 FK
+        text object_key
+        text content_type
+        bigint size_bytes
+        timestamptz archived_at
+    }
+
+    MONITORING_PROVIDER_BILLING_FETCH_CONFIGURATIONS {
+        text id PK
+        text workspace_id FK
+        text provider
+        text endpoint_url
+        text auth_secret_reference
+        bigint interval_ms
+        bigint lookback_ms
+        boolean enabled
+        text created_by_subject
+        text updated_by_subject
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    MONITORING_PROVIDER_BILLING_FETCH_RUNS {
+        text id PK
+        text workspace_id
+        text configuration_id FK
+        text provider
+        timestamptz period_started_at
+        timestamptz period_ended_at
+        text status
+        integer attempt_count
+        text billing_import_id FK
+        text error_code
+        text last_failure_code
+        timestamptz last_failed_at
+        timestamptz started_at
+        timestamptz finished_at
+    }
+
     MONITORING_ALLOWLIST_ENTRIES {
         text id PK
         text workspace_id
@@ -263,9 +418,13 @@ erDiagram
         text id PK
         text workspace_id
         text case_id FK
+        text capture_type
         text source_url
         integer version_number
         text status
+        text browser_renderer
+        integer screenshot_height
+        integer screenshot_width
         text final_url
         text content_type
         bigint size_bytes
@@ -410,7 +569,7 @@ erDiagram
 
 삭제 요청 원장은 작업공간·정책 버전, 요청 주체 SHA-256, 대상/보존 집계 JSON, 보존 예외 JSON, 유예 시각과 상태별 시도·실패·완료 필드를 저장한다. CHECK는 `scheduled`, `executing`, `failed`, `completed`, `cancelled` 각 상태에 필요한 필드를 강제한다. 부분 유일 인덱스는 작업공간당 `scheduled|executing|failed` 요청 하나만 허용한다.
 
-객체 원장은 `(workspace_id, request_id, store_kind, object_key)`를 기본 키로 사용한다. `retain` 결정은 보존 사유와 `retained` 상태가 반드시 필요하고 시도할 수 없다. `delete` 결정은 `pending|failed|deleted`와 시도 횟수·오류 조합을 검사한다. 요청 복합 외래 키, due 인덱스와 두 테이블의 `ENABLE/FORCE RLS`를 적용한다. 내부 객체 key는 삭제 API 응답에 노출하지 않는다.
+객체 원장은 `(workspace_id, request_id, store_kind, object_key)`를 기본 키로 사용한다. 저장소 종류는 `vault_source`, `vault_public`, `case_capture`, `case_evidence`, `monitoring_billing_source`다. `retain` 결정은 보존 사유와 `retained` 상태가 반드시 필요하고 시도할 수 없다. `delete` 결정은 `pending|failed|deleted`와 시도 횟수·오류 조합을 검사한다. 요청 복합 외래 키, due 인덱스와 두 테이블의 `ENABLE/FORCE RLS`를 적용한다. 내부 객체 key는 삭제 API 응답에 노출하지 않는다. 청구 원문은 실제 PUT 완료를 기록한 source 원장의 객체 key만 inventory에 포함하며, import 원장을 호출보다 먼저 제거해 exact match 외래 키가 삭제 순서를 막지 않게 한다.
 
 ### 3.4 `works`
 
@@ -551,11 +710,12 @@ erDiagram
 | `unit_price_micros` | `bigint` | 가능 | 논리 단위당 마이크로 통화 단가 |
 | `status` | `text` | 불가 | `started`, `succeeded`, `failed` |
 | `error_code` | `text` | 가능 | 실패 시 제한 오류 코드 |
+| `provider_request_id` | `text` | 가능 | adapter가 제공한 외부 공급자 요청 식별자, 최대 500자 |
 | `started_at` | `timestamptz` | 불가 | 요청 시도 시작 시각 |
 | `finished_at` | `timestamptz` | 가능 | 성공·실패 종료 시각 |
 | `updated_at` | `timestamptz` | 불가 | 마지막 상태 변경 시각 |
 
-요청 원장을 먼저 저장하지 못하면 공급자 adapter를 호출하지 않는다. 응답 전에 Worker가 중단된 `started` 행은 결과와 과금 여부가 불확실한 시도로 보존한다. 단가 세 필드는 모두 있거나 모두 없어야 하며, 호출 시점 설정을 스냅샷으로 보존한다. `requested_units × unit_price_micros`는 추정치이고 공급자 청구 확정값으로 해석하지 않는다. 작품·실행 외래 키, 상태·단가 조합 CHECK, 작업공간 RLS와 최근 요청·실행별 인덱스를 적용한다.
+요청 원장을 먼저 저장하지 못하면 공급자 adapter를 호출하지 않는다. 응답 전에 Worker가 중단된 `started` 행은 결과와 과금 여부가 불확실한 시도로 보존한다. 단가 세 필드는 모두 있거나 모두 없어야 하며, 호출 시점 설정을 스냅샷으로 보존한다. `requested_units × unit_price_micros`는 추정치이고 공급자 청구 확정값으로 해석하지 않는다. 작품·실행 외래 키, 상태·단가 조합 CHECK, 작업공간 RLS와 최근 요청·실행별 인덱스를 적용한다. 외부 요청 ID에는 `(workspace_id, provider, provider_request_id)` 부분 인덱스를 두되 공급자별 유일성을 가정하지 않는다.
 
 ### 3.6.2 `monitoring_provider_billing_records`
 
@@ -571,10 +731,28 @@ erDiagram
 | `currency` | `text` | 가능 | `billed`일 때 통화 |
 | `note` | `text` | 가능 | 대조 근거 메모 |
 | `reconciled_at` | `timestamptz` | 불가 | 대조 시각 |
+| `revision_number` | `integer` | 불가 | 호출별 1부터 증가하는 대조 리비전 |
+| `supersedes_billing_record_id` | `text` | 가능 | 정정 전 최신 대조 레코드, 최초 리비전은 없음 |
+| `correction_reason` | `text` | 가능 | 정정 사유, 정정 리비전은 필수 |
+| `idempotency_key` | `text` | 가능 | 정정 요청 멱등 키, 정정 리비전은 필수 |
 | `created_by_subject` | `text` | 불가 | 대조를 기록한 OIDC subject |
 | `created_at` | `timestamptz` | 불가 | 생성 시각 |
 
-`(workspace_id, monitoring_provider_call_id)` 유일 제약으로 호출당 하나의 결과만 허용한다. `billed`는 통화·금액이 필요하고 `not_billed`는 단위 0이며 통화·금액이 없어야 한다. 기존 값과 다른 재대조는 애플리케이션에서 충돌로 거부하며 수정·삭제 API는 제공하지 않는다. 공급자 호출 복합 외래 키와 작업공간 RLS를 적용한다.
+`(workspace_id, monitoring_provider_call_id, revision_number)`가 호출별 리비전을 유일하게 유지한다. 최초 행은 리비전 1이고 supersession·정정·멱등 값이 없어야 한다. 이후 행은 직전 최신 행을 `supersedes_billing_record_id`로 참조하고 정정 사유와 멱등 키를 반드시 보존한다. insert guard trigger가 건너뛴 번호나 과거 행을 가리키는 체인을 거부하며 UPDATE trigger는 모든 대조 행 변경을 차단한다. `billed`는 통화·금액이 필요하고 `not_billed`는 단위 0이며 통화·금액이 없어야 한다. 최신 리비전 인덱스, 공급자 호출·이전 대조 복합 외래 키와 작업공간 RLS를 적용한다.
+
+### 3.6.3 `monitoring_provider_billing_imports`, `monitoring_provider_billing_import_rows`, `monitoring_provider_billing_sources`
+
+import 원장은 공급자·원본 참조, 원본 SHA-256, 서버 정규화 SHA-256, 청구 기간, 전체·matched·ambiguous·unmatched 행 수와 가져오기 주체·시각을 저장한다. `(workspace_id, provider, source_sha256)`가 같은 원본의 멱등 가져오기를 보장하며 네 집계값은 합계 CHECK와 deferred constraint trigger로 실제 행 수·상태 수에 대조된다.
+
+행 원장은 1부터 증가하는 `row_number`, 선택적 `provider_request_id`, 공급자 참조, 과금 단위·`numeric(30,0)` 마이크로 금액·ISO 통화, 선택적 사용 기간과 매칭 상태·사유·후보 수를 보존한다. exact 1:1만 `matched_call_id` 복합 외래 키를 가지며 import 시점에 이미 대조된 호출은 `existing_billing_record_id`도 고정한다. export 내부 request ID 중복, 호출 원장의 다중 request ID, ID 누락과 미매칭은 각각 별도 사유로 남고 추천 확정은 수행하지 않는다. 두 테이블의 UPDATE는 trigger가 거부하며 RLS와 최근 import·상태·request ID 인덱스를 적용한다.
+
+자동 fetch가 비공개 객체 저장소 PUT까지 완료하면 source 원장에 import별 최대 한 행을 기록한다. `(workspace_id, import_id, sha256)` 복합 외래 키가 원장의 hash와 import의 실제 원본 hash를 묶고, 전역 유일 `object_key`, 1~100 MiB 크기, content type과 보관 시각을 저장한다. 수동 import처럼 원문 객체를 보관하지 않은 import에는 source 행이 없다. source 행은 UPDATE할 수 없고 import 삭제 시 함께 제거되며, 작업공간 삭제 inventory는 이 행에 실제 기록된 객체만 대상으로 삼는다.
+
+### 3.6.4 `monitoring_provider_billing_fetch_configurations`, `monitoring_provider_billing_fetch_runs`
+
+설정 원장은 작업공간·공급자별 하나의 endpoint, 원문 값이 아닌 최대 500자의 secret 참조, 1분~31일 주기, 1분~90일 조회 기간, 활성 상태와 생성·변경 주체·시각을 저장한다. 공급자와 최초 생성 감사 식별자는 trigger로 불변이며 endpoint·secret 참조·주기·활성 상태만 변경할 수 있다. 실제 token은 이 스키마에 저장하지 않는다.
+
+실행 원장은 `(workspace_id, configuration_id, period_started_at, period_ended_at)`를 유일하게 묶어 여러 Scheduler의 같은 기간 중복 획득을 차단한다. 상태는 `running|succeeded|failed`이고 재claim마다 `attempt_count`를 정확히 1 증가시킨다. 저장소의 완료·실패 전이는 현재 `attempt_count`가 실행자가 획득한 값과 일치할 때만 수행해 만료된 lease 소유자의 늦은 쓰기를 차단한다. 성공은 같은 작업공간 billing import FK와 종료 시각이 필요하며, 실패는 안전한 오류 코드·종료 시각과 동일한 마지막 실패 코드·시각을 남긴다. 재시도 뒤 성공해도 마지막 실패 쌍은 감사 목적으로 유지한다. trigger는 `running → succeeded|failed`, lease/retry의 `running|failed → running`만 허용하고 성공 행의 모든 UPDATE를 거부한다. 설정·실행 복합 FK, 최근 실행·활성 설정 인덱스, 상태 shape CHECK와 두 테이블의 RLS를 적용한다.
 
 ### 3.7 `monitoring_allowlist_entries`
 
@@ -605,9 +783,13 @@ erDiagram
 | `external_reference` | `text` | 가능 | 외부 계약·결제 참조, 최대 500자 |
 | `status` | `text` | 불가 | `draft`, `issued`, `accepted`, `revoked` |
 | `terms` | `jsonb` | 불가 | 구조화 이용·지역·금액·결제·크레딧 조건 스냅샷 |
+| `template_id` | `text` | 가능 | 생성에 사용한 라이선스 템플릿 |
+| `template_revision_number` | `integer` | 가능 | 복제한 정확한 템플릿 리비전 |
 | `valid_from` | `timestamptz` | 불가 | 유효기간 시작, 포함 경계 |
 | `valid_until` | `timestamptz` | 불가 | 유효기간 종료, 제외 경계 |
-| `revision_number` | `integer` | 불가 | 문서 리비전, 현재 생성값 1 |
+| `revision_number` | `integer` | 불가 | 갱신 체인의 연속 리비전, 최초 1 |
+| `renewed_from_license_id` | `text` | 가능 | 후속 리비전의 직전 라이선스 |
+| `renewal_root_license_id` | `text` | 불가 | 최초 라이선스 ID, 체인 전체에서 동일 |
 | `created_by_subject` | `text` | 불가 | Draft 생성 주체 |
 | `issued_at`, `issued_by_subject` | `timestamptz`, `text` | 가능 | 발급 시각과 수행 주체 |
 | `accepted_at`, `accepted_by_subject` | `timestamptz`, `text` | 가능 | 수락 시각과 수행 주체 |
@@ -616,7 +798,15 @@ erDiagram
 | `created_at` | `timestamptz` | 불가 | 생성 시각 |
 | `updated_at` | `timestamptz` | 불가 | 마지막 상태 변경 시각 |
 
-`valid_until > valid_from`, 양의 리비전, 상태값과 수행 시각·주체 쌍을 CHECK로 검증한다. 작품 복합 외래 키는 다른 작업공간 작품과의 연결을 차단하고 작품 삭제 시 라이선스를 함께 제거한다. Accepted 유효기간 조회를 위한 부분 인덱스와 작업공간·작품별 최근 변경 인덱스를 둔다. 저장소의 충돌 갱신은 상태·상태 감사 필드만 변경해 최초 조건·기간·구매자·도메인 스냅샷을 덮어쓰지 않는다.
+`valid_until > valid_from`, 양의 리비전, 상태값과 수행 시각·주체 쌍을 CHECK로 검증한다. 작품 복합 외래 키는 다른 작업공간 작품과의 연결을 차단하고 작품 삭제 시 라이선스를 함께 제거한다. 최초 리비전은 루트가 자기 ID이고 직전 계약이 없어야 하며, 후속 리비전은 같은 작업공간의 직전 계약을 가리킨다. `(workspace_id, renewal_root_license_id, revision_number)` 유일 제약과 trigger가 동일 루트·동일 작품·정확히 1 증가한 연결만 허용하고 체인 식별자의 UPDATE를 막는다. Accepted 유효기간 조회를 위한 부분 인덱스와 작업공간·작품별 최근 변경·갱신 체인 인덱스를 둔다. 저장소의 충돌 갱신은 상태·상태 감사 필드만 변경해 최초 조건·기간·구매자·도메인 스냅샷을 덮어쓰지 않는다.
+
+템플릿 식별자와 리비전은 둘 다 있거나 둘 다 없어야 한다. `(workspace_id, template_id, template_revision_number)` 외래 키가 실제 템플릿 리비전을 가리키며 생성 후 출처 변경은 trigger가 거부한다.
+
+### 3.7.1.1 `license_templates`, `license_template_revisions`
+
+현재 템플릿 행은 이름·설명, 기본 이용 기간, 정규화 도메인 JSON, 구조화 조건 JSON, 현재 리비전, 생성/변경 주체·시각을 저장한다. 리비전 테이블의 기본 키는 `(workspace_id, template_id, revision_number)`이며 각 시점의 전체 값을 추가 전용으로 보존한다.
+
+현재값 변경은 번호를 정확히 1 증가시키고 값이 일치하는 다음 리비전 행을 같은 트랜잭션에 먼저 저장해야 한다. 이전 리비전 UPDATE, 생성 출처 변경과 리비전 없는 직접 SQL을 trigger가 차단한다. 두 테이블 모두 `ENABLE/FORCE RLS`를 적용한다.
 
 ### 3.7.2 `license_domains`
 
@@ -646,6 +836,51 @@ erDiagram
 | `created_at` | `timestamptz` | 불가 | 문서 생성 시각 |
 
 `(workspace_id, license_id, license_revision_number)` 유일 제약으로 재시도와 동시 요청을 멱등 처리한다. 라이선스·작품 복합 외래 키와 JSONB 내부 ID·작업공간·리비전 CHECK가 다른 자료의 혼입을 막으며 snapshot 상태는 `issued|accepted`만 허용한다. 모든 UPDATE를 거부하는 trigger, `ENABLE/FORCE RLS`와 리비전별 최신 조회 인덱스를 적용한다. 다운로드 시 저장 스냅샷을 재렌더해 `document_sha256`과 비교한다.
+
+### 3.7.4 `license_acceptance_sessions`
+
+| 컬럼 | 형식 | Null | 설명 |
+| --- | --- | --- | --- |
+| `id` | `text` | 불가 | 구매자 제한 세션 식별자 |
+| `workspace_id` | `text` | 불가 | 작업공간 식별자 |
+| `license_id` | `text` | 불가 | 정확한 발급 라이선스 |
+| `license_revision_number` | `integer` | 불가 | 고정한 발급 리비전 |
+| `buyer_email` | `text` | 불가 | 발급본에서 고정한 정규화 구매자 이메일 |
+| `token_hash` | `text` | 불가 | 원문을 저장하지 않는 64자리 SHA-256, 전역 유일 |
+| `license_snapshot` | `jsonb` | 불가 | 공개 구매자 화면에 표시한 전체 `issued` 발급본 |
+| `license_snapshot_sha256` | `text` | 불가 | canonical 발급본의 64자리 SHA-256 |
+| `work_title` | `text` | 불가 | 세션 생성 시점 작품 제목 |
+| `consent_version` | `text` | 불가 | `artist-guild-license-clickwrap-v1` |
+| `consent_text` | `text` | 불가 | 해당 버전에서 구매자에게 표시한 정확한 불변 문구 |
+| `signature_method` | `text` | 불가 | 현재 `clickwrap` |
+| `status` | `text` | 불가 | `pending`, `accepted`, `cancelled`, `expired` |
+| `expires_at` | `timestamptz` | 불가 | 토큰 만료 시각 |
+| `acceptance_evidence_sha256` | `text` | 가능 | 수락 canonical 증적 SHA-256 |
+| `accepted_at` | `timestamptz` | 가능 | 정확한 수락 시각 |
+| `accepted_by_name`, `accepted_by_email` | `text` | 가능 | 수락자가 제출한 이름과 구매자 일치 이메일 |
+| `accepted_client_ip`, `accepted_user_agent` | `text` | 가능 | 부정 방지·감사용 요청 환경 |
+| `created_by_subject` | `text` | 불가 | 세션 생성 주체 |
+| `created_at`, `updated_at` | `timestamptz` | 불가 | 생성·최종 상태 시각 |
+
+같은 작업공간·라이선스·리비전의 `pending` 행은 부분 유일 인덱스로 하나만 허용한다. 라이선스 복합 외래 키와 JSONB 내부 ID·작업공간·리비전·상태·구매자 CHECK가 세션과 표시 스냅샷을 결합한다. `accepted`는 증적 해시·시각·서명자·IP·User-Agent가 모두 있어야 하고 만료 전이어야 한다. trigger는 식별 정보와 발급본·해시·동의 버전·만료 시각을 불변으로 만들고 `pending`에서 터미널 상태로만 전이시키며 터미널 행 변경을 거부한다. `ENABLE/FORCE RLS`를 적용한다.
+
+### 3.7.4.1 `license_signature_envelopes`, `license_signature_envelope_events`
+
+봉투 테이블은 내부·작업공간·라이선스·리비전·문서 ID, 공급자와 공급자 봉투 ID, 최초 서명자, `pending|sent|completed|declined|voided|failed` 상태, 생성 감사와 마지막 적용 공급자 이벤트를 저장한다. 완료 상태는 완료 시각·서명자·완료 문서 SHA-256·완료 증명 ID가 모두 필요하다. 거절·실패·무효화도 각 터미널 시각과 상태별 필드를 CHECK로 강제한다.
+
+`(workspace_id, license_id, license_revision_number)`와 `(provider, provider_envelope_id)` 유일 제약이 한 리비전·공급자 봉투의 중복을 차단한다. 라이선스와 정확한 `(workspace_id, document_id, license_id, license_revision_number)` 발급 문서에 복합 외래 키로 연결한다. trigger는 식별 정보, 생성 출처와 터미널 행을 불변으로 만들고 `pending → sent|terminal`, `sent → terminal`만 허용한다. 마지막 공급자 이벤트와 변경 시각은 역행할 수 없다.
+
+이벤트 테이블은 전역 `(provider, provider_event_id)` 유일성, payload SHA-256, 공급자 발생 시각·서버 수신 시각과 실제 상태 적용 여부를 추가 전용으로 저장한다. 모든 UPDATE는 trigger가 거부한다. 두 테이블 모두 `ENABLE/FORCE RLS`를 적용하며 봉투 완료와 조건부 라이선스 `issued → accepted`, Outbox 저장은 하나의 트랜잭션이다.
+
+### 3.7.5 알림 설정·원장·전달
+
+`notification_preferences`는 `(workspace_id, subject)`를 기본 키로 사용한다. 설정이 없으면 애플리케이션이 인앱 활성, 이메일 비활성, 14일 전 기본값을 적용한다. 이메일 채널이 활성화된 행에는 이메일 주소가 반드시 있어야 하며 사전 기간은 1~90일이다.
+
+`notifications`는 수신 주체, `license_expiring` 유형, 연결 라이선스, 제목·본문, 만료 시각, 생성·발생·읽음 시각을 저장한다. `(workspace_id, dedupe_key)` 유일 제약과 `(workspace_id, license_id, type, valid_until)` 조회 인덱스가 반복 scheduler 실행을 멱등 처리한다. 라이선스 복합 외래 키는 다른 작업공간 연결을 차단하고 라이선스 삭제 시 알림도 cascade한다. 읽음 시각 외의 내용은 trigger가 변경을 거부하며 이미 기록한 읽음 시각도 다시 바꿀 수 없다.
+
+알림의 갱신 해소 정보는 별도 가변 컬럼이 아니다. 연결 라이선스와 같은 루트에서 더 높은 리비전의 최초 `accepted_at`을 조회해 `license_renewed` 응답으로 계산하므로 알림 원장과 전달 감사는 변경하지 않는다.
+
+`notification_deliveries`는 알림당 채널 하나를 `(workspace_id, notification_id, channel)`로 고정한다. 인앱은 생성 시 `sent`이며 이메일은 `pending|failed`에서 due 시각과 만료 lease를 만족할 때 `FOR UPDATE SKIP LOCKED`로 claim한다. 시도 횟수는 감소할 수 없고 `sent`에는 공급자·발송 시각이 필요하며 완료된 delivery의 모든 변경을 trigger가 차단한다. 세 테이블 모두 `ENABLE/FORCE RLS`를 적용한다. 작업공간 삭제 완료는 보존 라이선스 여부와 무관하게 알림·전달·개인 설정을 제거한다.
 
 ### 3.8 `rights_cases`
 
@@ -719,11 +954,14 @@ erDiagram
 | `id` | `text` | 불가 | 캡처 요청 식별자, 기본 키 |
 | `workspace_id` | `text` | 불가 | 작업공간 식별자 |
 | `case_id` | `text` | 불가 | 캡처 대상 사건 |
+| `capture_type` | `text` | 불가 | `http_snapshot` 또는 `browser_screenshot` |
 | `source_url` | `text` | 불가 | fragment를 제거한 HTTP·HTTPS 대상 URL |
 | `version_number` | `integer` | 불가 | 같은 사건·URL 안에서 1부터 증가하는 버전 |
 | `status` | `text` | 불가 | `requested`, `captured`, `failed` |
 | `requested_by_subject` | `text` | 불가 | 요청한 인증 주체 |
 | `requested_at` | `timestamptz` | 불가 | 요청 시각 |
+| `browser_renderer` | `text` | 가능 | 성공 PNG를 생성한 renderer ID, 최대 200자 |
+| `screenshot_height`, `screenshot_width` | `integer` | 가능 | 성공 PNG의 양의 CSS pixel 크기 |
 | `final_url` | `text` | 가능 | 리디렉션을 모두 적용한 성공 URL |
 | `http_status` | `integer` | 가능 | 성공한 2xx 상태 |
 | `content_type` | `text` | 가능 | 허용된 응답 media type |
@@ -735,9 +973,9 @@ erDiagram
 | `error_code`, `error_message` | `text` | 가능 | 예상된 수집 실패 코드와 안전한 설명 |
 | `updated_at` | `timestamptz` | 불가 | 마지막 허용 전이 시각 |
 
-`(workspace_id, case_id, source_url, version_number)` 유일 제약과 transaction advisory lock이 동시 요청의 버전 순서를 보장한다. 상태별 CHECK는 대기 행에 결과가 없고, 성공 행에는 최종 URL·2xx·형식·크기·해시·object key·시각이 모두 있으며, 실패 행에는 성공 자료 대신 오류와 완료 시각만 있도록 강제한다.
+`(workspace_id, case_id, source_url, version_number)` 유일 제약과 transaction advisory lock이 유형과 관계없이 동시 요청의 URL 버전 순서를 보장한다. 상태별 CHECK는 대기 행에 결과가 없고, 성공 행에는 최종 URL·2xx·형식·크기·해시·object key·시각이 모두 있으며, 실패 행에는 성공 자료 대신 오류와 완료 시각만 있도록 강제한다. 유형 shape CHECK는 성공한 browser screenshot에 `image/png`·renderer·양의 dimensions가 모두 있고 HTTP snapshot에는 browser metadata가 없도록 강제한다.
 
-trigger는 요청 식별 정보 변경과 종결 행의 UPDATE를 거부하며 `requested → captured|failed`만 허용한다. 사건 복합 외래 키, 사건별 최신 요청 인덱스와 작업공간 RLS를 적용한다. 요청·종결 상태와 각 Outbox 이벤트는 같은 트랜잭션에 저장한다.
+trigger는 capture type을 포함한 요청 식별 정보 변경과 종결 행의 UPDATE를 거부하며 `requested → captured|failed`만 허용한다. 사건 복합 외래 키, 사건별 최신 요청·유형 인덱스와 작업공간 RLS를 적용한다. 요청·종결 상태와 각 Outbox 이벤트는 같은 트랜잭션에 저장한다.
 
 ### 3.11 `case_evidence_attachments`
 
@@ -908,7 +1146,7 @@ manifest는 JSON 객체여야 하며 내부 `packageId`, `workspaceId`, 사건·
 
 ### 3.18 작업공간 RLS 정책
 
-`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_allowlist_entries`, `licenses`, `license_domains`, `license_documents`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_provider_billing_imports`, `monitoring_provider_billing_import_rows`, `monitoring_provider_billing_sources`, `monitoring_provider_billing_fetch_configurations`, `monitoring_provider_billing_fetch_runs`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `license_acceptance_sessions`, `license_signature_envelopes`, `license_signature_envelope_events`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -991,6 +1229,8 @@ stateDiagram-v2
 
 같은 상태 요청은 멱등 처리한다. Accepted 계약의 `scheduled`, `active`, `expired`는 저장 상태가 아니라 현재 시각과 유효기간으로 계산한다. 발급·수락·취소 때 상태와 수행 주체를 같은 트랜잭션에 저장하고 실제 변경에만 Outbox 이벤트를 추가한다.
 
+갱신은 Accepted 최신 계약에서 새 Draft 행을 만들며 기존 행은 변경하지 않는다. 기본 기간은 직전 계약과 연속되고 각 행의 효력은 독립 평가된다.
+
 ## 5. 애플리케이션 매핑
 
 | 데이터베이스 | API·도메인 |
@@ -999,6 +1239,8 @@ stateDiagram-v2
 | `work_id` | `workId` |
 | `detection_id` | `detectionId` |
 | `license_id` | `licenseId` |
+| `renewed_from_license_id` | `renewedFromLicenseId` |
+| `renewal_root_license_id` | `renewalRootLicenseId` |
 | `valid_from`, `valid_until` | `validFrom`, `validUntil` ISO 8601 문자열 |
 | `revision_number` | `revisionNumber` |
 | `idempotency_key` | `idempotencyKey` |
@@ -1048,6 +1290,17 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 29 | `029_case_response_deliveries` | 승인 리비전 발송 스냅샷, 공급자 이벤트·수신 응답 불변 원장, 전이 trigger·RLS와 Outbox aggregate |
 | 30 | `030_work_provenance` | 작품 생성 주체·창작/공개 메타데이터, 추가 전용 리비전·RLS·Outbox 이벤트 |
 | 31 | `031_work_provenance_revision_guard` | 현재 작품 메타데이터와 다음 리비전 스냅샷 일치 강제 |
+| 32 | `032_license_templates` | 라이선스 템플릿·추가 전용 리비전, 계약 출처 FK·불변 trigger, RLS·Outbox aggregate |
+| 33 | `033_notifications` | 사용자 알림 설정, 멱등 만료 알림·채널 전달 ledger, lease·불변 trigger·RLS와 Outbox aggregate |
+| 34 | `034_license_renewals` | 기존 루트 백필, 자기 참조 갱신 체인·연속 리비전·불변 식별자 제약과 인덱스 |
+| 35 | `035_license_acceptance_sessions` | 구매자 제한 토큰 해시·발급본·클릭랩 증적, 터미널 불변 trigger·RLS·활성 세션 유일성 |
+| 36 | `036_monitoring_provider_billing_corrections` | 외부 요청 ID, 추가 전용 청구 정정 리비전·연속 체인·불변 trigger |
+| 37 | `037_case_capture_types` | HTTP·browser capture type, renderer·dimensions shape 제약, 유형 조회 인덱스와 불변 trigger |
+| 38 | `038_monitoring_provider_billing_imports` | 청구 export·행 원장, exact request-ID 매칭 FK, count 검증·불변 trigger와 RLS |
+| 39 | `039_workspace_deletion_billing_sources` | 자동 fetch 원문 객체 원장·불변성·RLS, 삭제 저장소 종류와 import-before-call 정리 경계 |
+| 40 | `040_monitoring_provider_billing_fetch_targets` | 다중 target 설정·secret 참조, 기간별 분산 claim·lease·실패 실행 원장과 RLS |
+| 41 | `041_monitoring_provider_billing_import_count_guard_fix` | import·행 공용 deferred count trigger의 테이블별 식별자 안전 분기 보정 |
+| 42 | `042_license_signature_envelopes` | 정확한 발급 문서 연결, 공급자 봉투·불변 webhook 이벤트·완료 증명, 전이 trigger와 RLS |
 
 실행 방식:
 
@@ -1077,8 +1330,14 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - `available`에 완전한 파생본 메타데이터와 source 승격 기록 강제
 - 승격된 source와 생성된 파생본의 무결성 기록 변경 차단
 - 라이선스 조건·기간·도메인은 상태 전이 저장으로 덮어쓰지 않음
+- 라이선스 갱신 루트·직전 계약·연속 리비전·동일 작품 연결과 체인 식별자 불변성
 - 라이선스 리비전별 발급 문서 중복 저장과 발급 후 모든 행 변경 차단
 - 라이선스 문서의 행 연결 정보·JSON 스냅샷·SHA-256 형식 일치 강제
+- 같은 라이선스 리비전의 활성 구매자 세션 중복과 원문 토큰 저장 방지
+- 구매자 수락의 발급 스냅샷·동의 증적·서명자·요청 환경 완전성과 터미널 불변성
+- 같은 라이선스 리비전·종료 시각의 만료 알림 중복 생성 차단
+- 알림 내용·읽음 시각과 완료된 채널 전달 결과의 불변성
+- 이메일 전달 claim lease·시도 횟수·상태별 필드 일관성과 작업공간 RLS
 - 작업공간당 활성 삭제 요청 하나와 상태별 시도·실패·완료 필드 일관성 강제
 - 객체별 삭제/보존 결정과 시도 결과의 배타적 완전성 및 교차 작업공간 접근 차단
 - 동일 정규화 탐지 키와 동일 탐지 기반 사건의 중복 저장 방지
@@ -1115,6 +1374,8 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - 대응 문서 변경을 새 리비전으로 보존하고 승인된 정확한 리비전만 manifest 포함
 - Outbox claim 임대, 발행 완료와 지수 백오프 재시도
 - SQS 메시지 검증, 소비 claim과 완료 중복 건너뛰기
+- 사용자별 만료 알림 기본값·채널·1~90일 설정 검증
+- 만료 후보의 작업공간 멤버십 확인, 이메일 lease·지수 backoff 전달
 
 ### 아직 구현되지 않은 항목
 
@@ -1134,6 +1395,7 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 - [시스템 아키텍처](./system-architecture.md)
 - [Transactional Outbox](./transactional-outbox.md)
 - [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
+- [라이선스 만료 예정 알림](./license-expiration-notifications.md)
 - [Vault 업로드·무결성](./vault-upload.md)
 - [서명 증거 manifest와 PDF 패키지](./evidence-packages.md)
 - [사건 공개 URL 캡처](./case-url-capture.md)

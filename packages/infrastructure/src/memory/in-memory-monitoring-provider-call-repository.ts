@@ -24,6 +24,8 @@ export class InMemoryMonitoringProviderCallRepository
           call.startedAt <= input.to &&
           (!input.workId || call.workId === input.workId) &&
           (!input.provider || call.provider === input.provider) &&
+          (!input.providerRequestId ||
+            call.providerRequestId === input.providerRequestId) &&
           (!input.status || call.status === input.status) &&
           (!input.monitoringRunId ||
             call.monitoringRunId === input.monitoringRunId),
@@ -46,6 +48,27 @@ export class InMemoryMonitoringProviderCallRepository
     return call?.workspaceId === workspaceId
       ? structuredClone(call)
       : null;
+  }
+
+  async findByProviderRequestIds(
+    workspaceId: string,
+    provider: string,
+    providerRequestIds: readonly string[],
+  ): Promise<MonitoringProviderCallRecord[]> {
+    const ids = new Set(providerRequestIds);
+    return [...this.calls.values()]
+      .filter(
+        (call) =>
+          call.workspaceId === workspaceId &&
+          call.provider === provider &&
+          Boolean(call.providerRequestId && ids.has(call.providerRequestId)),
+      )
+      .sort(
+        (left, right) =>
+          left.startedAt.localeCompare(right.startedAt) ||
+          left.id.localeCompare(right.id),
+      )
+      .map((call) => structuredClone(call));
   }
 
   async finish(

@@ -1,5 +1,6 @@
 import type {
   CaseCaptureStatus,
+  CaseCaptureType,
 } from "@artist-guild/contracts";
 import type {
   AllocateCaseCaptureInput,
@@ -19,6 +20,8 @@ import { toIsoString } from "./rows.js";
 import { withWorkspaceTransaction } from "./workspace-transaction.js";
 
 interface CaseCaptureRow extends QueryResultRow {
+  browser_renderer: null | string;
+  capture_type: CaseCaptureType;
   captured_at: Date | string | null;
   case_id: string;
   completed_at: Date | string | null;
@@ -31,6 +34,8 @@ interface CaseCaptureRow extends QueryResultRow {
   object_key: null | string;
   requested_at: Date | string;
   requested_by_subject: string;
+  screenshot_height: null | number;
+  screenshot_width: null | number;
   sha256: null | string;
   size_bytes: null | string;
   source_url: string;
@@ -44,11 +49,15 @@ const SELECT_COLUMNS = `
   id,
   workspace_id,
   case_id,
+  capture_type,
   source_url,
   version_number,
   status,
   requested_by_subject,
   requested_at,
+  browser_renderer,
+  screenshot_height,
+  screenshot_width,
   final_url,
   http_status,
   content_type,
@@ -104,6 +113,7 @@ export class PostgresCaseCaptureRepository
               id,
               workspace_id,
               case_id,
+              capture_type,
               source_url,
               version_number,
               status,
@@ -111,12 +121,13 @@ export class PostgresCaseCaptureRepository
               requested_at,
               updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
           `,
           [
             snapshot.id,
             snapshot.workspaceId,
             snapshot.caseId,
+            snapshot.captureType,
             snapshot.sourceUrl,
             snapshot.versionNumber,
             snapshot.status,
@@ -202,7 +213,10 @@ export class PostgresCaseCaptureRepository
               completed_at = $11,
               error_code = $12,
               error_message = $13,
-              updated_at = $14
+              browser_renderer = $14,
+              screenshot_height = $15,
+              screenshot_width = $16,
+              updated_at = $17
             WHERE workspace_id = $1 AND id = $2 AND status = 'requested'
             RETURNING id
           `,
@@ -220,6 +234,9 @@ export class PostgresCaseCaptureRepository
             snapshot.completedAt ?? null,
             snapshot.errorCode ?? null,
             snapshot.errorMessage ?? null,
+            snapshot.browserRenderer ?? null,
+            snapshot.screenshotHeight ?? null,
+            snapshot.screenshotWidth ?? null,
             snapshot.updatedAt,
           ],
         );
@@ -238,6 +255,7 @@ export class PostgresCaseCaptureRepository
 
 function mapCaseCapture(row: CaseCaptureRow): CaseCaptureSnapshot {
   return {
+    captureType: row.capture_type,
     caseId: row.case_id,
     id: row.id,
     requestedAt: toIsoString(row.requested_at),
@@ -250,6 +268,9 @@ function mapCaseCapture(row: CaseCaptureRow): CaseCaptureSnapshot {
     ...(row.captured_at
       ? { capturedAt: toIsoString(row.captured_at) }
       : {}),
+    ...(row.browser_renderer
+      ? { browserRenderer: row.browser_renderer }
+      : {}),
     ...(row.completed_at
       ? { completedAt: toIsoString(row.completed_at) }
       : {}),
@@ -260,6 +281,12 @@ function mapCaseCapture(row: CaseCaptureRow): CaseCaptureSnapshot {
     ...(row.http_status !== null ? { httpStatus: row.http_status } : {}),
     ...(row.object_key ? { objectKey: row.object_key } : {}),
     ...(row.sha256 ? { sha256: row.sha256 } : {}),
+    ...(row.screenshot_height !== null
+      ? { screenshotHeight: row.screenshot_height }
+      : {}),
+    ...(row.screenshot_width !== null
+      ? { screenshotWidth: row.screenshot_width }
+      : {}),
     ...(row.size_bytes !== null ? { sizeBytes: Number(row.size_bytes) } : {}),
   };
 }

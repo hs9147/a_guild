@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 
 import {
   CopyObjectCommand,
+  GetObjectCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -70,6 +71,63 @@ describe("S3VaultObjectStore", () => {
       Key: "quarantine/workspace/work/file-1",
       ServerSideEncryption: "aws:kms",
     });
+  });
+
+  it("creates a short-lived attachment download without exposing its object key", async () => {
+    let capturedCommand: GetObjectCommand | undefined;
+    let capturedExpiry = 0;
+    const signer = (async (
+      _client: S3Client,
+      command: GetObjectCommand,
+      options: { expiresIn?: number },
+    ) => {
+      capturedCommand = command;
+      capturedExpiry = options.expiresIn ?? 0;
+      return "https://vault.example.test/signed-download";
+    }) as typeof getSignedUrl;
+    const store = new S3VaultObjectStore("case-evidence-vault", {
+      client: new S3Client({
+        credentials: {
+          accessKeyId: "test",
+          secretAccessKey: "test",
+        },
+        region: "ap-northeast-2",
+      }),
+      expectedBucketOwner: "123456789012",
+      signer,
+    });
+    const expiresAt = new Date(Date.now() + 5 * 60_000).toISOString();
+
+    const target = await store.createDownloadTarget({
+      contentType: "image/png",
+      expiresAt,
+      fileId: "attachment-1",
+      fileName: "제출 증거.png",
+      objectKey: "case-evidence/workspace/case/attachment/sha256",
+    });
+
+    expect(target).toEqual({
+      expiresAt,
+      headers: {},
+      method: "GET",
+      url: "https://vault.example.test/signed-download",
+    });
+    expect(target).not.toHaveProperty("objectKey");
+    expect(capturedExpiry).toBeGreaterThan(0);
+    expect(capturedExpiry).toBeLessThanOrEqual(300);
+    expect(capturedCommand).toBeInstanceOf(GetObjectCommand);
+    expect(capturedCommand?.input).toMatchObject({
+      Bucket: "case-evidence-vault",
+      ExpectedBucketOwner: "123456789012",
+      Key: "case-evidence/workspace/case/attachment/sha256",
+      ResponseContentType: "image/png",
+    });
+    expect(capturedCommand?.input.ResponseContentDisposition).toContain(
+      "attachment;",
+    );
+    expect(capturedCommand?.input.ResponseContentDisposition).toContain(
+      "filename*=UTF-8''",
+    );
   });
 
   it("streams the stored bytes to calculate the authoritative SHA-256", async () => {

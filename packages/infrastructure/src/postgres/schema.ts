@@ -41,6 +41,25 @@ export const CASE_RESPONSE_DELIVERIES_MIGRATION_ID =
 export const WORK_PROVENANCE_MIGRATION_ID = "030_work_provenance";
 export const WORK_PROVENANCE_REVISION_GUARD_MIGRATION_ID =
   "031_work_provenance_revision_guard";
+export const LICENSE_TEMPLATES_MIGRATION_ID = "032_license_templates";
+export const NOTIFICATIONS_MIGRATION_ID = "033_notifications";
+export const LICENSE_RENEWALS_MIGRATION_ID = "034_license_renewals";
+export const LICENSE_ACCEPTANCE_SESSIONS_MIGRATION_ID =
+  "035_license_acceptance_sessions";
+export const MONITORING_PROVIDER_BILLING_CORRECTIONS_MIGRATION_ID =
+  "036_monitoring_provider_billing_corrections";
+export const CASE_CAPTURE_TYPES_MIGRATION_ID =
+  "037_case_capture_types";
+export const MONITORING_PROVIDER_BILLING_IMPORTS_MIGRATION_ID =
+  "038_monitoring_provider_billing_imports";
+export const WORKSPACE_DELETION_BILLING_SOURCES_MIGRATION_ID =
+  "039_workspace_deletion_billing_sources";
+export const MONITORING_PROVIDER_BILLING_FETCH_TARGETS_MIGRATION_ID =
+  "040_monitoring_provider_billing_fetch_targets";
+export const MONITORING_PROVIDER_BILLING_IMPORT_COUNT_GUARD_FIX_MIGRATION_ID =
+  "041_monitoring_provider_billing_import_count_guard_fix";
+export const LICENSE_SIGNATURE_ENVELOPES_MIGRATION_ID =
+  "042_license_signature_envelopes";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -936,7 +955,7 @@ CREATE TABLE IF NOT EXISTS monitoring_runs (
   ),
   started_at timestamptz NOT NULL,
   finished_at timestamptz,
-  updated_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= started_at),
   UNIQUE (workspace_id, id),
   UNIQUE (
     workspace_id,
@@ -1107,7 +1126,7 @@ CREATE TABLE IF NOT EXISTS monitoring_provider_calls (
   ),
   started_at timestamptz NOT NULL,
   finished_at timestamptz,
-  updated_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= started_at),
   UNIQUE (workspace_id, id),
   FOREIGN KEY (workspace_id, work_id)
     REFERENCES works (workspace_id, id)
@@ -1177,6 +1196,7 @@ ALTER TABLE monitoring_provider_calls
       unit_price_micros >= 0
     )
   );
+
 `;
 
 export const MONITORING_PROVIDER_BILLING_SQL = `
@@ -2585,4 +2605,1508 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+`;
+
+export const LICENSE_TEMPLATES_SQL = `
+CREATE TABLE IF NOT EXISTS license_templates (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+  description text CHECK (
+    description IS NULL OR char_length(description) BETWEEN 1 AND 2000
+  ),
+  default_validity_days integer NOT NULL CHECK (
+    default_validity_days BETWEEN 1 AND 3650
+  ),
+  domains jsonb NOT NULL CHECK (
+    jsonb_typeof(domains) = 'array' AND jsonb_array_length(domains) <= 100
+  ),
+  terms jsonb NOT NULL CHECK (jsonb_typeof(terms) = 'object'),
+  current_revision_number integer NOT NULL CHECK (
+    current_revision_number > 0
+  ),
+  created_by_subject text NOT NULL CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  updated_by_subject text NOT NULL CHECK (
+    char_length(updated_by_subject) BETWEEN 1 AND 500
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  CHECK (updated_at >= created_at)
+);
+
+CREATE TABLE IF NOT EXISTS license_template_revisions (
+  workspace_id text NOT NULL,
+  template_id text NOT NULL,
+  revision_number integer NOT NULL CHECK (revision_number > 0),
+  name text NOT NULL CHECK (char_length(name) BETWEEN 1 AND 200),
+  description text CHECK (
+    description IS NULL OR char_length(description) BETWEEN 1 AND 2000
+  ),
+  default_validity_days integer NOT NULL CHECK (
+    default_validity_days BETWEEN 1 AND 3650
+  ),
+  domains jsonb NOT NULL CHECK (
+    jsonb_typeof(domains) = 'array' AND jsonb_array_length(domains) <= 100
+  ),
+  terms jsonb NOT NULL CHECK (jsonb_typeof(terms) = 'object'),
+  changed_by_subject text NOT NULL CHECK (
+    char_length(changed_by_subject) BETWEEN 1 AND 500
+  ),
+  changed_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, template_id, revision_number),
+  FOREIGN KEY (workspace_id, template_id)
+    REFERENCES license_templates (workspace_id, id)
+    ON DELETE CASCADE
+);
+
+ALTER TABLE licenses
+  ADD COLUMN IF NOT EXISTS template_id text,
+  ADD COLUMN IF NOT EXISTS template_revision_number integer;
+ALTER TABLE licenses
+  DROP CONSTRAINT IF EXISTS licenses_template_origin_check,
+  DROP CONSTRAINT IF EXISTS licenses_template_revision_fk;
+ALTER TABLE licenses
+  ADD CONSTRAINT licenses_template_origin_check CHECK (
+    (template_id IS NULL AND template_revision_number IS NULL) OR
+    (template_id IS NOT NULL AND template_revision_number > 0)
+  ),
+  ADD CONSTRAINT licenses_template_revision_fk
+    FOREIGN KEY (workspace_id, template_id, template_revision_number)
+    REFERENCES license_template_revisions (
+      workspace_id, template_id, revision_number
+    )
+    ON DELETE RESTRICT;
+
+CREATE OR REPLACE FUNCTION prevent_license_template_origin_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.template_id IS DISTINCT FROM NEW.template_id OR
+     OLD.template_revision_number IS DISTINCT FROM NEW.template_revision_number THEN
+    RAISE EXCEPTION 'license template origin is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_template_origin_immutable
+BEFORE UPDATE OF template_id, template_revision_number ON licenses
+FOR EACH ROW EXECUTE FUNCTION prevent_license_template_origin_update();
+
+CREATE INDEX IF NOT EXISTS license_templates_workspace_updated_idx
+  ON license_templates (workspace_id, updated_at DESC, id DESC);
+
+ALTER TABLE license_templates ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_templates FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_templates_workspace_isolation
+  ON license_templates
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+ALTER TABLE license_template_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_template_revisions FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_template_revisions_workspace_isolation
+  ON license_template_revisions
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION enforce_license_template_transition()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  content_changed boolean;
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'license template creation provenance is immutable';
+  END IF;
+  content_changed :=
+    OLD.name IS DISTINCT FROM NEW.name OR
+    OLD.description IS DISTINCT FROM NEW.description OR
+    OLD.default_validity_days IS DISTINCT FROM NEW.default_validity_days OR
+    OLD.domains IS DISTINCT FROM NEW.domains OR
+    OLD.terms IS DISTINCT FROM NEW.terms;
+  IF content_changed AND
+     NEW.current_revision_number <> OLD.current_revision_number + 1 THEN
+    RAISE EXCEPTION 'license template change requires the next revision';
+  END IF;
+  IF NOT content_changed AND
+     NEW.current_revision_number <> OLD.current_revision_number THEN
+    RAISE EXCEPTION 'license template revision cannot advance without changes';
+  END IF;
+  IF content_changed AND NOT EXISTS (
+    SELECT 1 FROM license_template_revisions revision
+    WHERE revision.workspace_id = NEW.workspace_id
+      AND revision.template_id = NEW.id
+      AND revision.revision_number = NEW.current_revision_number
+      AND revision.name IS NOT DISTINCT FROM NEW.name
+      AND revision.description IS NOT DISTINCT FROM NEW.description
+      AND revision.default_validity_days = NEW.default_validity_days
+      AND revision.domains IS NOT DISTINCT FROM NEW.domains
+      AND revision.terms IS NOT DISTINCT FROM NEW.terms
+  ) THEN
+    RAISE EXCEPTION 'license template revision snapshot is missing';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER license_template_transition
+BEFORE UPDATE ON license_templates
+FOR EACH ROW EXECUTE FUNCTION enforce_license_template_transition();
+
+CREATE OR REPLACE FUNCTION prevent_license_template_revision_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'license template revision is immutable';
+END;
+$$;
+CREATE TRIGGER license_template_revision_immutable
+BEFORE UPDATE ON license_template_revisions
+FOR EACH ROW EXECUTE FUNCTION prevent_license_template_revision_update();
+
+ALTER TABLE outbox_events
+  DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events
+  ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+    aggregate_type IN (
+      'work', 'detection', 'case', 'case_capture',
+      'case_evidence_attachment', 'case_response',
+      'case_response_delivery', 'vault_file', 'license',
+      'license_document', 'license_template', 'evidence_package',
+      'workspace_deletion'
+    )
+  );
+`;
+
+export const NOTIFICATIONS_SQL = `
+CREATE TABLE IF NOT EXISTS notification_preferences (
+  workspace_id text NOT NULL,
+  subject text NOT NULL CHECK (char_length(subject) BETWEEN 1 AND 500),
+  email text CHECK (
+    email IS NULL OR char_length(email) BETWEEN 3 AND 320
+  ),
+  license_expiry_in_app boolean NOT NULL DEFAULT true,
+  license_expiry_email boolean NOT NULL DEFAULT false,
+  license_expiry_lead_days integer NOT NULL DEFAULT 14 CHECK (
+    license_expiry_lead_days BETWEEN 1 AND 90
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, subject),
+  CHECK (NOT license_expiry_email OR email IS NOT NULL),
+  CHECK (updated_at >= created_at)
+);
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  recipient_subject text NOT NULL CHECK (
+    char_length(recipient_subject) BETWEEN 1 AND 500
+  ),
+  type text NOT NULL CHECK (type IN ('license_expiring')),
+  license_id text NOT NULL,
+  title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 300),
+  body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 4000),
+  dedupe_key text NOT NULL CHECK (char_length(dedupe_key) BETWEEN 1 AND 700),
+  valid_until timestamptz NOT NULL,
+  occurred_at timestamptz NOT NULL,
+  read_at timestamptz,
+  created_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, dedupe_key),
+  FOREIGN KEY (workspace_id, license_id)
+    REFERENCES licenses (workspace_id, id)
+    ON DELETE CASCADE,
+  CHECK (read_at IS NULL OR read_at >= created_at)
+);
+
+CREATE TABLE IF NOT EXISTS notification_deliveries (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  notification_id text NOT NULL,
+  channel text NOT NULL CHECK (channel IN ('in_app', 'email')),
+  recipient_address text CHECK (
+    recipient_address IS NULL OR char_length(recipient_address) BETWEEN 3 AND 320
+  ),
+  provider text CHECK (
+    provider IS NULL OR char_length(provider) BETWEEN 1 AND 100
+  ),
+  provider_message_id text CHECK (
+    provider_message_id IS NULL OR char_length(provider_message_id) BETWEEN 1 AND 500
+  ),
+  status text NOT NULL CHECK (status IN ('pending', 'sent', 'failed')),
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  available_at timestamptz NOT NULL,
+  claimed_by text,
+  claimed_until timestamptz,
+  sent_at timestamptz,
+  last_error text CHECK (
+    last_error IS NULL OR char_length(last_error) BETWEEN 1 AND 2000
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, notification_id, channel),
+  FOREIGN KEY (workspace_id, notification_id)
+    REFERENCES notifications (workspace_id, id)
+    ON DELETE CASCADE,
+  CHECK (
+    (channel = 'in_app' AND recipient_address IS NULL AND status = 'sent') OR
+    (channel = 'email' AND recipient_address IS NOT NULL)
+  ),
+  CHECK (
+    (status = 'sent' AND sent_at IS NOT NULL AND provider IS NOT NULL) OR
+    (status <> 'sent' AND sent_at IS NULL)
+  ),
+  CHECK (sent_at IS NULL OR sent_at >= created_at),
+  CHECK (
+    (claimed_by IS NULL AND claimed_until IS NULL) OR
+    (claimed_by IS NOT NULL AND claimed_until IS NOT NULL)
+  ),
+  CHECK (updated_at >= created_at)
+);
+
+CREATE INDEX IF NOT EXISTS notifications_recipient_occurred_idx
+  ON notifications (
+    workspace_id, recipient_subject, occurred_at DESC, id DESC
+  );
+CREATE INDEX IF NOT EXISTS notifications_license_expiry_idx
+  ON notifications (workspace_id, license_id, type, valid_until);
+CREATE INDEX IF NOT EXISTS notification_deliveries_due_idx
+  ON notification_deliveries (
+    workspace_id, status, available_at, created_at, id
+  ) WHERE channel = 'email' AND status IN ('pending', 'failed');
+
+ALTER TABLE notification_preferences ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notification_preferences FORCE ROW LEVEL SECURITY;
+CREATE POLICY notification_preferences_workspace_isolation
+  ON notification_preferences
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+ALTER TABLE notifications ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notifications FORCE ROW LEVEL SECURITY;
+CREATE POLICY notifications_workspace_isolation
+  ON notifications
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+ALTER TABLE notification_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE notification_deliveries FORCE ROW LEVEL SECURITY;
+CREATE POLICY notification_deliveries_workspace_isolation
+  ON notification_deliveries
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION enforce_notification_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.recipient_subject IS DISTINCT FROM NEW.recipient_subject OR
+     OLD.type IS DISTINCT FROM NEW.type OR
+     OLD.license_id IS DISTINCT FROM NEW.license_id OR
+     OLD.title IS DISTINCT FROM NEW.title OR
+     OLD.body IS DISTINCT FROM NEW.body OR
+     OLD.dedupe_key IS DISTINCT FROM NEW.dedupe_key OR
+     OLD.valid_until IS DISTINCT FROM NEW.valid_until OR
+     OLD.occurred_at IS DISTINCT FROM NEW.occurred_at OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'notification content is immutable';
+  END IF;
+  IF OLD.read_at IS NOT NULL AND OLD.read_at IS DISTINCT FROM NEW.read_at THEN
+    RAISE EXCEPTION 'notification read timestamp is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER notification_transition
+BEFORE UPDATE ON notifications
+FOR EACH ROW EXECUTE FUNCTION enforce_notification_transition();
+
+CREATE OR REPLACE FUNCTION enforce_notification_delivery_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.notification_id IS DISTINCT FROM NEW.notification_id OR
+     OLD.channel IS DISTINCT FROM NEW.channel OR
+     OLD.recipient_address IS DISTINCT FROM NEW.recipient_address OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'notification delivery identity is immutable';
+  END IF;
+  IF NEW.attempts < OLD.attempts THEN
+    RAISE EXCEPTION 'notification delivery attempts cannot decrease';
+  END IF;
+  IF OLD.status = 'sent' AND (
+     OLD.provider IS DISTINCT FROM NEW.provider OR
+     OLD.provider_message_id IS DISTINCT FROM NEW.provider_message_id OR
+     OLD.status IS DISTINCT FROM NEW.status OR
+     OLD.attempts IS DISTINCT FROM NEW.attempts OR
+     OLD.available_at IS DISTINCT FROM NEW.available_at OR
+     OLD.claimed_by IS DISTINCT FROM NEW.claimed_by OR
+     OLD.claimed_until IS DISTINCT FROM NEW.claimed_until OR
+     OLD.sent_at IS DISTINCT FROM NEW.sent_at OR
+     OLD.last_error IS DISTINCT FROM NEW.last_error OR
+     OLD.updated_at IS DISTINCT FROM NEW.updated_at
+  ) THEN
+    RAISE EXCEPTION 'sent notification delivery is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER notification_delivery_transition
+BEFORE UPDATE ON notification_deliveries
+FOR EACH ROW EXECUTE FUNCTION enforce_notification_delivery_transition();
+
+ALTER TABLE outbox_events
+  DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events
+  ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+    aggregate_type IN (
+      'work', 'detection', 'case', 'case_capture',
+      'case_evidence_attachment', 'case_response',
+      'case_response_delivery', 'vault_file', 'license',
+      'license_document', 'license_template', 'notification',
+      'evidence_package', 'workspace_deletion'
+    )
+  );
+`;
+
+export const LICENSE_RENEWALS_SQL = `
+ALTER TABLE licenses
+  ADD COLUMN IF NOT EXISTS renewed_from_license_id text,
+  ADD COLUMN IF NOT EXISTS renewal_root_license_id text;
+
+UPDATE licenses
+SET renewal_root_license_id = id
+WHERE renewal_root_license_id IS NULL;
+
+ALTER TABLE licenses
+  ALTER COLUMN renewal_root_license_id SET NOT NULL,
+  DROP CONSTRAINT IF EXISTS licenses_renewed_from_fk,
+  DROP CONSTRAINT IF EXISTS licenses_renewal_root_fk,
+  DROP CONSTRAINT IF EXISTS licenses_renewal_shape_check,
+  DROP CONSTRAINT IF EXISTS licenses_renewal_revision_unique;
+ALTER TABLE licenses
+  ADD CONSTRAINT licenses_renewed_from_fk
+    FOREIGN KEY (workspace_id, renewed_from_license_id)
+    REFERENCES licenses (workspace_id, id)
+    ON DELETE CASCADE,
+  ADD CONSTRAINT licenses_renewal_root_fk
+    FOREIGN KEY (workspace_id, renewal_root_license_id)
+    REFERENCES licenses (workspace_id, id)
+    ON DELETE CASCADE,
+  ADD CONSTRAINT licenses_renewal_shape_check CHECK (
+    (revision_number = 1 AND renewed_from_license_id IS NULL
+      AND renewal_root_license_id = id) OR
+    (revision_number > 1 AND renewed_from_license_id IS NOT NULL)
+  ),
+  ADD CONSTRAINT licenses_renewal_revision_unique UNIQUE (
+    workspace_id, renewal_root_license_id, revision_number
+  );
+
+CREATE INDEX IF NOT EXISTS licenses_renewal_chain_idx
+  ON licenses (workspace_id, renewal_root_license_id, revision_number);
+
+CREATE OR REPLACE FUNCTION enforce_license_renewal_insert()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  predecessor_root text;
+  predecessor_revision integer;
+  predecessor_work text;
+BEGIN
+  IF NEW.revision_number = 1 THEN RETURN NEW; END IF;
+  SELECT renewal_root_license_id, revision_number, work_id
+  INTO predecessor_root, predecessor_revision, predecessor_work
+  FROM licenses
+  WHERE workspace_id = NEW.workspace_id
+    AND id = NEW.renewed_from_license_id;
+  IF predecessor_root IS NULL OR
+     predecessor_root IS DISTINCT FROM NEW.renewal_root_license_id OR
+     predecessor_revision + 1 <> NEW.revision_number OR
+     predecessor_work IS DISTINCT FROM NEW.work_id THEN
+    RAISE EXCEPTION 'license renewal predecessor is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_renewal_insert
+BEFORE INSERT ON licenses
+FOR EACH ROW EXECUTE FUNCTION enforce_license_renewal_insert();
+
+CREATE OR REPLACE FUNCTION prevent_license_renewal_identity_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.renewed_from_license_id IS DISTINCT FROM NEW.renewed_from_license_id OR
+     OLD.renewal_root_license_id IS DISTINCT FROM NEW.renewal_root_license_id OR
+     OLD.revision_number IS DISTINCT FROM NEW.revision_number THEN
+    RAISE EXCEPTION 'license renewal identity is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_renewal_identity_immutable
+BEFORE UPDATE OF renewed_from_license_id, renewal_root_license_id,
+  revision_number ON licenses
+FOR EACH ROW EXECUTE FUNCTION prevent_license_renewal_identity_update();
+`;
+
+export const LICENSE_ACCEPTANCE_SESSIONS_SQL = `
+CREATE TABLE IF NOT EXISTS license_acceptance_sessions (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  license_id text NOT NULL,
+  license_revision_number integer NOT NULL CHECK (license_revision_number > 0),
+  buyer_email text NOT NULL CHECK (char_length(buyer_email) BETWEEN 3 AND 320),
+  token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  license_snapshot jsonb NOT NULL CHECK (jsonb_typeof(license_snapshot) = 'object'),
+  license_snapshot_sha256 text NOT NULL CHECK (
+    license_snapshot_sha256 ~ '^[0-9a-f]{64}$'
+  ),
+  work_title text NOT NULL CHECK (char_length(work_title) BETWEEN 1 AND 200),
+  consent_version text NOT NULL CHECK (
+    consent_version = 'artist-guild-license-clickwrap-v1'
+  ),
+  consent_text text NOT NULL CHECK (char_length(consent_text) BETWEEN 1 AND 2000),
+  signature_method text NOT NULL CHECK (signature_method = 'clickwrap'),
+  status text NOT NULL CHECK (
+    status IN ('pending', 'accepted', 'cancelled', 'expired')
+  ),
+  expires_at timestamptz NOT NULL,
+  acceptance_evidence_sha256 text CHECK (
+    acceptance_evidence_sha256 IS NULL OR
+    acceptance_evidence_sha256 ~ '^[0-9a-f]{64}$'
+  ),
+  accepted_at timestamptz,
+  accepted_by_name text CHECK (
+    accepted_by_name IS NULL OR char_length(accepted_by_name) BETWEEN 1 AND 200
+  ),
+  accepted_by_email text CHECK (
+    accepted_by_email IS NULL OR char_length(accepted_by_email) BETWEEN 3 AND 320
+  ),
+  accepted_client_ip text CHECK (
+    accepted_client_ip IS NULL OR char_length(accepted_client_ip) BETWEEN 1 AND 64
+  ),
+  accepted_user_agent text CHECK (
+    accepted_user_agent IS NULL OR char_length(accepted_user_agent) BETWEEN 1 AND 500
+  ),
+  created_by_subject text NOT NULL CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  FOREIGN KEY (workspace_id, license_id)
+    REFERENCES licenses (workspace_id, id)
+    ON DELETE CASCADE,
+  CHECK (expires_at > created_at),
+  CHECK (updated_at >= created_at),
+  CHECK ((license_snapshot->>'id') = license_id),
+  CHECK ((license_snapshot->>'workspaceId') = workspace_id),
+  CHECK ((license_snapshot->>'revisionNumber')::integer = license_revision_number),
+  CHECK ((license_snapshot->>'status') = 'issued'),
+  CHECK ((license_snapshot->>'buyerEmail') = buyer_email),
+  CHECK (
+    (status = 'accepted' AND acceptance_evidence_sha256 IS NOT NULL AND
+      accepted_at IS NOT NULL AND accepted_at >= created_at AND
+      accepted_at < expires_at AND accepted_by_name IS NOT NULL AND
+      accepted_by_email = buyer_email AND accepted_client_ip IS NOT NULL AND
+      accepted_user_agent IS NOT NULL) OR
+    (status <> 'accepted' AND acceptance_evidence_sha256 IS NULL AND
+      accepted_at IS NULL AND accepted_by_name IS NULL AND
+      accepted_by_email IS NULL AND accepted_client_ip IS NULL AND
+      accepted_user_agent IS NULL)
+  )
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS license_acceptance_sessions_active_idx
+  ON license_acceptance_sessions (
+    workspace_id, license_id, license_revision_number
+  ) WHERE status = 'pending';
+CREATE INDEX IF NOT EXISTS license_acceptance_sessions_license_created_idx
+  ON license_acceptance_sessions (
+    workspace_id, license_id, created_at DESC, id DESC
+  );
+
+ALTER TABLE license_acceptance_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_acceptance_sessions FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_acceptance_sessions_workspace_isolation
+  ON license_acceptance_sessions
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION enforce_license_acceptance_session_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.license_id IS DISTINCT FROM NEW.license_id OR
+     OLD.license_revision_number IS DISTINCT FROM NEW.license_revision_number OR
+     OLD.buyer_email IS DISTINCT FROM NEW.buyer_email OR
+     OLD.token_hash IS DISTINCT FROM NEW.token_hash OR
+     OLD.license_snapshot IS DISTINCT FROM NEW.license_snapshot OR
+     OLD.license_snapshot_sha256 IS DISTINCT FROM NEW.license_snapshot_sha256 OR
+     OLD.work_title IS DISTINCT FROM NEW.work_title OR
+     OLD.consent_version IS DISTINCT FROM NEW.consent_version OR
+     OLD.consent_text IS DISTINCT FROM NEW.consent_text OR
+     OLD.signature_method IS DISTINCT FROM NEW.signature_method OR
+     OLD.expires_at IS DISTINCT FROM NEW.expires_at OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'license acceptance session identity is immutable';
+  END IF;
+  IF OLD.status <> 'pending' AND OLD IS DISTINCT FROM NEW THEN
+    RAISE EXCEPTION 'terminal license acceptance session is immutable';
+  END IF;
+  IF OLD.status = 'pending' AND NEW.status NOT IN ('accepted', 'cancelled', 'expired') THEN
+    RAISE EXCEPTION 'license acceptance session transition is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_acceptance_session_transition
+BEFORE UPDATE ON license_acceptance_sessions
+FOR EACH ROW EXECUTE FUNCTION enforce_license_acceptance_session_transition();
+`;
+
+export const MONITORING_PROVIDER_BILLING_CORRECTIONS_SQL = `
+ALTER TABLE monitoring_provider_calls
+  ADD COLUMN provider_request_id text,
+  ADD CONSTRAINT monitoring_provider_calls_request_id_check CHECK (
+    provider_request_id IS NULL OR
+    char_length(provider_request_id) BETWEEN 1 AND 500
+  );
+
+CREATE INDEX monitoring_provider_calls_request_id_idx
+  ON monitoring_provider_calls (
+    workspace_id, provider, provider_request_id
+  )
+  WHERE provider_request_id IS NOT NULL;
+
+ALTER TABLE monitoring_provider_billing_records
+  ADD COLUMN revision_number integer,
+  ADD COLUMN supersedes_billing_record_id text,
+  ADD COLUMN correction_reason text,
+  ADD COLUMN idempotency_key text;
+
+UPDATE monitoring_provider_billing_records
+SET revision_number = 1
+WHERE revision_number IS NULL;
+
+ALTER TABLE monitoring_provider_billing_records
+  ALTER COLUMN revision_number SET NOT NULL,
+  DROP CONSTRAINT IF EXISTS
+    monitoring_provider_billing_records_workspace_id_monitoring_provider_call_id_key,
+  DROP CONSTRAINT IF EXISTS
+    monitoring_provider_billing_r_workspace_id_monitoring_provi_key,
+  ADD CONSTRAINT monitoring_provider_billing_revision_check CHECK (
+    revision_number >= 1
+  ),
+  ADD CONSTRAINT monitoring_provider_billing_correction_shape_check CHECK (
+    (
+      revision_number = 1 AND
+      supersedes_billing_record_id IS NULL AND
+      correction_reason IS NULL AND
+      idempotency_key IS NULL
+    ) OR (
+      revision_number > 1 AND
+      supersedes_billing_record_id IS NOT NULL AND
+      correction_reason IS NOT NULL AND
+      char_length(correction_reason) BETWEEN 1 AND 2000 AND
+      idempotency_key IS NOT NULL AND
+      char_length(idempotency_key) BETWEEN 1 AND 200
+    )
+  ),
+  ADD CONSTRAINT monitoring_provider_billing_supersedes_fk
+    FOREIGN KEY (workspace_id, supersedes_billing_record_id)
+    REFERENCES monitoring_provider_billing_records (workspace_id, id)
+    ON DELETE RESTRICT,
+  ADD CONSTRAINT monitoring_provider_billing_revision_unique UNIQUE (
+    workspace_id, monitoring_provider_call_id, revision_number
+  ),
+  ADD CONSTRAINT monitoring_provider_billing_idempotency_unique UNIQUE (
+    workspace_id, monitoring_provider_call_id, idempotency_key
+  );
+
+CREATE INDEX monitoring_provider_billing_latest_idx
+  ON monitoring_provider_billing_records (
+    workspace_id, monitoring_provider_call_id, revision_number DESC
+  );
+
+CREATE OR REPLACE FUNCTION enforce_monitoring_provider_billing_insert()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  latest_id text;
+  latest_revision integer;
+BEGIN
+  SELECT id, revision_number
+  INTO latest_id, latest_revision
+  FROM monitoring_provider_billing_records
+  WHERE workspace_id = NEW.workspace_id
+    AND monitoring_provider_call_id = NEW.monitoring_provider_call_id
+  ORDER BY revision_number DESC
+  LIMIT 1;
+
+  IF NEW.revision_number = 1 THEN
+    IF latest_id IS NOT NULL THEN
+      RAISE EXCEPTION 'initial provider billing record already exists';
+    END IF;
+  ELSIF latest_id IS NULL OR
+        NEW.supersedes_billing_record_id IS DISTINCT FROM latest_id OR
+        NEW.revision_number <> latest_revision + 1 THEN
+    RAISE EXCEPTION 'provider billing correction chain is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_insert_guard
+BEFORE INSERT ON monitoring_provider_billing_records
+FOR EACH ROW EXECUTE FUNCTION enforce_monitoring_provider_billing_insert();
+
+CREATE OR REPLACE FUNCTION prevent_monitoring_provider_billing_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'provider billing records are immutable';
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_immutable
+BEFORE UPDATE ON monitoring_provider_billing_records
+FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_update();
+`;
+
+export const CASE_CAPTURE_TYPES_SQL = `
+ALTER TABLE case_captures
+  ADD COLUMN capture_type text,
+  ADD COLUMN browser_renderer text,
+  ADD COLUMN screenshot_height integer,
+  ADD COLUMN screenshot_width integer;
+
+UPDATE case_captures
+SET capture_type = 'http_snapshot'
+WHERE capture_type IS NULL;
+
+ALTER TABLE case_captures
+  ALTER COLUMN capture_type SET NOT NULL,
+  ADD CONSTRAINT case_captures_type_check CHECK (
+    capture_type IN ('http_snapshot', 'browser_screenshot')
+  ),
+  ADD CONSTRAINT case_captures_browser_shape_check CHECK (
+    (
+      capture_type = 'http_snapshot' AND
+      browser_renderer IS NULL AND
+      screenshot_height IS NULL AND
+      screenshot_width IS NULL
+    ) OR (
+      capture_type = 'browser_screenshot' AND
+      (
+        status = 'captured' AND
+        content_type = 'image/png' AND
+        browser_renderer IS NOT NULL AND
+        char_length(browser_renderer) BETWEEN 1 AND 200 AND
+        screenshot_height > 0 AND
+        screenshot_width > 0
+      )
+    ) OR (
+      capture_type = 'browser_screenshot' AND
+      status IN ('requested', 'failed') AND
+      browser_renderer IS NULL AND
+      screenshot_height IS NULL AND
+      screenshot_width IS NULL
+    )
+  );
+
+CREATE INDEX case_captures_case_type_requested_idx
+  ON case_captures (
+    workspace_id, case_id, capture_type, requested_at DESC, id DESC
+  );
+
+CREATE OR REPLACE FUNCTION enforce_case_capture_transition()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.case_id IS DISTINCT FROM NEW.case_id OR
+     OLD.source_url IS DISTINCT FROM NEW.source_url OR
+     OLD.capture_type IS DISTINCT FROM NEW.capture_type OR
+     OLD.version_number IS DISTINCT FROM NEW.version_number OR
+     OLD.requested_by_subject IS DISTINCT FROM NEW.requested_by_subject OR
+     OLD.requested_at IS DISTINCT FROM NEW.requested_at THEN
+    RAISE EXCEPTION 'case capture request metadata is immutable';
+  END IF;
+
+  IF OLD.status <> 'requested' OR NEW.status NOT IN ('captured', 'failed') THEN
+    RAISE EXCEPTION 'case capture terminal record is immutable';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+`;
+
+export const MONITORING_PROVIDER_BILLING_IMPORTS_SQL = `
+CREATE TABLE monitoring_provider_billing_imports (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  source_reference text NOT NULL CHECK (
+    char_length(source_reference) BETWEEN 1 AND 500
+  ),
+  source_sha256 text NOT NULL CHECK (source_sha256 ~ '^[a-f0-9]{64}$'),
+  normalized_sha256 text NOT NULL CHECK (
+    normalized_sha256 ~ '^[a-f0-9]{64}$'
+  ),
+  period_started_at timestamptz NOT NULL,
+  period_ended_at timestamptz NOT NULL,
+  row_count integer NOT NULL CHECK (row_count BETWEEN 1 AND 1000),
+  matched_row_count integer NOT NULL CHECK (matched_row_count >= 0),
+  ambiguous_row_count integer NOT NULL CHECK (ambiguous_row_count >= 0),
+  unmatched_row_count integer NOT NULL CHECK (unmatched_row_count >= 0),
+  imported_by_subject text NOT NULL CHECK (
+    char_length(imported_by_subject) BETWEEN 1 AND 500
+  ),
+  imported_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, provider, source_sha256),
+  CONSTRAINT monitoring_provider_billing_import_period_check CHECK (
+    period_started_at <= period_ended_at
+  ),
+  CONSTRAINT monitoring_provider_billing_import_counts_check CHECK (
+    row_count = matched_row_count + ambiguous_row_count + unmatched_row_count
+  )
+);
+
+CREATE TABLE monitoring_provider_billing_import_rows (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  import_id text NOT NULL,
+  row_number integer NOT NULL CHECK (row_number BETWEEN 1 AND 1000),
+  provider_request_id text CHECK (
+    provider_request_id IS NULL OR
+    char_length(provider_request_id) BETWEEN 1 AND 500
+  ),
+  provider_reference text NOT NULL CHECK (
+    char_length(provider_reference) BETWEEN 1 AND 500
+  ),
+  billable_units integer NOT NULL CHECK (billable_units >= 0),
+  amount_micros numeric(30, 0) NOT NULL CHECK (amount_micros >= 0),
+  currency text NOT NULL CHECK (currency ~ '^[A-Z]{3}$'),
+  usage_started_at timestamptz,
+  usage_ended_at timestamptz,
+  match_status text NOT NULL CHECK (
+    match_status IN ('matched', 'ambiguous', 'unmatched')
+  ),
+  match_reason text NOT NULL CHECK (
+    match_reason IN (
+      'exact_request_id',
+      'duplicate_export_request_id',
+      'missing_request_id',
+      'no_matching_call',
+      'multiple_matching_calls'
+    )
+  ),
+  candidate_call_count integer NOT NULL CHECK (candidate_call_count >= 0),
+  matched_call_id text,
+  existing_billing_record_id text,
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, import_id, row_number),
+  FOREIGN KEY (workspace_id, import_id)
+    REFERENCES monitoring_provider_billing_imports (workspace_id, id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (workspace_id, matched_call_id)
+    REFERENCES monitoring_provider_calls (workspace_id, id)
+    ON DELETE RESTRICT,
+  FOREIGN KEY (workspace_id, existing_billing_record_id)
+    REFERENCES monitoring_provider_billing_records (workspace_id, id)
+    ON DELETE RESTRICT,
+  CONSTRAINT monitoring_provider_billing_import_row_usage_check CHECK (
+    (
+      usage_started_at IS NULL AND usage_ended_at IS NULL
+    ) OR (
+      usage_started_at IS NOT NULL AND
+      usage_ended_at IS NOT NULL AND
+      usage_started_at <= usage_ended_at
+    )
+  ),
+  CONSTRAINT monitoring_provider_billing_import_row_match_check CHECK (
+    (
+      match_status = 'matched' AND
+      match_reason = 'exact_request_id' AND
+      candidate_call_count = 1 AND
+      matched_call_id IS NOT NULL
+    ) OR (
+      match_status = 'ambiguous' AND
+      match_reason = 'duplicate_export_request_id' AND
+      candidate_call_count >= 0 AND
+      matched_call_id IS NULL AND
+      existing_billing_record_id IS NULL
+    ) OR (
+      match_status = 'ambiguous' AND
+      match_reason = 'multiple_matching_calls' AND
+      candidate_call_count > 1 AND
+      matched_call_id IS NULL AND
+      existing_billing_record_id IS NULL
+    ) OR (
+      match_status = 'unmatched' AND
+      match_reason IN ('missing_request_id', 'no_matching_call') AND
+      candidate_call_count = 0 AND
+      matched_call_id IS NULL AND
+      existing_billing_record_id IS NULL
+    )
+  ),
+  CONSTRAINT monitoring_provider_billing_import_row_request_id_check CHECK (
+    (match_reason = 'missing_request_id' AND provider_request_id IS NULL) OR
+    (match_reason <> 'missing_request_id' AND provider_request_id IS NOT NULL)
+  )
+);
+
+CREATE INDEX monitoring_provider_billing_imports_recent_idx
+  ON monitoring_provider_billing_imports (
+    workspace_id, imported_at DESC, id DESC
+  );
+CREATE INDEX monitoring_provider_billing_import_rows_match_idx
+  ON monitoring_provider_billing_import_rows (
+    workspace_id, import_id, match_status, row_number
+  );
+CREATE INDEX monitoring_provider_billing_import_rows_request_idx
+  ON monitoring_provider_billing_import_rows (
+    workspace_id, provider_request_id
+  )
+  WHERE provider_request_id IS NOT NULL;
+
+ALTER TABLE monitoring_provider_billing_imports ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_imports FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_imports_workspace_isolation
+  ON monitoring_provider_billing_imports
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+ALTER TABLE monitoring_provider_billing_import_rows ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_import_rows FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_import_rows_workspace_isolation
+  ON monitoring_provider_billing_import_rows
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+CREATE FUNCTION prevent_monitoring_provider_billing_import_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'provider billing imports are immutable';
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_imports_immutable
+BEFORE UPDATE ON monitoring_provider_billing_imports
+FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_import_update();
+CREATE TRIGGER monitoring_provider_billing_import_rows_immutable
+BEFORE UPDATE ON monitoring_provider_billing_import_rows
+FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_import_update();
+
+CREATE FUNCTION verify_monitoring_provider_billing_import_counts()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  target_workspace_id text;
+  target_import_id text;
+  expected_row_count integer;
+  expected_matched_count integer;
+  expected_ambiguous_count integer;
+  expected_unmatched_count integer;
+  actual_row_count integer;
+  actual_matched_count integer;
+  actual_ambiguous_count integer;
+  actual_unmatched_count integer;
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    target_workspace_id := OLD.workspace_id;
+    target_import_id := OLD.import_id;
+  ELSE
+    target_workspace_id := NEW.workspace_id;
+    target_import_id := CASE
+      WHEN TG_TABLE_NAME = 'monitoring_provider_billing_imports'
+        THEN NEW.id
+      ELSE NEW.import_id
+    END;
+  END IF;
+
+  SELECT row_count, matched_row_count, ambiguous_row_count, unmatched_row_count
+  INTO expected_row_count, expected_matched_count,
+       expected_ambiguous_count, expected_unmatched_count
+  FROM monitoring_provider_billing_imports
+  WHERE workspace_id = target_workspace_id AND id = target_import_id;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT
+    COUNT(*)::integer,
+    COUNT(*) FILTER (WHERE match_status = 'matched')::integer,
+    COUNT(*) FILTER (WHERE match_status = 'ambiguous')::integer,
+    COUNT(*) FILTER (WHERE match_status = 'unmatched')::integer
+  INTO actual_row_count, actual_matched_count,
+       actual_ambiguous_count, actual_unmatched_count
+  FROM monitoring_provider_billing_import_rows
+  WHERE workspace_id = target_workspace_id AND import_id = target_import_id;
+
+  IF expected_row_count IS DISTINCT FROM actual_row_count OR
+     expected_matched_count IS DISTINCT FROM actual_matched_count OR
+     expected_ambiguous_count IS DISTINCT FROM actual_ambiguous_count OR
+     expected_unmatched_count IS DISTINCT FROM actual_unmatched_count THEN
+    RAISE EXCEPTION 'provider billing import counts do not match rows';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER monitoring_provider_billing_import_counts_guard
+AFTER INSERT ON monitoring_provider_billing_imports
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION verify_monitoring_provider_billing_import_counts();
+CREATE CONSTRAINT TRIGGER monitoring_provider_billing_import_row_counts_guard
+AFTER INSERT OR DELETE ON monitoring_provider_billing_import_rows
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION verify_monitoring_provider_billing_import_counts();
+`;
+
+export const WORKSPACE_DELETION_BILLING_SOURCES_SQL = `
+ALTER TABLE monitoring_provider_billing_imports
+  ADD CONSTRAINT monitoring_provider_billing_import_source_identity_unique
+    UNIQUE (workspace_id, id, source_sha256);
+
+CREATE TABLE monitoring_provider_billing_sources (
+  workspace_id text NOT NULL,
+  import_id text NOT NULL,
+  sha256 text NOT NULL CHECK (sha256 ~ '^[a-f0-9]{64}$'),
+  object_key text NOT NULL UNIQUE CHECK (
+    char_length(object_key) BETWEEN 1 AND 2000
+  ),
+  content_type text NOT NULL CHECK (
+    char_length(content_type) BETWEEN 1 AND 200
+  ),
+  size_bytes bigint NOT NULL CHECK (
+    size_bytes BETWEEN 1 AND 104857600
+  ),
+  archived_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, import_id),
+  FOREIGN KEY (workspace_id, import_id, sha256)
+    REFERENCES monitoring_provider_billing_imports (
+      workspace_id, id, source_sha256
+    )
+    ON DELETE CASCADE
+);
+
+ALTER TABLE monitoring_provider_billing_sources ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_sources FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_sources_workspace_isolation
+  ON monitoring_provider_billing_sources
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+CREATE FUNCTION prevent_monitoring_provider_billing_source_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'provider billing source records are immutable';
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_sources_immutable
+BEFORE UPDATE ON monitoring_provider_billing_sources
+FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_source_update();
+
+ALTER TABLE workspace_deletion_objects
+  DROP CONSTRAINT workspace_deletion_objects_store_kind_check;
+ALTER TABLE workspace_deletion_objects
+  ADD CONSTRAINT workspace_deletion_objects_store_kind_check CHECK (
+    store_kind IN (
+      'vault_source',
+      'vault_public',
+      'case_capture',
+      'case_evidence',
+      'monitoring_billing_source'
+    )
+  );
+`;
+
+export const MONITORING_PROVIDER_BILLING_FETCH_TARGETS_SQL = `
+CREATE TABLE monitoring_provider_billing_fetch_configurations (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  endpoint_url text NOT NULL CHECK (
+    char_length(endpoint_url) BETWEEN 1 AND 2048
+  ),
+  auth_secret_reference text CHECK (
+    auth_secret_reference IS NULL OR
+    char_length(auth_secret_reference) BETWEEN 1 AND 500
+  ),
+  interval_ms bigint NOT NULL CHECK (
+    interval_ms BETWEEN 60000 AND 2678400000
+  ),
+  lookback_ms bigint NOT NULL CHECK (
+    lookback_ms BETWEEN 60000 AND 7776000000
+  ),
+  enabled boolean NOT NULL,
+  created_by_subject text NOT NULL CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  updated_by_subject text NOT NULL CHECK (
+    char_length(updated_by_subject) BETWEEN 1 AND 500
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= created_at),
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, provider),
+  FOREIGN KEY (workspace_id) REFERENCES workspaces (id) ON DELETE CASCADE
+);
+
+CREATE TABLE monitoring_provider_billing_fetch_runs (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  configuration_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  period_started_at timestamptz NOT NULL,
+  period_ended_at timestamptz NOT NULL,
+  status text NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
+  attempt_count integer NOT NULL CHECK (attempt_count > 0),
+  billing_import_id text,
+  error_code text CHECK (
+    error_code IS NULL OR error_code ~ '^[a-z0-9_]{1,100}$'
+  ),
+  last_failure_code text CHECK (
+    last_failure_code IS NULL OR
+    last_failure_code ~ '^[a-z0-9_]{1,100}$'
+  ),
+  last_failed_at timestamptz,
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (
+    workspace_id, configuration_id, period_started_at, period_ended_at
+  ),
+  FOREIGN KEY (workspace_id, configuration_id)
+    REFERENCES monitoring_provider_billing_fetch_configurations (
+      workspace_id, id
+    )
+    ON DELETE CASCADE,
+  FOREIGN KEY (workspace_id, billing_import_id)
+    REFERENCES monitoring_provider_billing_imports (workspace_id, id)
+    ON DELETE RESTRICT,
+  CONSTRAINT monitoring_provider_billing_fetch_run_period_check CHECK (
+    period_started_at <= period_ended_at
+  ),
+  CONSTRAINT monitoring_provider_billing_fetch_run_failure_check CHECK (
+    (last_failure_code IS NULL AND last_failed_at IS NULL) OR
+    (last_failure_code IS NOT NULL AND last_failed_at IS NOT NULL)
+  ),
+  CONSTRAINT monitoring_provider_billing_fetch_run_status_check CHECK (
+    (
+      status = 'running' AND billing_import_id IS NULL AND
+      error_code IS NULL AND finished_at IS NULL
+    ) OR (
+      status = 'succeeded' AND billing_import_id IS NOT NULL AND
+      error_code IS NULL AND finished_at IS NOT NULL AND
+      finished_at >= started_at
+    ) OR (
+      status = 'failed' AND billing_import_id IS NULL AND
+      error_code IS NOT NULL AND finished_at IS NOT NULL AND
+      finished_at >= started_at AND last_failure_code = error_code AND
+      last_failed_at = finished_at
+    )
+  )
+);
+
+CREATE INDEX monitoring_provider_billing_fetch_configurations_enabled_idx
+  ON monitoring_provider_billing_fetch_configurations (
+    workspace_id, updated_at ASC, id ASC
+  )
+  WHERE enabled = true;
+CREATE INDEX monitoring_provider_billing_fetch_runs_recent_idx
+  ON monitoring_provider_billing_fetch_runs (
+    workspace_id, started_at DESC, id DESC
+  );
+
+ALTER TABLE monitoring_provider_billing_fetch_configurations
+  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_fetch_configurations
+  FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_fetch_configurations_isolation
+  ON monitoring_provider_billing_fetch_configurations
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+ALTER TABLE monitoring_provider_billing_fetch_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_fetch_runs FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_fetch_runs_workspace_isolation
+  ON monitoring_provider_billing_fetch_runs
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+CREATE FUNCTION protect_monitoring_provider_billing_fetch_configuration()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR
+     NEW.workspace_id IS DISTINCT FROM OLD.workspace_id OR
+     NEW.provider IS DISTINCT FROM OLD.provider OR
+     NEW.created_by_subject IS DISTINCT FROM OLD.created_by_subject OR
+     NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'provider billing fetch configuration identity is immutable';
+  END IF;
+  IF NEW.updated_at < OLD.updated_at THEN
+    RAISE EXCEPTION 'provider billing fetch configuration time cannot move backward';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_fetch_configuration_guard
+BEFORE UPDATE ON monitoring_provider_billing_fetch_configurations
+FOR EACH ROW EXECUTE FUNCTION protect_monitoring_provider_billing_fetch_configuration();
+
+CREATE FUNCTION protect_monitoring_provider_billing_fetch_run_identity()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR
+     NEW.workspace_id IS DISTINCT FROM OLD.workspace_id OR
+     NEW.configuration_id IS DISTINCT FROM OLD.configuration_id OR
+     NEW.provider IS DISTINCT FROM OLD.provider OR
+     NEW.period_started_at IS DISTINCT FROM OLD.period_started_at OR
+     NEW.period_ended_at IS DISTINCT FROM OLD.period_ended_at THEN
+    RAISE EXCEPTION 'provider billing fetch run identity is immutable';
+  END IF;
+  IF OLD.status = 'succeeded' THEN
+    RAISE EXCEPTION 'provider billing fetch succeeded runs are immutable';
+  END IF;
+  IF (
+    NEW.status = 'running' AND
+    NEW.attempt_count = OLD.attempt_count + 1
+  ) OR (
+    OLD.status = 'running' AND
+    NEW.status IN ('succeeded', 'failed') AND
+    NEW.attempt_count = OLD.attempt_count
+  ) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'provider billing fetch run transition is invalid';
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_fetch_run_identity_guard
+BEFORE UPDATE ON monitoring_provider_billing_fetch_runs
+FOR EACH ROW EXECUTE FUNCTION protect_monitoring_provider_billing_fetch_run_identity();
+`;
+
+export const MONITORING_PROVIDER_BILLING_IMPORT_COUNT_GUARD_FIX_SQL = `
+CREATE OR REPLACE FUNCTION verify_monitoring_provider_billing_import_counts()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  target_workspace_id text;
+  target_import_id text;
+  expected_row_count integer;
+  expected_matched_count integer;
+  expected_ambiguous_count integer;
+  expected_unmatched_count integer;
+  actual_row_count integer;
+  actual_matched_count integer;
+  actual_ambiguous_count integer;
+  actual_unmatched_count integer;
+BEGIN
+  IF TG_TABLE_NAME = 'monitoring_provider_billing_imports' THEN
+    IF TG_OP = 'DELETE' THEN
+      target_workspace_id := OLD.workspace_id;
+      target_import_id := OLD.id;
+    ELSE
+      target_workspace_id := NEW.workspace_id;
+      target_import_id := NEW.id;
+    END IF;
+  ELSE
+    IF TG_OP = 'DELETE' THEN
+      target_workspace_id := OLD.workspace_id;
+      target_import_id := OLD.import_id;
+    ELSE
+      target_workspace_id := NEW.workspace_id;
+      target_import_id := NEW.import_id;
+    END IF;
+  END IF;
+
+  SELECT row_count, matched_row_count, ambiguous_row_count, unmatched_row_count
+  INTO expected_row_count, expected_matched_count,
+       expected_ambiguous_count, expected_unmatched_count
+  FROM monitoring_provider_billing_imports
+  WHERE workspace_id = target_workspace_id AND id = target_import_id;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT
+    COUNT(*)::integer,
+    COUNT(*) FILTER (WHERE match_status = 'matched')::integer,
+    COUNT(*) FILTER (WHERE match_status = 'ambiguous')::integer,
+    COUNT(*) FILTER (WHERE match_status = 'unmatched')::integer
+  INTO actual_row_count, actual_matched_count,
+       actual_ambiguous_count, actual_unmatched_count
+  FROM monitoring_provider_billing_import_rows
+  WHERE workspace_id = target_workspace_id AND import_id = target_import_id;
+
+  IF expected_row_count IS DISTINCT FROM actual_row_count OR
+     expected_matched_count IS DISTINCT FROM actual_matched_count OR
+     expected_ambiguous_count IS DISTINCT FROM actual_ambiguous_count OR
+     expected_unmatched_count IS DISTINCT FROM actual_unmatched_count THEN
+    RAISE EXCEPTION 'provider billing import counts do not match rows';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+`;
+
+export const LICENSE_SIGNATURE_ENVELOPES_SQL = `
+ALTER TABLE license_documents
+  ADD CONSTRAINT license_documents_signature_link_unique UNIQUE (
+    workspace_id, id, license_id, license_revision_number
+  );
+
+CREATE TABLE license_signature_envelopes (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  license_id text NOT NULL,
+  license_revision_number integer NOT NULL CHECK (
+    license_revision_number > 0
+  ),
+  license_document_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  provider_envelope_id text NOT NULL CHECK (
+    char_length(provider_envelope_id) BETWEEN 1 AND 500
+  ),
+  signer_email text NOT NULL CHECK (
+    char_length(signer_email) BETWEEN 3 AND 320 AND
+    signer_email = lower(signer_email)
+  ),
+  signer_name text NOT NULL CHECK (
+    char_length(signer_name) BETWEEN 1 AND 200
+  ),
+  status text NOT NULL CHECK (
+    status IN ('pending', 'sent', 'completed', 'declined', 'voided', 'failed')
+  ),
+  sent_at timestamptz,
+  completed_at timestamptz,
+  completed_signer_email text CHECK (
+    completed_signer_email IS NULL OR (
+      char_length(completed_signer_email) BETWEEN 3 AND 320 AND
+      completed_signer_email = lower(completed_signer_email)
+    )
+  ),
+  completed_signer_name text CHECK (
+    completed_signer_name IS NULL OR
+    char_length(completed_signer_name) BETWEEN 1 AND 200
+  ),
+  completed_document_sha256 text CHECK (
+    completed_document_sha256 IS NULL OR
+    completed_document_sha256 ~ '^[a-f0-9]{64}$'
+  ),
+  completion_proof_id text CHECK (
+    completion_proof_id IS NULL OR
+    char_length(completion_proof_id) BETWEEN 1 AND 500
+  ),
+  declined_at timestamptz,
+  decline_reason text CHECK (
+    decline_reason IS NULL OR char_length(decline_reason) BETWEEN 1 AND 2000
+  ),
+  voided_at timestamptz,
+  failed_at timestamptz,
+  failure_code text CHECK (
+    failure_code IS NULL OR failure_code ~ '^[a-z0-9_]{1,100}$'
+  ),
+  last_provider_event_id text CHECK (
+    last_provider_event_id IS NULL OR
+    char_length(last_provider_event_id) BETWEEN 1 AND 500
+  ),
+  last_provider_event_at timestamptz,
+  created_by_subject text NOT NULL CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= created_at),
+  CHECK (sent_at IS NULL OR sent_at >= created_at),
+  CHECK (completed_at IS NULL OR completed_at >= created_at),
+  CHECK (declined_at IS NULL OR declined_at >= created_at),
+  CHECK (voided_at IS NULL OR voided_at >= created_at),
+  CHECK (failed_at IS NULL OR failed_at >= created_at),
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, license_id, license_revision_number),
+  UNIQUE (provider, provider_envelope_id),
+  FOREIGN KEY (workspace_id, license_id)
+    REFERENCES licenses (workspace_id, id) ON DELETE CASCADE,
+  FOREIGN KEY (
+    workspace_id, license_document_id, license_id, license_revision_number
+  ) REFERENCES license_documents (
+    workspace_id, id, license_id, license_revision_number
+  ) ON DELETE CASCADE,
+  CONSTRAINT license_signature_envelope_last_event_check CHECK (
+    (last_provider_event_id IS NULL AND last_provider_event_at IS NULL) OR
+    (last_provider_event_id IS NOT NULL AND last_provider_event_at >= created_at)
+  ),
+  CONSTRAINT license_signature_envelope_status_shape_check CHECK (
+    (
+      status = 'pending' AND sent_at IS NULL AND completed_at IS NULL AND
+      completed_signer_email IS NULL AND completed_signer_name IS NULL AND
+      completed_document_sha256 IS NULL AND completion_proof_id IS NULL AND
+      declined_at IS NULL AND decline_reason IS NULL AND voided_at IS NULL AND
+      failed_at IS NULL AND failure_code IS NULL
+    ) OR (
+      status = 'sent' AND sent_at IS NOT NULL AND completed_at IS NULL AND
+      completed_signer_email IS NULL AND completed_signer_name IS NULL AND
+      completed_document_sha256 IS NULL AND completion_proof_id IS NULL AND
+      declined_at IS NULL AND decline_reason IS NULL AND voided_at IS NULL AND
+      failed_at IS NULL AND failure_code IS NULL
+    ) OR (
+      status = 'completed' AND completed_at IS NOT NULL AND
+      completed_signer_email = signer_email AND
+      completed_signer_name IS NOT NULL AND
+      completed_document_sha256 IS NOT NULL AND completion_proof_id IS NOT NULL AND
+      declined_at IS NULL AND decline_reason IS NULL AND voided_at IS NULL AND
+      failed_at IS NULL AND failure_code IS NULL
+    ) OR (
+      status = 'declined' AND declined_at IS NOT NULL AND completed_at IS NULL AND
+      completed_signer_email IS NULL AND completed_signer_name IS NULL AND
+      completed_document_sha256 IS NULL AND completion_proof_id IS NULL AND
+      voided_at IS NULL AND failed_at IS NULL AND failure_code IS NULL
+    ) OR (
+      status = 'voided' AND voided_at IS NOT NULL AND completed_at IS NULL AND
+      completed_signer_email IS NULL AND completed_signer_name IS NULL AND
+      completed_document_sha256 IS NULL AND completion_proof_id IS NULL AND
+      declined_at IS NULL AND decline_reason IS NULL AND failed_at IS NULL AND
+      failure_code IS NULL
+    ) OR (
+      status = 'failed' AND failed_at IS NOT NULL AND failure_code IS NOT NULL AND
+      completed_at IS NULL AND completed_signer_email IS NULL AND
+      completed_signer_name IS NULL AND completed_document_sha256 IS NULL AND
+      completion_proof_id IS NULL AND declined_at IS NULL AND
+      decline_reason IS NULL AND voided_at IS NULL
+    )
+  )
+);
+
+CREATE TABLE license_signature_envelope_events (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  envelope_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  provider_event_id text NOT NULL CHECK (
+    char_length(provider_event_id) BETWEEN 1 AND 500
+  ),
+  status text NOT NULL CHECK (
+    status IN ('sent', 'completed', 'declined', 'voided', 'failed')
+  ),
+  applied boolean NOT NULL,
+  payload_sha256 text NOT NULL CHECK (payload_sha256 ~ '^[a-f0-9]{64}$'),
+  occurred_at timestamptz NOT NULL,
+  received_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (provider, provider_event_id),
+  FOREIGN KEY (workspace_id, envelope_id)
+    REFERENCES license_signature_envelopes (workspace_id, id)
+    ON DELETE CASCADE
+);
+
+CREATE INDEX license_signature_envelopes_license_idx
+  ON license_signature_envelopes (
+    workspace_id, license_id, license_revision_number DESC, created_at DESC
+  );
+CREATE INDEX license_signature_envelope_events_envelope_idx
+  ON license_signature_envelope_events (
+    workspace_id, envelope_id, received_at ASC, id ASC
+  );
+
+ALTER TABLE license_signature_envelopes ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_signature_envelopes FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_signature_envelopes_workspace_isolation
+  ON license_signature_envelopes
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+ALTER TABLE license_signature_envelope_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE license_signature_envelope_events FORCE ROW LEVEL SECURITY;
+CREATE POLICY license_signature_envelope_events_workspace_isolation
+  ON license_signature_envelope_events
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+CREATE FUNCTION protect_license_signature_envelope_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR
+     NEW.workspace_id IS DISTINCT FROM OLD.workspace_id OR
+     NEW.license_id IS DISTINCT FROM OLD.license_id OR
+     NEW.license_revision_number IS DISTINCT FROM OLD.license_revision_number OR
+     NEW.license_document_id IS DISTINCT FROM OLD.license_document_id OR
+     NEW.provider IS DISTINCT FROM OLD.provider OR
+     NEW.provider_envelope_id IS DISTINCT FROM OLD.provider_envelope_id OR
+     NEW.signer_email IS DISTINCT FROM OLD.signer_email OR
+     NEW.signer_name IS DISTINCT FROM OLD.signer_name OR
+     NEW.created_by_subject IS DISTINCT FROM OLD.created_by_subject OR
+     NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'license signature envelope identity is immutable';
+  END IF;
+  IF OLD.status IN ('completed', 'declined', 'voided', 'failed') THEN
+    RAISE EXCEPTION 'terminal license signature envelope is immutable';
+  END IF;
+  IF NOT (
+    (OLD.status = 'pending' AND NEW.status IN (
+      'sent', 'completed', 'declined', 'voided', 'failed'
+    )) OR
+    (OLD.status = 'sent' AND NEW.status IN (
+      'completed', 'declined', 'voided', 'failed'
+    ))
+  ) THEN
+    RAISE EXCEPTION 'license signature envelope transition is invalid';
+  END IF;
+  IF NEW.last_provider_event_id IS NULL OR
+     NEW.last_provider_event_at IS NULL OR
+     (OLD.last_provider_event_at IS NOT NULL AND
+       NEW.last_provider_event_at < OLD.last_provider_event_at) OR
+     NEW.updated_at < OLD.updated_at THEN
+    RAISE EXCEPTION 'license signature envelope event audit is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER license_signature_envelope_update_guard
+BEFORE UPDATE ON license_signature_envelopes
+FOR EACH ROW EXECUTE FUNCTION protect_license_signature_envelope_update();
+
+CREATE FUNCTION prevent_license_signature_envelope_event_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'license signature envelope events are immutable';
+END;
+$$;
+CREATE TRIGGER license_signature_envelope_events_immutable
+BEFORE UPDATE ON license_signature_envelope_events
+FOR EACH ROW EXECUTE FUNCTION prevent_license_signature_envelope_event_update();
 `;

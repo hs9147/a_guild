@@ -10,6 +10,8 @@ export type OutboxAggregateType =
   | "evidence_package"
   | "license"
   | "license_document"
+  | "license_template"
+  | "notification"
   | "vault_file"
   | "work"
   | "workspace_deletion";
@@ -40,9 +42,23 @@ export type OutboxEventType =
   | "evidence.package.created"
   | "evidence.package.downloaded"
   | "license.created"
+  | "license.renewal.created"
+  | "license.acceptance.session.created"
+  | "license.acceptance.session.cancelled"
+  | "license.acceptance.session.expired"
+  | "license.acceptance.completed"
+  | "license.signature.completed"
+  | "license.signature.envelope.created"
+  | "license.signature.envelope.status.changed"
   | "license.status.changed"
   | "license.document.created"
   | "license.document.downloaded"
+  | "license.template.created"
+  | "license.template.revised"
+  | "notification.created"
+  | "notification.delivery.failed"
+  | "notification.delivery.sent"
+  | "notification.read"
   | "vault.file.quarantined"
   | "vault.file.available"
   | "vault.file.rejected"
@@ -151,6 +167,8 @@ const OUTBOX_AGGREGATE_TYPES: ReadonlySet<string> = new Set([
   "evidence_package",
   "license",
   "license_document",
+  "license_template",
+  "notification",
   "vault_file",
   "work",
   "workspace_deletion",
@@ -182,9 +200,23 @@ const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
   "evidence.package.created",
   "evidence.package.downloaded",
   "license.created",
+  "license.renewal.created",
+  "license.acceptance.session.created",
+  "license.acceptance.session.cancelled",
+  "license.acceptance.session.expired",
+  "license.acceptance.completed",
+  "license.signature.completed",
+  "license.signature.envelope.created",
+  "license.signature.envelope.status.changed",
   "license.status.changed",
   "license.document.created",
   "license.document.downloaded",
+  "license.template.created",
+  "license.template.revised",
+  "notification.created",
+  "notification.delivery.failed",
+  "notification.delivery.sent",
+  "notification.read",
   "vault.file.quarantined",
   "vault.file.available",
   "vault.file.rejected",

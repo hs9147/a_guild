@@ -16,6 +16,12 @@ import type { WorkDependencies } from "./work.js";
 
 export interface CreateLicenseCommand extends CreateLicenseRequest {
   createdBySubject: string;
+  renewedFromLicenseId?: string;
+  renewalRootLicenseId?: string;
+  revisionNumber?: number;
+  templateRevisionNumber?: number;
+  terms: LicenseTerms;
+  validUntil: string;
   workspaceId: string;
 }
 
@@ -50,6 +56,30 @@ export class License {
       "외부 계약 참조",
       500,
     );
+    const id = dependencies.ids.next();
+    const revisionNumber = command.revisionNumber ?? 1;
+    if (!Number.isSafeInteger(revisionNumber) || revisionNumber < 1) {
+      throw new DomainValidationError("라이선스 리비전이 올바르지 않습니다.");
+    }
+    const renewedFromLicenseId = command.renewedFromLicenseId
+      ? requiredText(
+          command.renewedFromLicenseId,
+          "이전 라이선스 식별자",
+          200,
+        )
+      : undefined;
+    if ((revisionNumber === 1) !== (renewedFromLicenseId === undefined)) {
+      throw new DomainValidationError(
+        "최초 라이선스와 갱신 리비전 연결이 올바르지 않습니다.",
+      );
+    }
+    const renewalRootLicenseId = command.renewalRootLicenseId
+      ? requiredText(
+          command.renewalRootLicenseId,
+          "갱신 루트 라이선스 식별자",
+          200,
+        )
+      : id;
     const snapshot: LicenseSnapshot = {
       buyerName: requiredText(command.buyerName, "구매자 이름", 200),
       createdAt: now,
@@ -58,11 +88,12 @@ export class License {
         "생성 주체",
         500,
       ),
-      domains: normalizeDomains(command.domains ?? []),
-      id: dependencies.ids.next(),
-      revisionNumber: 1,
+      domains: normalizeLicenseDomains(command.domains ?? []),
+      id,
+      renewalRootLicenseId,
+      revisionNumber,
       status: "draft",
-      terms: normalizeTerms(command.terms),
+      terms: normalizeLicenseTerms(command.terms),
       updatedAt: now,
       validFrom,
       validUntil,
@@ -80,6 +111,22 @@ export class License {
 
     if (externalReference) {
       snapshot.externalReference = externalReference;
+    }
+    if (renewedFromLicenseId) {
+      snapshot.renewedFromLicenseId = renewedFromLicenseId;
+    }
+    if (command.templateId) {
+      snapshot.templateId = requiredText(
+        command.templateId,
+        "라이선스 템플릿 식별자",
+        200,
+      );
+      if (!command.templateRevisionNumber) {
+        throw new DomainValidationError(
+          "라이선스 템플릿 리비전이 필요합니다.",
+        );
+      }
+      snapshot.templateRevisionNumber = command.templateRevisionNumber;
     }
 
     return new License(snapshot);
@@ -186,7 +233,7 @@ const ALLOWED_TRANSITIONS: Record<LicenseStatus, LicenseStatus[]> = {
   revoked: [],
 };
 
-function normalizeDomains(
+export function normalizeLicenseDomains(
   domains: LicenseDomainRule[],
 ): LicenseDomainRule[] {
   if (domains.length > 100) {
@@ -215,7 +262,7 @@ function normalizeDomains(
   );
 }
 
-function normalizeTerms(terms: LicenseTerms): LicenseTerms {
+export function normalizeLicenseTerms(terms: LicenseTerms): LicenseTerms {
   const amountMicros = terms.amountMicros.trim();
 
   if (!/^\d{1,100}$/u.test(amountMicros)) {

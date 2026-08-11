@@ -1,6 +1,6 @@
 import type {
   LicenseDocumentResponse,
-  LicenseResponse,
+  LicenseRecordSnapshot,
   WorkResponse,
 } from "@artist-guild/contracts";
 
@@ -14,7 +14,7 @@ export interface LicenseDocumentRenderInput {
   id: string;
   licenseId: string;
   licenseRevisionNumber: number;
-  licenseSnapshot: LicenseResponse;
+  licenseSnapshot: LicenseRecordSnapshot;
   rendererVersion: string;
   workId: string;
   workSnapshot: WorkResponse;
