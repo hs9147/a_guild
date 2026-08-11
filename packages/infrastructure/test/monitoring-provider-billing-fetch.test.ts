@@ -6,10 +6,22 @@ import {
   type S3Client,
 } from "@aws-sdk/client-s3";
 import { describe, expect, it, vi } from "vitest";
+import {
+  MonitoringProviderBillingImportService,
+  WorkspaceService,
+} from "@artist-guild/domain";
 
 import {
+  ConfiguredMonitoringProviderBillingFetchTargetExecutor,
+  EnvironmentMonitoringProviderBillingSecretResolver,
   HttpJsonMonitoringProviderBillingExportProvider,
+  InMemoryMonitoringProviderBillingFetchRepository,
+  InMemoryMonitoringProviderBillingImportRepository,
+  InMemoryMonitoringProviderBillingRepository,
+  InMemoryMonitoringProviderBillingSourceRepository,
   InMemoryMonitoringProviderBillingSourceStore,
+  InMemoryMonitoringProviderCallRepository,
+  InMemoryWorkspaceRepository,
   S3MonitoringProviderBillingSourceStore,
 } from "../src/index.js";
 
@@ -190,5 +202,270 @@ describe("MonitoringProviderBillingSourceStore", () => {
       ExpectedBucketOwner: "123456789012",
       Key: key,
     });
+  });
+});
+
+describe("ConfiguredMonitoringProviderBillingFetchTargetExecutor", () => {
+  it("resolves an environment secret and executes only an allowed endpoint", async () => {
+    let sequence = 0;
+    const dependencies = {
+      clock: { now: () => new Date("2026-08-09T00:00:00.000Z") },
+      ids: { next: () => `configured-fetch-${++sequence}` },
+    };
+    const workspaces = new InMemoryWorkspaceRepository();
+    const workspace = await new WorkspaceService(
+      workspaces,
+      dependencies,
+    ).create({
+      name: "Configured billing fetch",
+      subject: "owner-1",
+    });
+    const fetchImplementation = vi.fn(async () =>
+      new Response(JSON.stringify({
+        ...providerResponse(),
+        periodEndedAt: request.periodEndedAt,
+        periodStartedAt: request.periodStartedAt,
+      }), {
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    const sourceStore = new InMemoryMonitoringProviderBillingSourceStore();
+    const executor =
+      new ConfiguredMonitoringProviderBillingFetchTargetExecutor(
+        new MonitoringProviderBillingImportService(
+          new InMemoryMonitoringProviderCallRepository(),
+          new InMemoryMonitoringProviderBillingRepository(),
+          new InMemoryMonitoringProviderBillingImportRepository(),
+          dependencies,
+        ),
+        sourceStore,
+        new InMemoryMonitoringProviderBillingSourceRepository(),
+        workspaces,
+        dependencies,
+        new EnvironmentMonitoringProviderBillingSecretResolver({
+          PROVIDER_BILLING_TOKEN: "resolved-token",
+        }),
+        {
+          allowedEndpointHosts: ["billing-adapter.example"],
+          fetchImplementation,
+          requireAuthToken: true,
+          requireEndpointAllowlist: true,
+          requireHttps: true,
+        },
+      );
+
+    await expect(
+      executor.execute({
+        configuration: {
+          authSecretReference: "env:PROVIDER_BILLING_TOKEN",
+          createdAt: "2026-08-01T00:00:00.000Z",
+          createdBySubject: "owner-1",
+          enabled: true,
+          endpointUrl: "https://billing-adapter.example/v1/export",
+          id: "configuration-1",
+          intervalMs: 86_400_000,
+          lookbackMs: 86_400_000,
+          provider: "provider-1",
+          updatedAt: "2026-08-01T00:00:00.000Z",
+          updatedBySubject: "owner-1",
+          workspaceId: workspace.id,
+        },
+        periodEndedAt: request.periodEndedAt,
+        periodStartedAt: request.periodStartedAt,
+      }),
+    ).resolves.toEqual({ billingImportId: "configured-fetch-2" });
+    expect(fetchImplementation).toHaveBeenCalledWith(
+      new URL("https://billing-adapter.example/v1/export"),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          authorization: "Bearer resolved-token",
+        }),
+      }),
+    );
+  });
+
+  it("fails closed for missing endpoint allowlists and unavailable secrets", async () => {
+    const minimal = {
+      importExport: vi.fn(),
+    } as unknown as MonitoringProviderBillingImportService;
+    expect(
+      () =>
+        new ConfiguredMonitoringProviderBillingFetchTargetExecutor(
+          minimal,
+          { store: vi.fn() },
+          { save: vi.fn() },
+          { findById: vi.fn() },
+          { clock: { now: () => new Date() } },
+          new EnvironmentMonitoringProviderBillingSecretResolver({}),
+          { requireEndpointAllowlist: true },
+        ),
+    ).toThrow("endpoint host 허용 목록");
+    await expect(
+      new EnvironmentMonitoringProviderBillingSecretResolver({}).resolve(
+        "env:MISSING_TOKEN",
+      ),
+    ).rejects.toMatchObject({ code: "secret_unavailable" });
+    const restricted =
+      new ConfiguredMonitoringProviderBillingFetchTargetExecutor(
+        minimal,
+        { store: vi.fn() },
+        { save: vi.fn() },
+        { findById: vi.fn() },
+        { clock: { now: () => new Date() } },
+        new EnvironmentMonitoringProviderBillingSecretResolver({}),
+        {
+          allowedEndpointHosts: ["allowed.example"],
+          requireEndpointAllowlist: true,
+          requireHttps: true,
+        },
+      );
+    await expect(
+      restricted.execute({
+        configuration: {
+          createdAt: "2026-08-01T00:00:00.000Z",
+          createdBySubject: "owner",
+          enabled: true,
+          endpointUrl: "https://blocked.example/v1/export",
+          id: "configuration-blocked",
+          intervalMs: 86_400_000,
+          lookbackMs: 86_400_000,
+          provider: "provider-blocked",
+          updatedAt: "2026-08-01T00:00:00.000Z",
+          updatedBySubject: "owner",
+          workspaceId: "workspace-1",
+        },
+        periodEndedAt: request.periodEndedAt,
+        periodStartedAt: request.periodStartedAt,
+      }),
+    ).rejects.toMatchObject({ code: "provider_endpoint_not_allowed" });
+    await expect(
+      restricted.execute({
+        configuration: {
+          createdAt: "2026-08-01T00:00:00.000Z",
+          createdBySubject: "owner",
+          enabled: true,
+          endpointUrl:
+            "https://allowed.example/v1/export?token=raw-secret",
+          id: "configuration-query-secret",
+          intervalMs: 86_400_000,
+          lookbackMs: 86_400_000,
+          provider: "provider-query-secret",
+          updatedAt: "2026-08-01T00:00:00.000Z",
+          updatedBySubject: "owner",
+          workspaceId: "workspace-1",
+        },
+        periodEndedAt: request.periodEndedAt,
+        periodStartedAt: request.periodStartedAt,
+      }),
+    ).rejects.toMatchObject({ code: "provider_endpoint_invalid" });
+  });
+});
+
+describe("InMemoryMonitoringProviderBillingFetchRepository", () => {
+  it("claims one run per period and preserves the last failure across retry", async () => {
+    const repository = new InMemoryMonitoringProviderBillingFetchRepository();
+    const configuration = {
+      createdAt: "2026-08-01T00:00:00.000Z",
+      createdBySubject: "owner-1",
+      enabled: true,
+      endpointUrl: "https://billing.example/v1/export",
+      id: "configuration-1",
+      intervalMs: 86_400_000,
+      lookbackMs: 86_400_000,
+      provider: "provider-1",
+      updatedAt: "2026-08-01T00:00:00.000Z",
+      updatedBySubject: "owner-1",
+      workspaceId: "workspace-1",
+    };
+    await repository.createConfiguration(configuration);
+    const claimInput = {
+      configuration,
+      id: "run-1",
+      periodEndedAt: "2026-08-08T23:59:59.999Z",
+      periodStartedAt: "2026-08-08T00:00:00.000Z",
+      reclaimBefore: "2026-08-09T11:55:00.000Z",
+      retryBefore: "2026-08-09T11:45:00.000Z",
+      startedAt: "2026-08-09T12:00:00.000Z",
+    };
+    const first = await repository.claimRun(claimInput);
+    expect(first).toMatchObject({ acquired: true, run: { attemptCount: 1 } });
+    await repository.failRun({
+      attemptCount: 1,
+      errorCode: "provider_rejected",
+      failedAt: "2026-08-09T12:00:01.000Z",
+      runId: "run-1",
+      workspaceId: "workspace-1",
+    });
+    await expect(
+      repository.claimRun({
+        ...claimInput,
+        id: "run-2",
+        retryBefore: "2026-08-09T12:00:00.000Z",
+        startedAt: "2026-08-09T12:00:30.000Z",
+      }),
+    ).resolves.toMatchObject({ acquired: false, reason: "retry_delayed" });
+    const retried = await repository.claimRun({
+      ...claimInput,
+      id: "run-3",
+      retryBefore: "2026-08-09T12:00:01.000Z",
+      startedAt: "2026-08-09T12:15:01.000Z",
+    });
+    expect(retried).toMatchObject({
+      acquired: true,
+      run: {
+        attemptCount: 2,
+        lastFailureCode: "provider_rejected",
+      },
+    });
+    await expect(
+      repository.failRun({
+        attemptCount: 1,
+        errorCode: "stale_attempt",
+        failedAt: "2026-08-09T12:15:01.500Z",
+        runId: "run-1",
+        workspaceId: "workspace-1",
+      }),
+    ).rejects.toThrow("running 청구 fetch 실행을 실패 처리할 수 없습니다.");
+    await repository.completeRun({
+      attemptCount: 2,
+      billingImportId: "import-1",
+      finishedAt: "2026-08-09T12:15:02.000Z",
+      runId: "run-1",
+      workspaceId: "workspace-1",
+    });
+    await expect(repository.claimRun(claimInput)).resolves.toMatchObject({
+      acquired: false,
+      reason: "already_finished",
+    });
+    await repository.updateConfiguration({
+      ...configuration,
+      endpointUrl: "https://billing.example/v2/export",
+      updatedAt: "2026-08-09T12:16:00.000Z",
+      updatedBySubject: "admin-1",
+    });
+    await expect(
+      repository.claimRun({
+        ...claimInput,
+        id: "run-stale-configuration",
+        periodEndedAt: "2026-08-09T23:59:59.999Z",
+        periodStartedAt: "2026-08-09T00:00:00.000Z",
+      }),
+    ).resolves.toEqual({
+      acquired: false,
+      reason: "configuration_changed",
+    });
+    const secondConfiguration = {
+      ...configuration,
+      id: "configuration-2",
+      provider: "provider-2",
+      workspaceId: "workspace-2",
+    };
+    await repository.createConfiguration(secondConfiguration);
+    await expect(
+      repository.findEnabledConfigurations(1, {
+        configurationId: configuration.id,
+        workspaceId: configuration.workspaceId,
+      }),
+    ).resolves.toEqual([secondConfiguration]);
   });
 });

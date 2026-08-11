@@ -306,6 +306,14 @@ export class PostgresWorkspaceDeletionRepository
         [snapshot.workspaceId],
       );
       await client.query(
+        `DELETE FROM monitoring_provider_billing_fetch_runs WHERE workspace_id = $1`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
+        `DELETE FROM monitoring_provider_billing_fetch_configurations WHERE workspace_id = $1`,
+        [snapshot.workspaceId],
+      );
+      await client.query(
         `DELETE FROM monitoring_provider_billing_imports WHERE workspace_id = $1`,
         [snapshot.workspaceId],
       );

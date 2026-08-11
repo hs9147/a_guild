@@ -24,6 +24,7 @@ import {
   MonitoringAllowlistService,
   MonitoringProviderBillingService,
   MonitoringProviderBillingImportService,
+  MonitoringProviderBillingFetchConfigurationService,
   MonitoringExecutionService,
   MonitoringService,
   NotificationEmailDeliveryService,
@@ -2479,6 +2480,42 @@ describePostgres("PostgreSQL core rights workflow", () => {
       sizeBytes: 10,
       workspaceId: workspace.id,
     });
+    const deletionBillingFetchConfiguration = {
+      createdAt: "2026-08-09T00:00:00.000Z",
+      createdBySubject: "deletion-owner",
+      enabled: true,
+      endpointUrl: "https://deletion-billing.example/v1/export",
+      id: `deletion-billing-fetch-configuration-${randomUUID()}`,
+      intervalMs: 86_400_000,
+      lookbackMs: 86_400_000,
+      provider: "deletion-billing-provider",
+      updatedAt: "2026-08-09T00:00:00.000Z",
+      updatedBySubject: "deletion-owner",
+      workspaceId: workspace.id,
+    };
+    await repositories.monitoringProviderBillingFetch.createConfiguration(
+      deletionBillingFetchConfiguration,
+    );
+    const deletionBillingFetchClaim =
+      await repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: deletionBillingFetchConfiguration,
+        id: `deletion-billing-fetch-run-${randomUUID()}`,
+        periodEndedAt: "2026-08-01T23:59:59.999Z",
+        periodStartedAt: "2026-08-01T00:00:00.000Z",
+        reclaimBefore: "2026-08-09T00:00:00.000Z",
+        retryBefore: "2026-08-09T00:00:00.000Z",
+        startedAt: "2026-08-09T00:01:00.000Z",
+      });
+    if (!deletionBillingFetchClaim.acquired) {
+      throw new Error("삭제 검증용 청구 fetch 실행을 획득하지 못했습니다.");
+    }
+    await repositories.monitoringProviderBillingFetch.completeRun({
+      attemptCount: deletionBillingFetchClaim.run.attemptCount,
+      billingImportId: deletionBillingImport.record.id,
+      finishedAt: "2026-08-09T00:01:01.000Z",
+      runId: deletionBillingFetchClaim.run.id,
+      workspaceId: workspace.id,
+    });
     await deletionBillingImportService.importExport(
       workspace.id,
       "deletion-owner",
@@ -2625,6 +2662,17 @@ describePostgres("PostgreSQL core rights workflow", () => {
         limit: 10,
         workspaceId: workspace.id,
       }),
+    ).resolves.toEqual([]);
+    await expect(
+      repositories.monitoringProviderBillingFetch.findAllConfigurations(
+        workspace.id,
+      ),
+    ).resolves.toEqual([]);
+    await expect(
+      repositories.monitoringProviderBillingFetch.findRuns(
+        workspace.id,
+        10,
+      ),
     ).resolves.toEqual([]);
     expect(remainingWorks.map((work) => work.id)).toEqual([retainedWork.id]);
     expect(workspaceAfter).toMatchObject({ status: "deleted" });
@@ -3207,6 +3255,111 @@ describePostgres("PostgreSQL core rights workflow", () => {
         ...billingSourceRecord,
         archivedAt: "2026-07-26T00:01:00.000Z",
       });
+    const billingFetchConfigurationService =
+      new MonitoringProviderBillingFetchConfigurationService(
+        repositories.monitoringProviderBillingFetch,
+        dependencies,
+      );
+    const billingFetchConfiguration =
+      await billingFetchConfigurationService.create(
+        workspaceId,
+        "integration-owner",
+        {
+          authSecretReference: "env:INTEGRATION_BILLING_TOKEN",
+          endpointUrl: "https://billing.integration.example/v1/export",
+          intervalMs: 86_400_000,
+          provider: "integration-web-detection",
+        },
+      );
+    const secondaryBillingFetchConfiguration = {
+      ...billingFetchConfiguration,
+      id: `${billingFetchConfiguration.id}-z`,
+      provider: "integration-web-detection-secondary",
+    };
+    await repositories.monitoringProviderBillingFetch.createConfiguration(
+      secondaryBillingFetchConfiguration,
+    );
+    const rotatedBillingFetchConfigurations =
+      await repositories.monitoringProviderBillingFetch.findEnabledConfigurations(
+        1_000,
+        {
+          configurationId: billingFetchConfiguration.id,
+          workspaceId,
+        },
+      );
+    expect(
+      rotatedBillingFetchConfigurations.findIndex(
+        (configuration) =>
+          configuration.id === secondaryBillingFetchConfiguration.id,
+      ),
+    ).toBeLessThan(
+      rotatedBillingFetchConfigurations.findIndex(
+        (configuration) => configuration.id === billingFetchConfiguration.id,
+      ),
+    );
+    const claimedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: billingFetchConfiguration,
+        id: `${workspaceId}-billing-fetch-run`,
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        reclaimBefore: "2026-07-26T00:00:00.000Z",
+        retryBefore: "2026-07-26T00:00:00.000Z",
+        startedAt: "2026-07-27T00:00:00.000Z",
+      });
+    if (!claimedBillingFetch.acquired) {
+      throw new Error("청구 fetch 통합 실행을 claim하지 못했습니다.");
+    }
+    const failedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.failRun({
+        attemptCount: claimedBillingFetch.run.attemptCount,
+        errorCode: "provider_rejected",
+        failedAt: "2026-07-27T00:00:01.000Z",
+        runId: claimedBillingFetch.run.id,
+        workspaceId,
+      });
+    const delayedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: billingFetchConfiguration,
+        id: `${workspaceId}-billing-fetch-retry-delayed`,
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        reclaimBefore: "2026-07-27T00:00:00.000Z",
+        retryBefore: "2026-07-27T00:00:00.000Z",
+        startedAt: "2026-07-27T00:01:00.000Z",
+      });
+    const retriedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: billingFetchConfiguration,
+        id: `${workspaceId}-billing-fetch-retry`,
+        periodEndedAt: "2026-07-26T23:59:59.999Z",
+        periodStartedAt: "2026-07-26T00:00:00.000Z",
+        reclaimBefore: "2026-07-27T00:00:00.000Z",
+        retryBefore: "2026-07-27T00:00:01.000Z",
+        startedAt: "2026-07-27T00:15:01.000Z",
+      });
+    if (!retriedBillingFetch.acquired) {
+      throw new Error("실패한 청구 fetch 실행을 재claim하지 못했습니다.");
+    }
+    await expect(
+      repositories.monitoringProviderBillingFetch.failRun({
+        attemptCount: claimedBillingFetch.run.attemptCount,
+        errorCode: "stale_attempt",
+        failedAt: "2026-07-27T00:15:01.500Z",
+        runId: retriedBillingFetch.run.id,
+        workspaceId,
+      }),
+    ).rejects.toThrow(
+      "running 청구 fetch 실행을 실패 처리할 수 없습니다.",
+    );
+    const completedBillingFetch =
+      await repositories.monitoringProviderBillingFetch.completeRun({
+        attemptCount: retriedBillingFetch.run.attemptCount,
+        billingImportId: billingImport.record.id,
+        finishedAt: "2026-07-27T00:15:02.000Z",
+        runId: retriedBillingFetch.run.id,
+        workspaceId,
+      });
 
     expect(billingImport).toMatchObject({
       created: true,
@@ -3237,6 +3390,49 @@ describePostgres("PostgreSQL core rights workflow", () => {
     expect(retriedBillingSource).toEqual({
       created: false,
       record: billingSourceRecord,
+    });
+    expect(failedBillingFetch).toMatchObject({
+      attemptCount: 1,
+      errorCode: "provider_rejected",
+      lastFailureCode: "provider_rejected",
+      status: "failed",
+    });
+    expect(delayedBillingFetch).toMatchObject({
+      acquired: false,
+      reason: "retry_delayed",
+    });
+    expect(completedBillingFetch).toMatchObject({
+      attemptCount: 2,
+      billingImportId: billingImport.record.id,
+      lastFailureCode: "provider_rejected",
+      status: "succeeded",
+    });
+    await expect(
+      billingFetchConfigurationService.runs(
+        workspaceId,
+        10,
+        billingFetchConfiguration.id,
+      ),
+    ).resolves.toEqual([completedBillingFetch]);
+    await repositories.monitoringProviderBillingFetch.updateConfiguration({
+      ...billingFetchConfiguration,
+      endpointUrl: "https://billing.integration.example/v2/export",
+      updatedAt: "2026-07-27T00:16:00.000Z",
+      updatedBySubject: "integration-admin",
+    });
+    await expect(
+      repositories.monitoringProviderBillingFetch.claimRun({
+        configuration: billingFetchConfiguration,
+        id: `${workspaceId}-billing-fetch-stale-configuration`,
+        periodEndedAt: "2026-07-27T23:59:59.999Z",
+        periodStartedAt: "2026-07-27T00:00:00.000Z",
+        reclaimBefore: "2026-07-27T00:00:00.000Z",
+        retryBefore: "2026-07-27T00:00:00.000Z",
+        startedAt: "2026-07-28T00:00:00.000Z",
+      }),
+    ).resolves.toEqual({
+      acquired: false,
+      reason: "configuration_changed",
     });
 
     const billingRecord = await billingService.reconcile(
@@ -3367,6 +3563,42 @@ describePostgres("PostgreSQL core rights workflow", () => {
       await immutableBillingClient.query(
         "ROLLBACK TO SAVEPOINT immutable_billing_source",
       );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_fetch_configuration",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_fetch_configurations
+            SET provider = $1
+            WHERE workspace_id = $2 AND id = $3
+          `,
+          ["changed-provider", workspaceId, billingFetchConfiguration.id],
+        ),
+      ).rejects.toThrow(
+        "provider billing fetch configuration identity is immutable",
+      );
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_fetch_configuration",
+      );
+      await immutableBillingClient.query(
+        "SAVEPOINT immutable_billing_fetch_run",
+      );
+      await expect(
+        immutableBillingClient.query(
+          `
+            UPDATE monitoring_provider_billing_fetch_runs
+            SET attempt_count = attempt_count + 1
+            WHERE workspace_id = $1 AND id = $2
+          `,
+          [workspaceId, completedBillingFetch.id],
+        ),
+      ).rejects.toThrow(
+        "provider billing fetch succeeded runs are immutable",
+      );
+      await immutableBillingClient.query(
+        "ROLLBACK TO SAVEPOINT immutable_billing_fetch_run",
+      );
       await immutableBillingClient.query("COMMIT");
     } finally {
       immutableBillingClient.release();
@@ -3390,7 +3622,10 @@ describePostgres("PostgreSQL core rights workflow", () => {
         "GRANT USAGE ON SCHEMA public TO artist_guild_rls_test",
       );
       await pool.query(
-        "GRANT SELECT ON monitoring_provider_billing_sources TO artist_guild_rls_test",
+        `GRANT SELECT ON monitoring_provider_billing_sources,
+          monitoring_provider_billing_fetch_configurations,
+          monitoring_provider_billing_fetch_runs
+          TO artist_guild_rls_test`,
       );
       const billingSourceRlsClient = await pool.connect();
       try {
@@ -3410,6 +3645,15 @@ describePostgres("PostgreSQL core rights workflow", () => {
           `,
           [billingImport.record.id],
         );
+        const hiddenBillingFetchConfiguration =
+          await billingSourceRlsClient.query(
+            `
+              SELECT id
+              FROM monitoring_provider_billing_fetch_configurations
+              WHERE id = $1
+            `,
+            [billingFetchConfiguration.id],
+          );
         await billingSourceRlsClient.query(
           "SELECT set_config('app.workspace_id', $1, true)",
           [workspaceId],
@@ -3423,9 +3667,22 @@ describePostgres("PostgreSQL core rights workflow", () => {
             `,
             [billingImport.record.id],
           );
+        const visibleBillingFetchConfiguration =
+          await billingSourceRlsClient.query<{ id: string }>(
+            `
+              SELECT id
+              FROM monitoring_provider_billing_fetch_configurations
+              WHERE id = $1
+            `,
+            [billingFetchConfiguration.id],
+          );
         expect(hiddenBillingSource.rows).toEqual([]);
+        expect(hiddenBillingFetchConfiguration.rows).toEqual([]);
         expect(visibleBillingSource.rows).toEqual([
           { import_id: billingImport.record.id },
+        ]);
+        expect(visibleBillingFetchConfiguration.rows).toEqual([
+          { id: billingFetchConfiguration.id },
         ]);
         await billingSourceRlsClient.query("COMMIT");
       } catch (error) {

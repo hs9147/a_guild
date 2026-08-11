@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.6 |
-| 기준일 | 2026-08-09 |
+| 문서 버전 | v1.7 |
+| 기준일 | 2026-08-11 |
 | 원장 | PostgreSQL `monitoring_runs` |
 | 접근 권한 | Workspace `read` |
 
@@ -24,8 +24,11 @@
 | `POST` | `/v1/monitoring/billing-imports` | 정규화 청구 export의 hash·행과 request ID 매칭 추천 저장 |
 | `GET` | `/v1/monitoring/billing-imports` | 최근 청구 export 가져오기 원장 조회 |
 | `GET` | `/v1/monitoring/billing-imports/{importId}/rows` | 행별 exact·중복·다중·미매칭 판단과 추천 조회 |
+| `POST`, `GET` | `/v1/monitoring/billing-fetch-configurations` | 자동 fetch target 생성·목록 조회 |
+| `PATCH` | `/v1/monitoring/billing-fetch-configurations/{configurationId}` | endpoint·secret 참조·주기·활성 상태 변경 |
+| `GET` | `/v1/monitoring/billing-fetch-runs` | 설정·기간별 claim·attempt·성공/실패 이력 조회 |
 
-모든 API는 `x-workspace-id`가 필요하다. OIDC 모드에서 조회는 Workspace Membership의 `read` 권한이 필요하므로 Viewer 이상 역할이 사용할 수 있다. 최초 청구 대조·정정과 export 가져오기는 별도 `manage_billing` 권한이 있는 Owner와 Admin만 가능하다. 정정 `POST`는 최대 200자의 `Idempotency-Key` header가 필수다. PostgreSQL 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 추가 적용한다.
+모든 API는 `x-workspace-id`가 필요하다. OIDC 모드에서 일반 조회는 Workspace Membership의 `read` 권한이 필요하므로 Viewer 이상 역할이 사용할 수 있다. 최초 청구 대조·정정, export 가져오기, 자동 fetch 설정·실행 이력은 별도 `manage_billing` 권한이 있는 Owner와 Admin만 가능하다. 정정 `POST`는 최대 200자의 `Idempotency-Key` header가 필수다. PostgreSQL 저장소는 트랜잭션 로컬 `app.workspace_id`와 RLS를 추가 적용한다.
 
 공통 query:
 
@@ -77,7 +80,7 @@ curl \
 
 ## 4. 저장소와 성능
 
-PostgreSQL 조회는 항상 `workspace_id` 조건과 RLS 안에서 수행한다. `017_monitoring_run_history` 마이그레이션은 최근 실행 정렬을 위한 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가한다. `018_monitoring_provider_calls`는 실행별 공급자 요청 시도와 요청 단위를 별도 원장에 저장하고, `019_monitoring_provider_pricing`은 호출 시점 단가 스냅샷을 추가한다. `020_monitoring_provider_billing`은 최초 청구 대조와 수행 주체를 보존한다. `036_monitoring_provider_billing_corrections`는 공급자 요청 식별자와 추가 전용 정정 리비전·불변 trigger를 추가한다. `038_monitoring_provider_billing_imports`는 export·행 원장, exact match FK, row count deferred 검증, 불변 trigger와 RLS를 추가한다. `039_workspace_deletion_billing_sources`는 실제 보관을 마친 원문 객체의 불변 원장과 RLS를 추가한다. 인메모리 조회 어댑터도 같은 의미를 사용한다.
+PostgreSQL 조회는 항상 `workspace_id` 조건과 RLS 안에서 수행한다. `017_monitoring_run_history` 마이그레이션은 최근 실행 정렬을 위한 `(workspace_id, started_at DESC, id DESC)` 인덱스를 추가한다. `018_monitoring_provider_calls`는 실행별 공급자 요청 시도와 요청 단위를 별도 원장에 저장하고, `019_monitoring_provider_pricing`은 호출 시점 단가 스냅샷을 추가한다. `020_monitoring_provider_billing`은 최초 청구 대조와 수행 주체를 보존한다. `036_monitoring_provider_billing_corrections`는 공급자 요청 식별자와 추가 전용 정정 리비전·불변 trigger를 추가한다. `038_monitoring_provider_billing_imports`는 export·행 원장, exact match FK, row count deferred 검증, 불변 trigger와 RLS를 추가하고 `041_monitoring_provider_billing_import_count_guard_fix`는 이 공용 trigger의 테이블별 식별자 분기를 보정한다. `039_workspace_deletion_billing_sources`는 실제 보관을 마친 원문 객체의 불변 원장과 RLS를 추가하고, `040_monitoring_provider_billing_fetch_targets`는 다중 target 설정과 기간별 claim·lease·실패 실행 원장을 추가한다. 인메모리 조회 어댑터도 같은 의미를 사용한다.
 
 ## 5. 공급자 요청 단위
 
@@ -127,18 +130,18 @@ Owner·Admin은 공급자별 adapter가 정규화한 최대 1,000행의 export�
 
 ### 7.1 예약 fetch와 원문 보관
 
-`MONITORING_BILLING_FETCH_ENABLED=true`인 Scheduler는 UTC epoch 기준의 결정적 주기 경계에서 직전 조회 기간을 한 번 요청한다. 같은 프로세스 안에서 완료한 기간은 건너뛰고, 실패한 기간은 기본 15분 뒤 재시도한다. 재시작이나 다중 실행으로 같은 원문을 다시 받더라도 서버가 실제 원문 byte로 계산한 SHA-256과 기존 `(workspace, provider, sourceSha256)` 유일성으로 import가 멱등 처리된다.
+Owner·Admin은 작업공간별 설정 API에서 공급자, endpoint, `env:VARIABLE_NAME` secret 참조, 주기·조회 기간과 활성 상태를 관리한다. endpoint에는 사용자 정보·query·fragment를 허용하지 않고 원문 token은 DB에 저장하지 않는다. `(workspace, provider)`는 하나의 현재 설정만 허용하고 공급자·생성 감사 식별자는 변경할 수 없으며 endpoint·secret 참조·주기·활성 상태 변경에는 변경 주체와 시각을 남긴다.
 
-HTTP JSON adapter에는 작업공간 ID와 요청 기간만 POST한다. 성공 응답은 요청과 동일한 기간, 수동 import와 같은 최대 1,000개의 정규화 행, `source.reference`, `source.contentType`, `source.contentBase64`를 반환해야 한다. Scheduler는 JSON 응답·디코딩 원문·timeout 상한을 각각 적용하고 공급자 오류 본문을 기록하지 않는다. 운영 모드에서는 HTTPS endpoint와 Bearer token이 없으면 시작하지 않는다.
+`MONITORING_BILLING_FETCH_ENABLED=true`인 Scheduler는 활성 작업공간의 설정을 모아 각 설정의 UTC epoch 기준 결정적 주기 경계와 직전 조회 기간을 계산한다. 배치가 전체 설정 수보다 작아도 마지막 작업공간·설정 cursor 다음부터 순환 조회해 뒤쪽 tenant가 굶지 않게 한다. 이 조회 cursor는 프로세스 재시작 시 처음부터 다시 순환하지만 실행 claim·이력은 DB에 유지된다. `(workspace, configuration, period)` 유일 실행을 PostgreSQL에서 claim하므로 여러 Scheduler 중 하나만 획득한다. claim 트랜잭션은 현재 설정 행을 잠그고 조회 후보와 달라졌거나 비활성화된 설정을 건너뛴다. `running` lease가 만료됐거나 실패 재시도 지연이 지난 실행만 attempt를 증가시켜 다시 획득하며, 완료·실패 쓰기는 획득한 attempt 번호를 fencing token으로 확인해 만료된 실행자의 늦은 갱신을 거부한다. 성공 import ID와 마지막 실패 코드·시각을 실행 원장에 보존한다. 재시작이나 다중 실행으로 같은 원문을 다시 받더라도 서버가 실제 원문 byte로 계산한 SHA-256과 기존 `(workspace, provider, sourceSha256)` 유일성으로 import가 멱등 처리된다.
+
+HTTP JSON adapter에는 작업공간 ID와 요청 기간만 POST한다. 성공 응답은 요청과 동일한 기간, 수동 import와 같은 최대 1,000개의 정규화 행, `source.reference`, `source.contentType`, `source.contentBase64`를 반환해야 한다. Scheduler는 JSON 응답·디코딩 원문·timeout 상한을 각각 적용하고 공급자 오류 본문을 기록하지 않는다. 운영 모드에서는 HTTPS endpoint, 해석된 Bearer token과 exact hostname 허용 목록이 없으면 시작하거나 실행하지 않는다.
 
 원문은 import가 성공한 뒤 `monitoring-billing-sources/{workspace}/{provider}/{sourceSha256}.source` 결정적 key로 전용 S3 bucket에 저장한다. S3 PUT은 full-object SHA-256 checksum과 SSE-S3 또는 지정 KMS key를 사용하고 선택적으로 bucket owner를 고정한다. 객체 저장이 실패하면 tick을 실패로 남겨 재시도하며, 이미 생성된 import는 다음 시도에서 멱등 반환된 뒤 같은 key의 원문 보관을 다시 수행한다. PUT이 끝나면 `monitoring_provider_billing_sources`에 import·hash·객체 key·형식·크기·보관 시각을 불변 기록한다. 원장 저장 실패도 같은 결정적 key PUT과 원장 쓰기를 재시도한다. 작업공간 삭제 inventory는 이 원장에 실제 존재하는 객체만 `monitoring_billing_source` 저장소에서 먼저 지우고, 완료 트랜잭션은 import를 공급자 호출보다 먼저 정리한다. 내부 객체 key는 API나 Scheduler 로그에 노출하지 않는다.
-
-현재 한 Scheduler 배포 설정은 한 작업공간·공급자 target만 담당한다. 여러 target을 한 프로세스에서 관리하는 설정 원장, 분산 scheduler claim, 영속 실패 실행 이력은 다음 운영 확장 범위다.
 
 ## 8. 남은 운영 과제
 
 - cursor 기반 페이지네이션
-- 다중 작업공간·공급자 fetch 설정 원장, secret reference와 분산 claim·실패 실행 이력
+- AWS Secrets Manager·Vault 등 외부 secret resolver와 설정 리비전 이력
 - 청구 기간·세금·할인·환율 근거
 - 시간 구간별 latency percentile과 공급자 health
 - 장기 원장 보존·파티셔닝 정책

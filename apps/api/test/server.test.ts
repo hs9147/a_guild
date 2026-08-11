@@ -1816,6 +1816,82 @@ describe("API server", () => {
     });
   });
 
+  it("manages configured monitoring provider billing fetch targets", async () => {
+    const app = createServer();
+    apps.push(app);
+    const headers = {
+      "x-development-subject": "billing-fetch-owner",
+      "x-workspace-id": "workspace-billing-fetch-api",
+    };
+    const created = await app.inject({
+      body: {
+        authSecretReference: "env:PROVIDER_A_BILLING_TOKEN",
+        endpointUrl: "https://billing-a.example/v1/export",
+        intervalMs: 3_600_000,
+        lookbackMs: 7_200_000,
+        provider: "provider-a",
+      },
+      headers,
+      method: "POST",
+      url: "/v1/monitoring/billing-fetch-configurations",
+    });
+    const configurationId = created.json().id as string;
+    const listed = await app.inject({
+      headers,
+      method: "GET",
+      url: "/v1/monitoring/billing-fetch-configurations",
+    });
+    const updated = await app.inject({
+      body: { authSecretReference: null, enabled: false },
+      headers,
+      method: "PATCH",
+      url:
+        "/v1/monitoring/billing-fetch-configurations/" +
+        configurationId,
+    });
+    const runs = await app.inject({
+      headers,
+      method: "GET",
+      url:
+        "/v1/monitoring/billing-fetch-runs" +
+        `?configurationId=${configurationId}&limit=20`,
+    });
+    const duplicate = await app.inject({
+      body: {
+        endpointUrl: "https://billing-a.example/v2/export",
+        provider: "provider-a",
+      },
+      headers,
+      method: "POST",
+      url: "/v1/monitoring/billing-fetch-configurations",
+    });
+
+    expect(created.statusCode).toBe(201);
+    expect(created.json()).toMatchObject({
+      authSecretReference: "env:PROVIDER_A_BILLING_TOKEN",
+      enabled: true,
+      endpointUrl: "https://billing-a.example/v1/export",
+      intervalMs: 3_600_000,
+      lookbackMs: 7_200_000,
+      provider: "provider-a",
+      workspaceId: "workspace-billing-fetch-api",
+    });
+    expect(listed.statusCode).toBe(200);
+    expect(listed.json()).toMatchObject({
+      items: [{ id: configurationId, provider: "provider-a" }],
+      nextCursor: null,
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(updated.json()).toMatchObject({
+      enabled: false,
+      id: configurationId,
+    });
+    expect(updated.json()).not.toHaveProperty("authSecretReference");
+    expect(runs.statusCode).toBe(200);
+    expect(runs.json()).toEqual({ items: [], nextCursor: null });
+    expect(duplicate.statusCode).toBe(409);
+  });
+
   it("creates, receives and verifies a quarantined Vault file", async () => {
     const app = createServer();
     apps.push(app);

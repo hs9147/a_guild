@@ -149,6 +149,22 @@ describe("workspace identity API", () => {
       method: "PUT",
       url: "/v1/monitoring/provider-calls/call-1/billing",
     });
+    const viewerBillingFetchConfigurations = await app.inject({
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "GET",
+      url: "/v1/monitoring/billing-fetch-configurations",
+    });
+    const viewerBillingFetchRuns = await app.inject({
+      headers: {
+        authorization: "Bearer viewer-subject",
+        "x-workspace-id": workspace.id,
+      },
+      method: "GET",
+      url: "/v1/monitoring/billing-fetch-runs",
+    });
     const viewerBillingCorrection = await app.inject({
       body: {
         correctionReason: "정정 사유",
@@ -218,6 +234,8 @@ describe("workspace identity API", () => {
     expect(viewerAllowlistUpdate.statusCode).toBe(403);
     expect(viewerAllowlistReclassification.statusCode).toBe(403);
     expect(viewerBillingWrite.statusCode).toBe(403);
+    expect(viewerBillingFetchConfigurations.statusCode).toBe(403);
+    expect(viewerBillingFetchRuns.statusCode).toBe(403);
     expect(viewerBillingCorrection.statusCode).toBe(403);
     expect(viewerBillingHistory.statusCode).toBe(404);
     expect(ownerBillingWrite.statusCode).toBe(404);

@@ -1,13 +1,14 @@
 import {
   LicenseExpirationNotificationSchedulerService,
-  MonitoringProviderBillingFetchSchedulerService,
-  MonitoringProviderBillingFetchService,
+  MonitoringProviderBillingMultiTargetSchedulerService,
   MonitoringProviderBillingImportService,
   MonitoringSchedulerService,
 } from "@artist-guild/domain";
 import {
   createPostgresPool,
-  HttpJsonMonitoringProviderBillingExportProvider,
+  ConfiguredMonitoringProviderBillingFetchTargetExecutor,
+  EnvironmentMonitoringProviderBillingSecretResolver,
+  PostgresMonitoringProviderBillingFetchRepository,
   PostgresMonitoringProviderBillingImportRepository,
   PostgresMonitoringProviderBillingRepository,
   PostgresMonitoringProviderBillingSourceRepository,
@@ -187,13 +188,11 @@ async function startScheduler(): Promise<void> {
         : {}),
       ...(billingFetchService
         ? {
-            billingFetchIntervalMs: positiveInteger(
-              process.env.MONITORING_BILLING_FETCH_INTERVAL_MS,
-              24 * 60 * 60_000,
+            billingFetchBatchSize: positiveInteger(
+              process.env.MONITORING_BILLING_FETCH_BATCH_SIZE,
+              100,
             ),
-            billingFetchProvider: billingFetchService.providerId,
-            billingFetchWorkspaceId:
-              billingFetchService.targetWorkspaceId,
+            billingFetchMode: "configured_targets",
           }
         : {}),
       tickIntervalMs,
@@ -210,35 +209,10 @@ function createBillingFetchScheduler(
     clock: SystemClock;
     ids: RandomIdGenerator;
   },
-): MonitoringProviderBillingFetchSchedulerService {
-  const providerId = requiredEnvironment(
-    "MONITORING_BILLING_FETCH_PROVIDER_ID",
-  );
-  const endpoint = requiredEnvironment(
-    "MONITORING_BILLING_FETCH_PROVIDER_URL",
-  );
-  const authToken = process.env.MONITORING_BILLING_FETCH_AUTH_TOKEN?.trim();
-  const parsedEndpoint = new URL(endpoint);
-  if (
-    process.env.NODE_ENV === "production" &&
-    parsedEndpoint.protocol !== "https:"
-  ) {
-    throw new Error(
-      "운영 청구 export 공급자 URL은 HTTPS여야 합니다.",
-    );
-  }
-  if (process.env.NODE_ENV === "production" && !authToken) {
-    throw new Error(
-      "운영 청구 export 공급자에는 인증 token이 필요합니다.",
-    );
-  }
+): MonitoringProviderBillingMultiTargetSchedulerService {
   const maximumSourceBytes = positiveInteger(
     process.env.MONITORING_BILLING_FETCH_MAX_SOURCE_BYTES,
     10 * 1024 * 1024,
-  );
-  const intervalMs = positiveInteger(
-    process.env.MONITORING_BILLING_FETCH_INTERVAL_MS,
-    24 * 60 * 60_000,
   );
   const imports = new MonitoringProviderBillingImportService(
     new PostgresMonitoringProviderCallRepository(pool),
@@ -246,84 +220,96 @@ function createBillingFetchScheduler(
     new PostgresMonitoringProviderBillingImportRepository(pool),
     dependencies,
   );
-  const fetcher = new MonitoringProviderBillingFetchService(
-    imports,
-    new HttpJsonMonitoringProviderBillingExportProvider(
-      providerId,
-      endpoint,
+  const repository =
+    new PostgresMonitoringProviderBillingFetchRepository(pool);
+  const executor =
+    new ConfiguredMonitoringProviderBillingFetchTargetExecutor(
+      imports,
+      new S3MonitoringProviderBillingSourceStore(
+        requiredEnvironment("MONITORING_BILLING_SOURCE_BUCKET"),
+        {
+          ...(process.env.AWS_REGION
+            ? { region: process.env.AWS_REGION }
+            : {}),
+          ...(process.env.MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER
+            ? {
+                expectedBucketOwner:
+                  process.env.MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER,
+              }
+            : {}),
+          ...(process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT
+            ? {
+                endpoint:
+                  process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT,
+              }
+            : {}),
+          ...(process.env.MONITORING_BILLING_SOURCE_S3_FORCE_PATH_STYLE ===
+          "true"
+            ? { forcePathStyle: true }
+            : {}),
+          ...(process.env.MONITORING_BILLING_SOURCE_KMS_KEY_ID
+            ? {
+                kmsKeyId:
+                  process.env.MONITORING_BILLING_SOURCE_KMS_KEY_ID,
+              }
+            : {}),
+        },
+      ),
+      new PostgresMonitoringProviderBillingSourceRepository(pool),
+      new PostgresWorkspaceRepository(pool),
+      dependencies,
+      new EnvironmentMonitoringProviderBillingSecretResolver(),
       {
-        ...(authToken ? { authToken } : {}),
+        allowedEndpointHosts: commaSeparatedValues(
+          process.env.MONITORING_BILLING_FETCH_ALLOWED_HOSTS,
+        ),
         maximumResponseBytes: positiveInteger(
           process.env.MONITORING_BILLING_FETCH_MAX_RESPONSE_BYTES,
           Math.ceil(maximumSourceBytes * 4 / 3) + 1024 * 1024,
         ),
         maximumSourceBytes,
+        requireAuthToken: process.env.NODE_ENV === "production",
+        requireEndpointAllowlist:
+          process.env.NODE_ENV === "production",
+        requireHttps: process.env.NODE_ENV === "production",
+        ...(process.env.MONITORING_BILLING_FETCH_SYSTEM_SUBJECT?.trim()
+          ? {
+              systemSubject:
+                process.env.MONITORING_BILLING_FETCH_SYSTEM_SUBJECT,
+            }
+          : {}),
         timeoutMs: positiveInteger(
           process.env.MONITORING_BILLING_FETCH_TIMEOUT_MS,
           30_000,
         ),
       },
-    ),
-    new S3MonitoringProviderBillingSourceStore(
-      requiredEnvironment("MONITORING_BILLING_SOURCE_BUCKET"),
-      {
-        ...(process.env.AWS_REGION
-          ? { region: process.env.AWS_REGION }
-          : {}),
-        ...(process.env.MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER
-          ? {
-              expectedBucketOwner:
-                process.env.MONITORING_BILLING_SOURCE_EXPECTED_BUCKET_OWNER,
-            }
-          : {}),
-        ...(process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT
-          ? {
-              endpoint:
-                process.env.MONITORING_BILLING_SOURCE_S3_ENDPOINT,
-            }
-          : {}),
-        ...(process.env.MONITORING_BILLING_SOURCE_S3_FORCE_PATH_STYLE ===
-        "true"
-          ? { forcePathStyle: true }
-          : {}),
-        ...(process.env.MONITORING_BILLING_SOURCE_KMS_KEY_ID
-          ? {
-              kmsKeyId:
-                process.env.MONITORING_BILLING_SOURCE_KMS_KEY_ID,
-            }
-          : {}),
-      },
-    ),
-    new PostgresMonitoringProviderBillingSourceRepository(pool),
-    new PostgresWorkspaceRepository(pool),
-    dependencies,
-    {
-      maximumSourceBytes,
-      ...(process.env.MONITORING_BILLING_FETCH_SYSTEM_SUBJECT?.trim()
-        ? {
-            systemSubject:
-              process.env.MONITORING_BILLING_FETCH_SYSTEM_SUBJECT,
-          }
-        : {}),
-    },
-  );
+    );
 
-  return new MonitoringProviderBillingFetchSchedulerService(
-    fetcher,
-    requiredEnvironment("MONITORING_BILLING_FETCH_WORKSPACE_ID"),
+  return new MonitoringProviderBillingMultiTargetSchedulerService(
+    repository,
+    executor,
     dependencies,
     {
+      batchSize: positiveInteger(
+        process.env.MONITORING_BILLING_FETCH_BATCH_SIZE,
+        100,
+      ),
       failureRetryDelayMs: positiveInteger(
         process.env.MONITORING_BILLING_FETCH_FAILURE_RETRY_DELAY_MS,
         15 * 60_000,
       ),
-      intervalMs,
-      lookbackMs: positiveInteger(
-        process.env.MONITORING_BILLING_FETCH_LOOKBACK_MS,
-        intervalMs,
+      runningLeaseMs: positiveInteger(
+        process.env.MONITORING_BILLING_FETCH_RUNNING_LEASE_MS,
+        5 * 60_000,
       ),
     },
   );
+}
+
+function commaSeparatedValues(value: string | undefined): string[] {
+  return value
+    ? value.split(",").map((item) => item.trim()).filter(Boolean)
+    : [];
 }
 
 function enabled(name: string): boolean {

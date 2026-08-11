@@ -22,6 +22,7 @@ import {
   MonitoringAllowlistService,
   MonitoringProviderBillingService,
   MonitoringProviderBillingImportService,
+  MonitoringProviderBillingFetchConfigurationService,
   MonitoringRunQueryService,
   MonitoringService,
   WorkService,
@@ -56,6 +57,7 @@ import {
   InMemoryMonitoringProviderBillingRepository,
   InMemoryMonitoringProviderBillingImportRepository,
   InMemoryMonitoringProviderBillingSourceRepository,
+  InMemoryMonitoringProviderBillingFetchRepository,
   InMemoryMonitoringProviderCallRepository,
   InMemoryMonitoringRunQueryRepository,
   InMemoryNotificationRepository,
@@ -93,6 +95,7 @@ export interface AppContext {
   monitoringAllowlistService: MonitoringAllowlistService;
   monitoringProviderBillingService: MonitoringProviderBillingService;
   monitoringProviderBillingImportService: MonitoringProviderBillingImportService;
+  monitoringProviderBillingFetchConfigurationService: MonitoringProviderBillingFetchConfigurationService;
   monitoringRunQueryService: MonitoringRunQueryService;
   monitoringService: MonitoringService;
   workspaceAccess: WorkspaceAccess;
@@ -156,6 +159,8 @@ export function createAppContext(
       new InMemoryMonitoringProviderBillingImportRepository(),
     monitoringProviderBillingSources:
       new InMemoryMonitoringProviderBillingSourceRepository(),
+    monitoringProviderBillingFetch:
+      new InMemoryMonitoringProviderBillingFetchRepository(),
     monitoringProviderCalls:
       options.monitoringProviderCallRepository ??
       new InMemoryMonitoringProviderCallRepository(),
@@ -321,6 +326,11 @@ export function createAppContext(
         repositories.monitoringProviderCalls,
         repositories.monitoringProviderBilling,
         repositories.monitoringProviderBillingImports,
+        dependencies,
+      ),
+    monitoringProviderBillingFetchConfigurationService:
+      new MonitoringProviderBillingFetchConfigurationService(
+        repositories.monitoringProviderBillingFetch,
         dependencies,
       ),
     monitoringRunQueryService: new MonitoringRunQueryService(

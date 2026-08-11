@@ -902,6 +902,71 @@ export interface ImportMonitoringProviderBillingExportResponse {
   rows: MonitoringProviderBillingImportRowResponse[];
 }
 
+export interface CreateMonitoringProviderBillingFetchConfigurationRequest {
+  authSecretReference?: string;
+  enabled?: boolean;
+  endpointUrl: string;
+  intervalMs?: number;
+  lookbackMs?: number;
+  provider: string;
+}
+
+export interface UpdateMonitoringProviderBillingFetchConfigurationRequest {
+  authSecretReference?: null | string;
+  enabled?: boolean;
+  endpointUrl?: string;
+  intervalMs?: number;
+  lookbackMs?: number;
+}
+
+export interface MonitoringProviderBillingFetchConfigurationResponse {
+  authSecretReference?: string;
+  createdAt: string;
+  createdBySubject: string;
+  enabled: boolean;
+  endpointUrl: string;
+  id: string;
+  intervalMs: number;
+  lookbackMs: number;
+  provider: string;
+  updatedAt: string;
+  updatedBySubject: string;
+  workspaceId: string;
+}
+
+export interface ListMonitoringProviderBillingFetchConfigurationsResponse {
+  items: MonitoringProviderBillingFetchConfigurationResponse[];
+  nextCursor: null | string;
+}
+
+export type MonitoringProviderBillingFetchRunStatus =
+  | "failed"
+  | "running"
+  | "succeeded";
+
+export interface MonitoringProviderBillingFetchRunResponse {
+  attemptCount: number;
+  billingImportId?: string;
+  configurationId: string;
+  errorCode?: string;
+  finishedAt?: string;
+  id: string;
+  lastFailedAt?: string;
+  lastFailureCode?: string;
+  periodEndedAt: string;
+  periodStartedAt: string;
+  provider: string;
+  startedAt: string;
+  status: MonitoringProviderBillingFetchRunStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface ListMonitoringProviderBillingFetchRunsResponse {
+  items: MonitoringProviderBillingFetchRunResponse[];
+  nextCursor: null | string;
+}
+
 export interface MonitoringProviderCallResponse {
   billing?: MonitoringProviderBillingRecordResponse;
   currency?: string;

@@ -54,6 +54,10 @@ export const MONITORING_PROVIDER_BILLING_IMPORTS_MIGRATION_ID =
   "038_monitoring_provider_billing_imports";
 export const WORKSPACE_DELETION_BILLING_SOURCES_MIGRATION_ID =
   "039_workspace_deletion_billing_sources";
+export const MONITORING_PROVIDER_BILLING_FETCH_TARGETS_MIGRATION_ID =
+  "040_monitoring_provider_billing_fetch_targets";
+export const MONITORING_PROVIDER_BILLING_IMPORT_COUNT_GUARD_FIX_MIGRATION_ID =
+  "041_monitoring_provider_billing_import_count_guard_fix";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -949,7 +953,7 @@ CREATE TABLE IF NOT EXISTS monitoring_runs (
   ),
   started_at timestamptz NOT NULL,
   finished_at timestamptz,
-  updated_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= started_at),
   UNIQUE (workspace_id, id),
   UNIQUE (
     workspace_id,
@@ -1120,7 +1124,7 @@ CREATE TABLE IF NOT EXISTS monitoring_provider_calls (
   ),
   started_at timestamptz NOT NULL,
   finished_at timestamptz,
-  updated_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= started_at),
   UNIQUE (workspace_id, id),
   FOREIGN KEY (workspace_id, work_id)
     REFERENCES works (workspace_id, id)
@@ -3630,4 +3634,243 @@ ALTER TABLE workspace_deletion_objects
       'monitoring_billing_source'
     )
   );
+`;
+
+export const MONITORING_PROVIDER_BILLING_FETCH_TARGETS_SQL = `
+CREATE TABLE monitoring_provider_billing_fetch_configurations (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  endpoint_url text NOT NULL CHECK (
+    char_length(endpoint_url) BETWEEN 1 AND 2048
+  ),
+  auth_secret_reference text CHECK (
+    auth_secret_reference IS NULL OR
+    char_length(auth_secret_reference) BETWEEN 1 AND 500
+  ),
+  interval_ms bigint NOT NULL CHECK (
+    interval_ms BETWEEN 60000 AND 2678400000
+  ),
+  lookback_ms bigint NOT NULL CHECK (
+    lookback_ms BETWEEN 60000 AND 7776000000
+  ),
+  enabled boolean NOT NULL,
+  created_by_subject text NOT NULL CHECK (
+    char_length(created_by_subject) BETWEEN 1 AND 500
+  ),
+  updated_by_subject text NOT NULL CHECK (
+    char_length(updated_by_subject) BETWEEN 1 AND 500
+  ),
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= created_at),
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, provider),
+  FOREIGN KEY (workspace_id) REFERENCES workspaces (id) ON DELETE CASCADE
+);
+
+CREATE TABLE monitoring_provider_billing_fetch_runs (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  configuration_id text NOT NULL,
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  period_started_at timestamptz NOT NULL,
+  period_ended_at timestamptz NOT NULL,
+  status text NOT NULL CHECK (status IN ('running', 'succeeded', 'failed')),
+  attempt_count integer NOT NULL CHECK (attempt_count > 0),
+  billing_import_id text,
+  error_code text CHECK (
+    error_code IS NULL OR error_code ~ '^[a-z0-9_]{1,100}$'
+  ),
+  last_failure_code text CHECK (
+    last_failure_code IS NULL OR
+    last_failure_code ~ '^[a-z0-9_]{1,100}$'
+  ),
+  last_failed_at timestamptz,
+  started_at timestamptz NOT NULL,
+  finished_at timestamptz,
+  updated_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  UNIQUE (
+    workspace_id, configuration_id, period_started_at, period_ended_at
+  ),
+  FOREIGN KEY (workspace_id, configuration_id)
+    REFERENCES monitoring_provider_billing_fetch_configurations (
+      workspace_id, id
+    )
+    ON DELETE CASCADE,
+  FOREIGN KEY (workspace_id, billing_import_id)
+    REFERENCES monitoring_provider_billing_imports (workspace_id, id)
+    ON DELETE RESTRICT,
+  CONSTRAINT monitoring_provider_billing_fetch_run_period_check CHECK (
+    period_started_at <= period_ended_at
+  ),
+  CONSTRAINT monitoring_provider_billing_fetch_run_failure_check CHECK (
+    (last_failure_code IS NULL AND last_failed_at IS NULL) OR
+    (last_failure_code IS NOT NULL AND last_failed_at IS NOT NULL)
+  ),
+  CONSTRAINT monitoring_provider_billing_fetch_run_status_check CHECK (
+    (
+      status = 'running' AND billing_import_id IS NULL AND
+      error_code IS NULL AND finished_at IS NULL
+    ) OR (
+      status = 'succeeded' AND billing_import_id IS NOT NULL AND
+      error_code IS NULL AND finished_at IS NOT NULL AND
+      finished_at >= started_at
+    ) OR (
+      status = 'failed' AND billing_import_id IS NULL AND
+      error_code IS NOT NULL AND finished_at IS NOT NULL AND
+      finished_at >= started_at AND last_failure_code = error_code AND
+      last_failed_at = finished_at
+    )
+  )
+);
+
+CREATE INDEX monitoring_provider_billing_fetch_configurations_enabled_idx
+  ON monitoring_provider_billing_fetch_configurations (
+    workspace_id, updated_at ASC, id ASC
+  )
+  WHERE enabled = true;
+CREATE INDEX monitoring_provider_billing_fetch_runs_recent_idx
+  ON monitoring_provider_billing_fetch_runs (
+    workspace_id, started_at DESC, id DESC
+  );
+
+ALTER TABLE monitoring_provider_billing_fetch_configurations
+  ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_fetch_configurations
+  FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_fetch_configurations_isolation
+  ON monitoring_provider_billing_fetch_configurations
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+ALTER TABLE monitoring_provider_billing_fetch_runs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE monitoring_provider_billing_fetch_runs FORCE ROW LEVEL SECURITY;
+CREATE POLICY monitoring_provider_billing_fetch_runs_workspace_isolation
+  ON monitoring_provider_billing_fetch_runs
+  USING (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  )
+  WITH CHECK (
+    workspace_id = nullif(current_setting('app.workspace_id', true), '')
+  );
+
+CREATE FUNCTION protect_monitoring_provider_billing_fetch_configuration()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR
+     NEW.workspace_id IS DISTINCT FROM OLD.workspace_id OR
+     NEW.provider IS DISTINCT FROM OLD.provider OR
+     NEW.created_by_subject IS DISTINCT FROM OLD.created_by_subject OR
+     NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'provider billing fetch configuration identity is immutable';
+  END IF;
+  IF NEW.updated_at < OLD.updated_at THEN
+    RAISE EXCEPTION 'provider billing fetch configuration time cannot move backward';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_fetch_configuration_guard
+BEFORE UPDATE ON monitoring_provider_billing_fetch_configurations
+FOR EACH ROW EXECUTE FUNCTION protect_monitoring_provider_billing_fetch_configuration();
+
+CREATE FUNCTION protect_monitoring_provider_billing_fetch_run_identity()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR
+     NEW.workspace_id IS DISTINCT FROM OLD.workspace_id OR
+     NEW.configuration_id IS DISTINCT FROM OLD.configuration_id OR
+     NEW.provider IS DISTINCT FROM OLD.provider OR
+     NEW.period_started_at IS DISTINCT FROM OLD.period_started_at OR
+     NEW.period_ended_at IS DISTINCT FROM OLD.period_ended_at THEN
+    RAISE EXCEPTION 'provider billing fetch run identity is immutable';
+  END IF;
+  IF OLD.status = 'succeeded' THEN
+    RAISE EXCEPTION 'provider billing fetch succeeded runs are immutable';
+  END IF;
+  IF (
+    NEW.status = 'running' AND
+    NEW.attempt_count = OLD.attempt_count + 1
+  ) OR (
+    OLD.status = 'running' AND
+    NEW.status IN ('succeeded', 'failed') AND
+    NEW.attempt_count = OLD.attempt_count
+  ) THEN
+    RETURN NEW;
+  END IF;
+  RAISE EXCEPTION 'provider billing fetch run transition is invalid';
+END;
+$$;
+CREATE TRIGGER monitoring_provider_billing_fetch_run_identity_guard
+BEFORE UPDATE ON monitoring_provider_billing_fetch_runs
+FOR EACH ROW EXECUTE FUNCTION protect_monitoring_provider_billing_fetch_run_identity();
+`;
+
+export const MONITORING_PROVIDER_BILLING_IMPORT_COUNT_GUARD_FIX_SQL = `
+CREATE OR REPLACE FUNCTION verify_monitoring_provider_billing_import_counts()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  target_workspace_id text;
+  target_import_id text;
+  expected_row_count integer;
+  expected_matched_count integer;
+  expected_ambiguous_count integer;
+  expected_unmatched_count integer;
+  actual_row_count integer;
+  actual_matched_count integer;
+  actual_ambiguous_count integer;
+  actual_unmatched_count integer;
+BEGIN
+  IF TG_TABLE_NAME = 'monitoring_provider_billing_imports' THEN
+    IF TG_OP = 'DELETE' THEN
+      target_workspace_id := OLD.workspace_id;
+      target_import_id := OLD.id;
+    ELSE
+      target_workspace_id := NEW.workspace_id;
+      target_import_id := NEW.id;
+    END IF;
+  ELSE
+    IF TG_OP = 'DELETE' THEN
+      target_workspace_id := OLD.workspace_id;
+      target_import_id := OLD.import_id;
+    ELSE
+      target_workspace_id := NEW.workspace_id;
+      target_import_id := NEW.import_id;
+    END IF;
+  END IF;
+
+  SELECT row_count, matched_row_count, ambiguous_row_count, unmatched_row_count
+  INTO expected_row_count, expected_matched_count,
+       expected_ambiguous_count, expected_unmatched_count
+  FROM monitoring_provider_billing_imports
+  WHERE workspace_id = target_workspace_id AND id = target_import_id;
+
+  IF NOT FOUND THEN
+    RETURN NULL;
+  END IF;
+
+  SELECT
+    COUNT(*)::integer,
+    COUNT(*) FILTER (WHERE match_status = 'matched')::integer,
+    COUNT(*) FILTER (WHERE match_status = 'ambiguous')::integer,
+    COUNT(*) FILTER (WHERE match_status = 'unmatched')::integer
+  INTO actual_row_count, actual_matched_count,
+       actual_ambiguous_count, actual_unmatched_count
+  FROM monitoring_provider_billing_import_rows
+  WHERE workspace_id = target_workspace_id AND import_id = target_import_id;
+
+  IF expected_row_count IS DISTINCT FROM actual_row_count OR
+     expected_matched_count IS DISTINCT FROM actual_matched_count OR
+     expected_ambiguous_count IS DISTINCT FROM actual_ambiguous_count OR
+     expected_unmatched_count IS DISTINCT FROM actual_unmatched_count THEN
+    RAISE EXCEPTION 'provider billing import counts do not match rows';
+  END IF;
+  RETURN NULL;
+END;
+$$;
 `;

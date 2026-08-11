@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.0 |
-| 기준일 | 2026-07-26 |
+| 문서 버전 | v1.1 |
+| 기준일 | 2026-08-11 |
 | 인증 | 관리형 OIDC 액세스 토큰 |
 | 권한 | Workspace Membership 기반 RBAC |
 | 데이터 격리 | 애플리케이션 권한 검사 + PostgreSQL RLS |
@@ -107,7 +107,7 @@ OIDC 변수가 전혀 없고 운영 환경이 아니면 기존 로컬 흐름을 
 
 - `GET /v1/works`, `GET /v1/works/{workId}/files`, `GET /v1/detections`, `GET /v1/cases`: `read`
 - 작품·Vault 업로드·탐지·사건의 생성·상태·판정 변경: `write`
-- 공급자 호출 청구 대조: `manage_billing`
+- 공급자 호출 청구 대조·정정, export import와 자동 fetch 설정·실행 이력: `manage_billing`
 
 인증 실패는 `401 authentication_required`와 `WWW-Authenticate: Bearer`를 반환한다. 멤버십 부재와 역할 부족은 모두 `403 permission_denied`로 응답해 작업공간 존재 여부를 노출하지 않는다.
 

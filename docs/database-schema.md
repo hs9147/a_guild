@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.20 |
-| 기준일 | 2026-08-09 |
+| 문서 버전 | v1.22 |
+| 기준일 | 2026-08-11 |
 | 데이터베이스 | PostgreSQL 17 |
 | 구현 소스 | `packages/infrastructure/src/postgres/schema.ts`, `migrations.ts` |
 | 적용 범위 | Workspace·삭제 원장, 작품, Vault, 탐지 실행, 탐지, 사건, URL 캡처, 사용자 증거 첨부, 대응 문서·리비전·발송·수신, 라이선스 갱신·발급 문서·구매자 수락 증적·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
@@ -32,6 +32,8 @@ Workspace·Membership이 OIDC `sub`와 역할을 연결한다. 모든 업무 테
 | `monitoring_provider_billing_imports` | 공급자 청구 export 원장 | 원본·정규화 SHA-256, 기간, 행별 매칭 집계와 가져오기 주체 |
 | `monitoring_provider_billing_import_rows` | 청구 export 불변 행 | request ID·금액·통화, exact/중복/다중 매칭 판단과 추천 대상 호출 |
 | `monitoring_provider_billing_sources` | 자동 수집 청구 원문 원장 | import에 연결된 비공개 객체 key·SHA-256·형식·크기·보관 시각 |
+| `monitoring_provider_billing_fetch_configurations` | 청구 자동 수집 target | 공급자·endpoint·secret 참조·주기·활성 상태와 생성/변경 감사 |
+| `monitoring_provider_billing_fetch_runs` | 기간별 분산 실행 원장 | claim 상태·attempt·lease 시각·성공 import와 마지막 실패 |
 | `monitoring_allowlist_entries` | 정상 사용 허용 규칙 | 작업공간·작품 범위 도메인과 하위 도메인 정책 |
 | `licenses` | 라이선스 계약 스냅샷 | 구매자·기간·상태·구조화 조건·수행 주체 |
 | `license_templates` | 재사용 라이선스 조건 | 현재 이름·조건·도메인·기본 이용 기간과 생성 출처 |
@@ -80,6 +82,9 @@ erDiagram
     MONITORING_PROVIDER_CALLS ||--o{ MONITORING_PROVIDER_BILLING_RECORDS : "workspace_id + call_id"
     MONITORING_PROVIDER_BILLING_IMPORTS ||--|{ MONITORING_PROVIDER_BILLING_IMPORT_ROWS : "workspace_id + import_id"
     MONITORING_PROVIDER_BILLING_IMPORTS ||--o| MONITORING_PROVIDER_BILLING_SOURCES : "workspace_id + import_id + source_sha256"
+    WORKSPACES ||--o{ MONITORING_PROVIDER_BILLING_FETCH_CONFIGURATIONS : "workspace_id"
+    MONITORING_PROVIDER_BILLING_FETCH_CONFIGURATIONS ||--o{ MONITORING_PROVIDER_BILLING_FETCH_RUNS : "workspace_id + configuration_id"
+    MONITORING_PROVIDER_BILLING_IMPORTS ||--o{ MONITORING_PROVIDER_BILLING_FETCH_RUNS : "successful billing_import_id"
     MONITORING_PROVIDER_CALLS ||--o{ MONITORING_PROVIDER_BILLING_IMPORT_ROWS : "exact matched_call_id"
     WORKS ||--o{ DETECTIONS : "workspace_id + work_id"
     WORKS ||--o{ RIGHTS_CASES : "workspace_id + work_id"
@@ -341,6 +346,38 @@ erDiagram
         text content_type
         bigint size_bytes
         timestamptz archived_at
+    }
+
+    MONITORING_PROVIDER_BILLING_FETCH_CONFIGURATIONS {
+        text id PK
+        text workspace_id FK
+        text provider
+        text endpoint_url
+        text auth_secret_reference
+        bigint interval_ms
+        bigint lookback_ms
+        boolean enabled
+        text created_by_subject
+        text updated_by_subject
+        timestamptz created_at
+        timestamptz updated_at
+    }
+
+    MONITORING_PROVIDER_BILLING_FETCH_RUNS {
+        text id PK
+        text workspace_id
+        text configuration_id FK
+        text provider
+        timestamptz period_started_at
+        timestamptz period_ended_at
+        text status
+        integer attempt_count
+        text billing_import_id FK
+        text error_code
+        text last_failure_code
+        timestamptz last_failed_at
+        timestamptz started_at
+        timestamptz finished_at
     }
 
     MONITORING_ALLOWLIST_ENTRIES {
@@ -705,6 +742,12 @@ import 원장은 공급자·원본 참조, 원본 SHA-256, 서버 정규화 SHA-
 행 원장은 1부터 증가하는 `row_number`, 선택적 `provider_request_id`, 공급자 참조, 과금 단위·`numeric(30,0)` 마이크로 금액·ISO 통화, 선택적 사용 기간과 매칭 상태·사유·후보 수를 보존한다. exact 1:1만 `matched_call_id` 복합 외래 키를 가지며 import 시점에 이미 대조된 호출은 `existing_billing_record_id`도 고정한다. export 내부 request ID 중복, 호출 원장의 다중 request ID, ID 누락과 미매칭은 각각 별도 사유로 남고 추천 확정은 수행하지 않는다. 두 테이블의 UPDATE는 trigger가 거부하며 RLS와 최근 import·상태·request ID 인덱스를 적용한다.
 
 자동 fetch가 비공개 객체 저장소 PUT까지 완료하면 source 원장에 import별 최대 한 행을 기록한다. `(workspace_id, import_id, sha256)` 복합 외래 키가 원장의 hash와 import의 실제 원본 hash를 묶고, 전역 유일 `object_key`, 1~100 MiB 크기, content type과 보관 시각을 저장한다. 수동 import처럼 원문 객체를 보관하지 않은 import에는 source 행이 없다. source 행은 UPDATE할 수 없고 import 삭제 시 함께 제거되며, 작업공간 삭제 inventory는 이 행에 실제 기록된 객체만 대상으로 삼는다.
+
+### 3.6.4 `monitoring_provider_billing_fetch_configurations`, `monitoring_provider_billing_fetch_runs`
+
+설정 원장은 작업공간·공급자별 하나의 endpoint, 원문 값이 아닌 최대 500자의 secret 참조, 1분~31일 주기, 1분~90일 조회 기간, 활성 상태와 생성·변경 주체·시각을 저장한다. 공급자와 최초 생성 감사 식별자는 trigger로 불변이며 endpoint·secret 참조·주기·활성 상태만 변경할 수 있다. 실제 token은 이 스키마에 저장하지 않는다.
+
+실행 원장은 `(workspace_id, configuration_id, period_started_at, period_ended_at)`를 유일하게 묶어 여러 Scheduler의 같은 기간 중복 획득을 차단한다. 상태는 `running|succeeded|failed`이고 재claim마다 `attempt_count`를 정확히 1 증가시킨다. 저장소의 완료·실패 전이는 현재 `attempt_count`가 실행자가 획득한 값과 일치할 때만 수행해 만료된 lease 소유자의 늦은 쓰기를 차단한다. 성공은 같은 작업공간 billing import FK와 종료 시각이 필요하며, 실패는 안전한 오류 코드·종료 시각과 동일한 마지막 실패 코드·시각을 남긴다. 재시도 뒤 성공해도 마지막 실패 쌍은 감사 목적으로 유지한다. trigger는 `running → succeeded|failed`, lease/retry의 `running|failed → running`만 허용하고 성공 행의 모든 UPDATE를 거부한다. 설정·실행 복합 FK, 최근 실행·활성 설정 인덱스, 상태 shape CHECK와 두 테이블의 RLS를 적용한다.
 
 ### 3.7 `monitoring_allowlist_entries`
 
@@ -1090,7 +1133,7 @@ manifest는 JSON 객체여야 하며 내부 `packageId`, `workspaceId`, 사건·
 
 ### 3.18 작업공간 RLS 정책
 
-`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_provider_billing_imports`, `monitoring_provider_billing_import_rows`, `monitoring_provider_billing_sources`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `license_acceptance_sessions`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
+`works`, `work_metadata_revisions`, `vault_files`, `monitoring_runs`, `monitoring_provider_calls`, `monitoring_provider_billing_records`, `monitoring_provider_billing_imports`, `monitoring_provider_billing_import_rows`, `monitoring_provider_billing_sources`, `monitoring_provider_billing_fetch_configurations`, `monitoring_provider_billing_fetch_runs`, `monitoring_allowlist_entries`, `licenses`, `license_templates`, `license_template_revisions`, `license_domains`, `license_documents`, `license_acceptance_sessions`, `detections`, `rights_cases`, `case_timeline_events`, `case_captures`, `case_evidence_attachments`, `case_responses`, `case_response_revisions`, 대응 발송·공급자 이벤트·수신 응답, `evidence_packages`, `workspace_deletion_requests`, `workspace_deletion_objects`에는 테이블별 작업공간 격리 정책이 있다.
 
 - `ENABLE ROW LEVEL SECURITY`와 `FORCE ROW LEVEL SECURITY` 적용
 - `USING`: 다른 작업공간 행을 조회·수정·삭제 대상에서 제외
@@ -1242,6 +1285,8 @@ PostgreSQL 어댑터는 `snake_case` 행을 API 계약의 `camelCase` 스냅샷�
 | 37 | `037_case_capture_types` | HTTP·browser capture type, renderer·dimensions shape 제약, 유형 조회 인덱스와 불변 trigger |
 | 38 | `038_monitoring_provider_billing_imports` | 청구 export·행 원장, exact request-ID 매칭 FK, count 검증·불변 trigger와 RLS |
 | 39 | `039_workspace_deletion_billing_sources` | 자동 fetch 원문 객체 원장·불변성·RLS, 삭제 저장소 종류와 import-before-call 정리 경계 |
+| 40 | `040_monitoring_provider_billing_fetch_targets` | 다중 target 설정·secret 참조, 기간별 분산 claim·lease·실패 실행 원장과 RLS |
+| 41 | `041_monitoring_provider_billing_import_count_guard_fix` | import·행 공용 deferred count trigger의 테이블별 식별자 안전 분기 보정 |
 
 실행 방식:
 
