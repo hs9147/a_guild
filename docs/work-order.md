@@ -165,3 +165,46 @@
 **그 구분을 그대로 둔다.** 파티 협업이 필요해지면 그때 `gateway.ts`의 신원 표에 줄이 하나 는다 — **지금은 그 줄이 없는 것이 맞다.**
 
 > **`AGENT_ENDPOINTS`·`ROUTES`에 guild가 없는 것은 결함이 아니다.** 부르지 않기로 한 것이다.
+
+---
+
+## IR-11 업무지시 — 발급자가 정해졌다. guild는 검증자다 (2026-08-20)
+
+> **주관자 확정:** *"최적안 진행"* — `B5` = **Identity Platform** · `ADR-1` 축 가 = **안 A**
+> **정본:** [업무지시서 §47](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md)
+
+### 총괄이 먼저 정정한다 — 이 표에서 guild를 빠뜨렸었다
+
+§47.2가 검증자를 세면서 **a_guild를 세지 않았다.** [§44.6](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md)에서 *"guild가 메뉴가 되면서 사용자 경로에 들어왔다"*고 적어 놓고, **검증자 목록을 만들 때 열지 않았다.** 고쳤다.
+
+### 실측 — **guild는 된다.** 넷 중 둘만 깨진다
+
+```
+apps/api/src/auth/oidc-authenticator.ts:42   createRemoteJWKSet(new URL(options.jwksUrl))
+                                       :89   const jwksUrl = environment.OIDC_JWKS_URL
+```
+
+| 저장소 | 어떻게 찾나 | |
+|---|---|---|
+| ethos | 디스커버리 → `jwks_uri` | ✅ |
+| **a_guild** | **`OIDC_JWKS_URL` 설정 + `jose` `createRemoteJWKSet`** | 🟡 **된다** |
+| society | `${issuer}/keys` — 경로를 지어냄 | ⛔ |
+| afo | 정적 JWKS | ⛔ |
+
+**`jose`의 `createRemoteJWKSet`이 키 회전·캐시·재조회를 처리한다.** afo가 걸린 *"정적 키가 조용히 낡는다"*가 guild에는 없다.
+
+### 그래서 할 것 — **코드가 아니라 값 하나다**
+
+| # | | 완료 기준 |
+|---|---|---|
+| **①** | **`OIDC_ISSUER`·`OIDC_AUDIENCE`·`OIDC_JWKS_URL` 셋을 Identity Platform 값으로 맞춘다** | 세 값이 배포 문서에 있고, **`OIDC_JWKS_URL`이 발급자 주소에서 유도되지 않는다는 사실**이 적혀 있다 |
+
+> **③번째 값이 요점이다.** Identity Platform은 **발급자와 JWKS가 다른 호스트에 있다** — `${issuer}/keys` 같은 규칙으로 짐작하면 틀린다. **society가 정확히 그 가정으로 깨졌다.**
+>
+> **guild는 그 값을 설정으로 받으므로 코드를 고칠 것이 없다.** 다만 **값이 틀리면 조용히 전부 거절**되므로, **그 값이 어디서 오는지를 문서가 말해야 한다.**
+
+### 착수 시점은 그대로다
+
+**`INFRA-12`(a_guild)는 사슬 끝이고 막는 것은 하드웨어다** — [Mac mini 검토 §2](https://github.com/hs9147/chofam/blob/main/docs/mac-mini-operation-review.md)의 *"a_guild 프로덕션 착수가 곧 하드웨어 교체다."*
+
+**①은 값을 적는 일이라 지금 할 수 있고, 기동은 `INFRA-12`다.** IR-10의 `ecosystem-position.md` 정정과 함께 처리하면 된다.
