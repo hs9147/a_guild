@@ -208,3 +208,44 @@ apps/api/src/auth/oidc-authenticator.ts:42   createRemoteJWKSet(new URL(options.
 **`INFRA-12`(a_guild)는 사슬 끝이고 막는 것은 하드웨어다** — [Mac mini 검토 §2](https://github.com/hs9147/chofam/blob/main/docs/mac-mini-operation-review.md)의 *"a_guild 프로덕션 착수가 곧 하드웨어 교체다."*
 
 **①은 값을 적는 일이라 지금 할 수 있고, 기동은 `INFRA-12`다.** IR-10의 `ecosystem-position.md` 정정과 함께 처리하면 된다.
+
+### IR-10·IR-11 갱신 — **둘 다 아직이다. 그리고 둘 다 문서 작업이다** (2026-08-20)
+
+> **총괄이 열어서 확인했다.**
+
+```
+docs/ecosystem-position.md:3
+  "결론부터: a_guild에 지금 요구되는 작업은 없다."   ← 아직 그대로다
+```
+
+**그 문장이 참이 아니게 된 지 하루 됐다**([§44](https://github.com/hs9147/chofam/blob/main/docs/work-orders.md) — guild가 메뉴 다섯 중 하나).
+
+| # | | 상태 |
+|---|---|---|
+| **IR-10 ①** | `ecosystem-position.md`의 *"요구되는 작업이 없다"*를 고친다 | ⬜ |
+| **IR-11 ①** | `OIDC_ISSUER`·`OIDC_AUDIENCE`·`OIDC_JWKS_URL` 셋을 Identity Platform 값으로 | ⬜ |
+
+**둘 다 코드가 아니다.** 기동은 여전히 `INFRA-12`(하드웨어)이고, **이 둘은 그 앞에 적어 두는 일**이다.
+
+### 왜 지금 적어야 하는가 — 다른 저장소가 이미 그 자리에서 깨졌다
+
+**총괄이 검증자 넷을 실측한 결과가 나왔다.** guild는 **되는 쪽**이지만, **되는 이유가 문서에 없으면 다음 사람이 society와 같은 실수를 한다.**
+
+| 저장소 | 무슨 일이 있었나 |
+|---|---|
+| **society** | **`${issuer}/keys`로 경로를 지어냈다.** 목업 발급자를 그 모양으로 세워 `INFRA-7`에서 통과했고, **진짜 발급자가 정해지자 깨졌다** — 고쳤다 |
+| **afo** | **정적 JWKS.** 처음엔 통과하고 **키가 돌아간 뒤 조용히 전부 거절**될 자리였다 — 고쳤다 |
+| **a_guild** | **`OIDC_JWKS_URL` 설정 + `jose`** — 회전을 `jose`가 처리한다. **깨지지 않는다** |
+
+> **IR-11 ①의 요점이 그것이다.** *"값 셋을 적는다"*가 아니라 **"`OIDC_JWKS_URL`이 발급자 주소에서 유도되지 않는다는 사실을 적는다."** Identity Platform은 **발급자와 JWKS가 다른 호스트에 있다.**
+
+### IR-10 ①은 두 문장이 함께 있어야 한다
+
+**하나만 적으면 다음 사람이 틀리게 읽는다.**
+
+| 적을 것 | 빠지면 |
+|---|---|
+| **guild가 메뉴 다섯 중 하나가 됐다** | *"여전히 요구되는 작업이 없다"*로 읽는다 |
+| **착수는 `INFRA-12`(하드웨어)다** | **지금 착수해야 하는 줄 안다** |
+
+**그리고 guild는 개인 전용이다** — 파티 협업 상대 넷(mentor·afo·ethos·terra)에 없다. `AGENT_ENDPOINTS`·`ROUTES`에 guild가 없는 것은 **결함이 아니라 부르지 않기로 한 것**이다.
