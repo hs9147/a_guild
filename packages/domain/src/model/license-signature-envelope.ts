@@ -19,12 +19,21 @@ export interface CreateLicenseSignatureEnvelopeInput {
   providerEnvelopeId: string;
   signerEmail: string;
   signerName: string;
+  sourceDocumentArchivedAt: string;
+  sourceDocumentSha256: string;
+  sourceDocumentSizeBytes: number;
   status: "pending" | "sent";
   workspaceId: string;
 }
 
 export interface ApplyLicenseSignatureProviderEventInput
   extends LicenseSignatureWebhookRequest {
+  completedDocumentArchivedAt?: string;
+  completedDocumentSizeBytes?: number;
+  completionCertificateArchivedAt?: string;
+  completionCertificateContentType?: string;
+  completionCertificateSha256?: string;
+  completionCertificateSizeBytes?: number;
   receivedAt: string;
 }
 
@@ -76,6 +85,18 @@ export class LicenseSignatureEnvelope {
       ),
       signerEmail: email(input.signerEmail),
       signerName: requiredText(input.signerName, "서명자 이름", 200),
+      sourceDocumentArchivedAt: timestamp(
+        input.sourceDocumentArchivedAt,
+        "원본 서명 문서 보관 시각",
+      ),
+      sourceDocumentSha256: sha256(
+        input.sourceDocumentSha256,
+        "원본 서명 문서 SHA-256",
+      ),
+      sourceDocumentSizeBytes: positiveInteger(
+        input.sourceDocumentSizeBytes,
+        "원본 서명 문서 크기",
+      ),
       status: input.status,
       updatedAt: createdAt,
       workspaceId: requiredText(
@@ -132,6 +153,29 @@ export class LicenseSignatureEnvelope {
         input.completedDocumentSha256 ?? "",
         "완료 문서 SHA-256",
       );
+      this.state.completedDocumentArchivedAt = timestamp(
+        input.completedDocumentArchivedAt ?? "",
+        "완료 문서 보관 시각",
+      );
+      this.state.completedDocumentSizeBytes = positiveInteger(
+        input.completedDocumentSizeBytes ?? 0,
+        "완료 문서 크기",
+      );
+      this.state.completionCertificateArchivedAt = timestamp(
+        input.completionCertificateArchivedAt ?? "",
+        "완료 인증서 보관 시각",
+      );
+      this.state.completionCertificateContentType = contentType(
+        input.completionCertificateContentType ?? "",
+      );
+      this.state.completionCertificateSha256 = sha256(
+        input.completionCertificateSha256 ?? "",
+        "완료 인증서 SHA-256",
+      );
+      this.state.completionCertificateSizeBytes = positiveInteger(
+        input.completionCertificateSizeBytes ?? 0,
+        "완료 인증서 크기",
+      );
       this.state.completionProofId = requiredText(
         input.completionProofId ?? "",
         "완료 증명 식별자",
@@ -162,10 +206,16 @@ export class LicenseSignatureEnvelope {
 
   private clearTerminalFields(): void {
     delete this.state.completedAt;
+    delete this.state.completedDocumentArchivedAt;
     delete this.state.completedDocumentSha256;
+    delete this.state.completedDocumentSizeBytes;
     delete this.state.completedSignerEmail;
     delete this.state.completedSignerName;
     delete this.state.completionProofId;
+    delete this.state.completionCertificateArchivedAt;
+    delete this.state.completionCertificateContentType;
+    delete this.state.completionCertificateSha256;
+    delete this.state.completionCertificateSizeBytes;
     delete this.state.declinedAt;
     delete this.state.declineReason;
     delete this.state.failedAt;
@@ -187,6 +237,7 @@ function assertState(snapshot: LicenseSignatureEnvelopeSnapshot): void {
   email(snapshot.signerEmail);
   requiredText(snapshot.signerName, "서명자 이름", 200);
   requiredText(snapshot.createdBySubject, "전자서명 봉투 생성 주체", 500);
+  assertSourceArchive(snapshot);
   if (!ALL_STATUSES.has(snapshot.status)) {
     throw new DomainValidationError("전자서명 봉투 상태가 올바르지 않습니다.");
   }
@@ -241,6 +292,7 @@ function assertState(snapshot: LicenseSignatureEnvelopeSnapshot): void {
     requiredText(snapshot.completedSignerName ?? "", "완료 서명자 이름", 200);
     requiredText(snapshot.completionProofId ?? "", "완료 증명 식별자", 500);
     if (terminalFields.length !== 5) invalidStatusShape();
+    assertCompletionArchive(snapshot, snapshot.createdAt);
   } else if (snapshot.status === "declined") {
     if (
       timestamp(snapshot.declinedAt ?? "", "전자서명 거절 시각") <
@@ -271,6 +323,75 @@ function assertState(snapshot: LicenseSignatureEnvelopeSnapshot): void {
   } else if (terminalFields.length > 0) {
     invalidStatusShape();
   }
+  if (snapshot.status !== "completed" && hasCompletionArchive(snapshot)) {
+    invalidStatusShape();
+  }
+}
+
+function assertSourceArchive(
+  snapshot: LicenseSignatureEnvelopeSnapshot,
+): void {
+  const fields = [
+    snapshot.sourceDocumentArchivedAt,
+    snapshot.sourceDocumentSha256,
+    snapshot.sourceDocumentSizeBytes,
+  ];
+  if (fields.every((value) => value === undefined)) return;
+  if (fields.some((value) => value === undefined)) invalidStatusShape();
+  const archivedAt = timestamp(
+    snapshot.sourceDocumentArchivedAt!,
+    "원본 서명 문서 보관 시각",
+  );
+  if (archivedAt > snapshot.createdAt) invalidStatusShape();
+  sha256(snapshot.sourceDocumentSha256!, "원본 서명 문서 SHA-256");
+  positiveInteger(snapshot.sourceDocumentSizeBytes!, "원본 서명 문서 크기");
+}
+
+function assertCompletionArchive(
+  snapshot: LicenseSignatureEnvelopeSnapshot,
+  createdAt: string,
+): void {
+  const fields = [
+    snapshot.completedDocumentArchivedAt,
+    snapshot.completedDocumentSizeBytes,
+    snapshot.completionCertificateArchivedAt,
+    snapshot.completionCertificateContentType,
+    snapshot.completionCertificateSha256,
+    snapshot.completionCertificateSizeBytes,
+  ];
+  if (fields.every((value) => value === undefined)) return;
+  if (fields.some((value) => value === undefined)) invalidStatusShape();
+  const documentArchivedAt = timestamp(
+    snapshot.completedDocumentArchivedAt!,
+    "완료 문서 보관 시각",
+  );
+  const certificateArchivedAt = timestamp(
+    snapshot.completionCertificateArchivedAt!,
+    "완료 인증서 보관 시각",
+  );
+  if (
+    documentArchivedAt < createdAt ||
+    certificateArchivedAt < createdAt
+  ) {
+    invalidStatusShape();
+  }
+  positiveInteger(snapshot.completedDocumentSizeBytes!, "완료 문서 크기");
+  contentType(snapshot.completionCertificateContentType!);
+  sha256(snapshot.completionCertificateSha256!, "완료 인증서 SHA-256");
+  positiveInteger(snapshot.completionCertificateSizeBytes!, "완료 인증서 크기");
+}
+
+function hasCompletionArchive(
+  snapshot: LicenseSignatureEnvelopeSnapshot,
+): boolean {
+  return [
+    snapshot.completedDocumentArchivedAt,
+    snapshot.completedDocumentSizeBytes,
+    snapshot.completionCertificateArchivedAt,
+    snapshot.completionCertificateContentType,
+    snapshot.completionCertificateSha256,
+    snapshot.completionCertificateSizeBytes,
+  ].some((value) => value !== undefined);
 }
 
 function invalidStatusShape(): never {
@@ -303,6 +424,21 @@ function email(value: string): string {
     !/^[^\s@]+@[^\s@]+\.[^\s@]+$/u.test(normalized)
   ) {
     throw new DomainValidationError("전자서명 서명자 이메일이 올바르지 않습니다.");
+  }
+  return normalized;
+}
+
+function contentType(value: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (
+    normalized.length > 200 ||
+    !/^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/u.test(
+      normalized,
+    )
+  ) {
+    throw new DomainValidationError(
+      "전자서명 완료 인증서 Content-Type이 올바르지 않습니다.",
+    );
   }
   return normalized;
 }

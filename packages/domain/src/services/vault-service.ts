@@ -2,6 +2,8 @@ import type {
   CreateVaultUploadRequest,
   CreateVaultUploadResponse,
   VaultFileResponse,
+  VaultDownloadTargetResponse,
+  VaultFileVisibility,
 } from "@artist-guild/contracts";
 
 import {
@@ -24,6 +26,7 @@ import { detectVaultContentType } from "./vault-file-signature.js";
 
 export interface CreateVaultUploadCommand
   extends CreateVaultUploadRequest {
+  createdBySubject?: string;
   workId: string;
   workspaceId: string;
 }
@@ -32,6 +35,8 @@ export interface VaultServiceOptions {
   allowedContentTypes?: readonly string[];
   maxFileSizeBytes?: number;
   uploadTtlMs?: number;
+  publicDerivativeStore?: VaultObjectStore;
+  publicDownloadTtlMs?: number;
 }
 
 const DEFAULT_ALLOWED_CONTENT_TYPES = [
@@ -47,6 +52,8 @@ export class VaultService {
   readonly maxFileSizeBytes: number;
   private readonly allowedContentTypes: ReadonlySet<string>;
   private readonly uploadTtlMs: number;
+  private readonly publicDerivativeStore: VaultObjectStore | undefined;
+  private readonly publicDownloadTtlMs: number;
 
   constructor(
     private readonly works: WorkRepository,
@@ -61,6 +68,8 @@ export class VaultService {
     this.allowedContentTypes = new Set(
       options.allowedContentTypes ?? DEFAULT_ALLOWED_CONTENT_TYPES,
     );
+    this.publicDerivativeStore = options.publicDerivativeStore;
+    this.publicDownloadTtlMs = options.publicDownloadTtlMs ?? 5 * 60_000;
   }
 
   async createUpload(
@@ -131,6 +140,8 @@ export class VaultService {
         fileName: command.fileName,
         objectKey,
         versionNumber,
+        ...(command.visibility ? { visibility: command.visibility } : {}),
+        visibilityChangedBySubject: command.createdBySubject ?? "system",
         workId: command.workId,
         workspaceId: command.workspaceId,
       },
@@ -243,6 +254,95 @@ export class VaultService {
     }
 
     const files = await this.files.findAllByWork(workspaceId, workId);
+    return files.map((snapshot) => VaultFile.restore(snapshot).response());
+  }
+
+  async changeVisibility(
+    workspaceId: string,
+    fileId: string,
+    visibility: VaultFileVisibility,
+    changedBySubject: string,
+  ): Promise<VaultFileResponse> {
+    const snapshot = await this.files.findById(workspaceId, fileId);
+    if (!snapshot) throw new DomainNotFoundError("Vault 파일을 찾을 수 없습니다.");
+    const file = VaultFile.restore(snapshot);
+    if (!file.changeVisibility(visibility, changedBySubject, this.dependencies)) {
+      return file.response();
+    }
+    const updated = file.snapshot();
+    await this.files.save(file, [
+      createOutboxEvent(
+        {
+          aggregateId: updated.id,
+          aggregateType: "vault_file",
+          occurredAt: updated.visibilityChangedAt,
+          payload: {
+            fromVisibility: snapshot.visibility ?? "monitoring",
+            toVisibility: updated.visibility,
+            workId: updated.workId,
+          },
+          type: "vault.file.visibility.changed",
+          workspaceId,
+        },
+        this.dependencies,
+      ),
+    ]);
+    return file.response();
+  }
+
+  async createPublicDerivativeTarget(
+    workspaceId: string,
+    fileId: string,
+  ): Promise<VaultDownloadTargetResponse> {
+    const snapshot = await this.files.findById(workspaceId, fileId);
+    if (
+      !snapshot ||
+      VaultFile.restore(snapshot).response().visibility !== "public" ||
+      snapshot.status !== "available" ||
+      !snapshot.derivativeObjectKey ||
+      !snapshot.derivativeContentType ||
+      !snapshot.derivativeSha256 ||
+      !snapshot.derivativeSizeBytes
+    ) {
+      throw new DomainNotFoundError("공개된 Vault 파생본을 찾을 수 없습니다.");
+    }
+    const store = this.publicDerivativeStore;
+    if (!store?.createDownloadTarget) {
+      throw new DomainConflictError("공개 파생본 저장소가 구성되지 않았습니다.");
+    }
+    const inspection = await store.inspectAndHash(snapshot.derivativeObjectKey);
+    if (
+      inspection.contentType !== snapshot.derivativeContentType ||
+      inspection.sha256 !== snapshot.derivativeSha256 ||
+      inspection.sizeBytes !== snapshot.derivativeSizeBytes
+    ) {
+      throw new DomainConflictError("공개 파생본 무결성 검증에 실패했습니다.");
+    }
+    const expiresAt = new Date(
+      this.dependencies.clock.now().getTime() + this.publicDownloadTtlMs,
+    ).toISOString();
+    return store.createDownloadTarget({
+      contentType: snapshot.derivativeContentType,
+      expiresAt,
+      fileId,
+      fileName: `${fileId}.webp`,
+      objectKey: snapshot.derivativeObjectKey,
+    });
+  }
+
+  async listFilesPage(input: {
+    after?: { id: string; versionNumber: number };
+    limit: number;
+    workspaceId: string;
+    workId: string;
+  }): Promise<VaultFileResponse[]> {
+    const work = await this.works.findById(input.workspaceId, input.workId);
+
+    if (!work) {
+      throw new DomainNotFoundError("작품을 찾을 수 없습니다.");
+    }
+
+    const files = await this.files.findPageByWork(input);
     return files.map((snapshot) => VaultFile.restore(snapshot).response());
   }
 

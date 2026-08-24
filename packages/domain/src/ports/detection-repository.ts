@@ -15,6 +15,12 @@ export interface DetectionRepository {
     workspaceId: string,
     workId?: string,
   ): Promise<DetectionResponse[]>;
+  findPageByWorkspace(input: {
+    after?: { id: string; lastSeenAt: string };
+    limit: number;
+    workspaceId: string;
+    workId?: string;
+  }): Promise<DetectionResponse[]>;
   findByDedupeKey(
     workspaceId: string,
     dedupeKey: string,
@@ -23,6 +29,13 @@ export interface DetectionRepository {
     workspaceId: string,
     detectionId: string,
   ): Promise<DetectionResponse | null>;
+  recordAtomic(
+    detection: Detection,
+    eventFactory: (
+      stored: DetectionResponse,
+      created: boolean,
+    ) => OutboxEvent,
+  ): Promise<{ created: boolean; detection: DetectionResponse }>;
   save(
     detection: Detection,
     events?: readonly OutboxEvent[],

@@ -48,8 +48,43 @@ describe("VaultFile", () => {
       fileName: "원본.png",
       sha256: "a".repeat(64),
       status: "quarantined",
+      visibility: "monitoring",
+      visibilityChangedBySubject: "system",
     });
     expect(file.response()).not.toHaveProperty("objectKey");
+  });
+
+  it("changes derivative visibility without exposing internal object keys", () => {
+    const file = VaultFile.create(
+      {
+        contentType: "image/png",
+        expectedSizeBytes: 4,
+        expiresAt: "2026-07-26T00:15:00.000Z",
+        fileKind: "source",
+        fileName: "visibility.png",
+        objectKey: "quarantine/workspace/work/file-1",
+        versionNumber: 1,
+        visibility: "private",
+        visibilityChangedBySubject: "artist-1",
+        workId: "work-1",
+        workspaceId: "workspace-1",
+      },
+      dependencies(),
+    );
+
+    expect(
+      file.changeVisibility("public", "editor-1", dependencies()),
+    ).toBe(true);
+    expect(
+      file.changeVisibility("public", "another-editor", dependencies()),
+    ).toBe(false);
+    expect(file.response()).toMatchObject({
+      visibility: "public",
+      visibilityChangedAt: "2026-07-26T00:00:00.000Z",
+      visibilityChangedBySubject: "editor-1",
+    });
+    expect(file.response()).not.toHaveProperty("objectKey");
+    expect(file.response()).not.toHaveProperty("derivativeObjectKey");
   });
 
   it("rejects an object whose actual size differs", () => {

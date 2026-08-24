@@ -60,6 +60,68 @@ export const MONITORING_PROVIDER_BILLING_IMPORT_COUNT_GUARD_FIX_MIGRATION_ID =
   "041_monitoring_provider_billing_import_count_guard_fix";
 export const LICENSE_SIGNATURE_ENVELOPES_MIGRATION_ID =
   "042_license_signature_envelopes";
+export const LICENSE_SIGNATURE_ARTIFACT_ARCHIVE_MIGRATION_ID =
+  "043_license_signature_artifact_archive";
+export const WORKSPACE_DELETION_DUE_CLAIMS_MIGRATION_ID =
+  "044_workspace_deletion_due_claims";
+export const WORKSPACE_DELETION_BACKUP_PROOFS_MIGRATION_ID =
+  "045_workspace_deletion_backup_proofs";
+export const WORKSPACE_RETENTION_EXPIRATIONS_MIGRATION_ID =
+  "046_workspace_retention_expirations";
+export const POSTGRES_RUNTIME_ROLES_MIGRATION_ID =
+  "047_postgres_runtime_roles";
+export const AUDIT_EXPORTS_MIGRATION_ID = "048_audit_exports";
+export const WORKSPACE_DATA_EXPORTS_MIGRATION_ID = "049_workspace_data_exports";
+export const EVENT_OPERATIONS_MIGRATION_ID = "050_event_operations";
+export const CASE_RESPONSE_DELIVERY_WEBHOOK_MIGRATION_ID =
+  "051_case_response_delivery_webhook";
+export const AUTHENTICATED_CASE_CAPTURES_MIGRATION_ID =
+  "052_authenticated_case_captures";
+export const WORKSPACE_EMAIL_INVITATIONS_MIGRATION_ID =
+  "053_workspace_email_invitations";
+export const WORKSPACE_SUPPORT_ACCESS_MIGRATION_ID =
+  "054_workspace_support_access";
+export const WORKSPACE_RETENTION_POLICIES_MIGRATION_ID = "055_workspace_retention_policies";
+export const WORKS_KEYSET_MIGRATION_ID = "056_works_keyset";
+export const CORE_LISTS_KEYSET_MIGRATION_ID = "057_core_lists_keyset";
+export const CASE_DETAILS_MIGRATION_ID = "058_case_details";
+export const DETECTION_NOTIFICATIONS_MIGRATION_ID =
+  "059_detection_notifications";
+export const WORK_AI_DISCLOSURE_MIGRATION_ID = "060_work_ai_disclosure";
+export const VAULT_FILE_VISIBILITY_MIGRATION_ID = "061_vault_file_visibility";
+export const WORK_MONITORING_CONFIGURATION_MIGRATION_ID =
+  "062_work_monitoring_configuration";
+export const SUBSCRIPTION_USAGE_MIGRATION_ID = "063_subscription_usage";
+export const CASE_STATE_LEDGER_GUARD_MIGRATION_ID =
+  "064_case_state_ledger_guard";
+export const WORK_STATE_TRANSITION_GUARD_MIGRATION_ID =
+  "065_work_state_transition_guard";
+export const SUBSCRIPTION_REVISIONS_MIGRATION_ID =
+  "066_subscription_revisions";
+export const SUBSCRIPTION_OUTBOX_MIGRATION_ID =
+  "067_subscription_outbox";
+export const CASE_CAPTURE_ARTIFACTS_MIGRATION_ID =
+  "068_case_capture_artifacts";
+export const CASE_CAPTURE_ARTIFACT_GUARD_MIGRATION_ID =
+  "069_case_capture_artifact_guard";
+export const CASE_CAPTURE_OPERATIONS_MIGRATION_ID =
+  "070_case_capture_operations";
+export const CASE_CAPTURE_OPERATIONS_INDEXES_MIGRATION_ID =
+  "071_case_capture_operations_indexes";
+export const SUBJECT_ACTIVITY_DISCLOSURES_MIGRATION_ID =
+  "072_subject_activity_disclosures";
+export const EVIDENCE_ED25519_MIGRATION_ID =
+  "073_evidence_ed25519";
+export const CASE_RESPONSE_INBOUND_EMAIL_MIGRATION_ID =
+  "074_case_response_inbound_email";
+export const WORKSPACE_EMAIL_INVITATION_DELIVERIES_MIGRATION_ID =
+  "075_workspace_email_invitation_deliveries";
+export const EVIDENCE_KMS_ED25519_MIGRATION_ID =
+  "076_evidence_kms_ed25519";
+export const EVIDENCE_RFC3161_TIMESTAMP_MIGRATION_ID =
+  "077_evidence_rfc3161_timestamp";
+export const EVIDENCE_TSA_CERTIFICATE_STATUS_MIGRATION_ID =
+  "078_evidence_tsa_certificate_status";
 export const MONITORING_RUN_HISTORY_MIGRATION_ID =
   "017_monitoring_run_history";
 export const MONITORING_PROVIDER_CALLS_MIGRATION_ID =
@@ -122,10 +184,10 @@ CREATE TABLE IF NOT EXISTS detections (
 );
 
 CREATE INDEX IF NOT EXISTS detections_workspace_seen_idx
-  ON detections (workspace_id, last_seen_at DESC);
+  ON detections (workspace_id, last_seen_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS detections_work_seen_idx
-  ON detections (workspace_id, work_id, last_seen_at DESC);
+  ON detections (workspace_id, work_id, last_seen_at DESC, id DESC);
 
 CREATE INDEX IF NOT EXISTS detections_review_queue_idx
   ON detections (workspace_id, review_status, last_seen_at DESC);
@@ -137,6 +199,10 @@ CREATE TABLE IF NOT EXISTS rights_cases (
   detection_id text NOT NULL,
   title text NOT NULL,
   subject_url text NOT NULL,
+  counterparty_name text,
+  counterparty_platform text,
+  counterparty_email text,
+  counterparty_contact_url text,
   status text NOT NULL CHECK (
     status IN (
       'new',
@@ -148,6 +214,10 @@ CREATE TABLE IF NOT EXISTS rights_cases (
       'closed_no_action'
     )
   ),
+  resolution_reason text,
+  resolution_outcome text,
+  resolution_recorded_at timestamptz,
+  resolution_recorded_by_subject text,
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL,
   UNIQUE (workspace_id, id),
@@ -157,17 +227,36 @@ CREATE TABLE IF NOT EXISTS rights_cases (
     ON DELETE RESTRICT,
   FOREIGN KEY (workspace_id, detection_id)
     REFERENCES detections (workspace_id, id)
-    ON DELETE RESTRICT
+    ON DELETE RESTRICT,
+  CHECK (
+    (counterparty_name IS NULL OR char_length(counterparty_name) BETWEEN 1 AND 200) AND
+    (counterparty_platform IS NULL OR char_length(counterparty_platform) BETWEEN 1 AND 200) AND
+    (counterparty_email IS NULL OR char_length(counterparty_email) BETWEEN 3 AND 320) AND
+    (counterparty_contact_url IS NULL OR char_length(counterparty_contact_url) BETWEEN 1 AND 4096)
+  ),
+  CHECK (
+    (
+      resolution_reason IS NULL AND resolution_outcome IS NULL AND
+      resolution_recorded_at IS NULL AND resolution_recorded_by_subject IS NULL
+    ) OR (
+      resolution_reason IS NOT NULL AND char_length(resolution_reason) BETWEEN 1 AND 500 AND
+      resolution_outcome IS NOT NULL AND char_length(resolution_outcome) BETWEEN 1 AND 2000 AND
+      resolution_recorded_at IS NOT NULL AND resolution_recorded_by_subject IS NOT NULL AND
+      status IN ('resolved', 'closed_no_action')
+    )
+  )
 );
 
 CREATE INDEX IF NOT EXISTS rights_cases_workspace_updated_idx
-  ON rights_cases (workspace_id, updated_at DESC);
+  ON rights_cases (workspace_id, updated_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS case_timeline_events (
   id text PRIMARY KEY,
   workspace_id text NOT NULL,
   case_id text NOT NULL,
-  event_type text NOT NULL CHECK (event_type IN ('created', 'status_changed')),
+  event_type text NOT NULL CHECK (
+    event_type IN ('created', 'details_updated', 'status_changed')
+  ),
   from_status text,
   to_status text NOT NULL,
   note text,
@@ -459,7 +548,7 @@ CREATE TABLE IF NOT EXISTS vault_files (
 );
 
 CREATE INDEX IF NOT EXISTS vault_files_work_version_idx
-  ON vault_files (workspace_id, work_id, version_number ASC);
+  ON vault_files (workspace_id, work_id, version_number ASC, id ASC);
 
 CREATE INDEX IF NOT EXISTS vault_files_processing_idx
   ON vault_files (status, updated_at ASC)
@@ -2789,6 +2878,8 @@ CREATE TABLE IF NOT EXISTS notification_preferences (
   email text CHECK (
     email IS NULL OR char_length(email) BETWEEN 3 AND 320
   ),
+  detection_created_in_app boolean NOT NULL DEFAULT true,
+  detection_created_email boolean NOT NULL DEFAULT false,
   license_expiry_in_app boolean NOT NULL DEFAULT true,
   license_expiry_email boolean NOT NULL DEFAULT false,
   license_expiry_lead_days integer NOT NULL DEFAULT 14 CHECK (
@@ -2797,7 +2888,9 @@ CREATE TABLE IF NOT EXISTS notification_preferences (
   created_at timestamptz NOT NULL,
   updated_at timestamptz NOT NULL,
   PRIMARY KEY (workspace_id, subject),
-  CHECK (NOT license_expiry_email OR email IS NOT NULL),
+  CONSTRAINT notification_preferences_email_channel_check CHECK (
+    NOT (license_expiry_email OR detection_created_email) OR email IS NOT NULL
+  ),
   CHECK (updated_at >= created_at)
 );
 
@@ -2807,12 +2900,14 @@ CREATE TABLE IF NOT EXISTS notifications (
   recipient_subject text NOT NULL CHECK (
     char_length(recipient_subject) BETWEEN 1 AND 500
   ),
-  type text NOT NULL CHECK (type IN ('license_expiring')),
-  license_id text NOT NULL,
+  type text NOT NULL CHECK (type IN ('detection_created', 'license_expiring')),
+  license_id text,
+  detection_id text,
+  work_id text,
   title text NOT NULL CHECK (char_length(title) BETWEEN 1 AND 300),
   body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 4000),
   dedupe_key text NOT NULL CHECK (char_length(dedupe_key) BETWEEN 1 AND 700),
-  valid_until timestamptz NOT NULL,
+  valid_until timestamptz,
   occurred_at timestamptz NOT NULL,
   read_at timestamptz,
   created_at timestamptz NOT NULL,
@@ -2821,6 +2916,21 @@ CREATE TABLE IF NOT EXISTS notifications (
   FOREIGN KEY (workspace_id, license_id)
     REFERENCES licenses (workspace_id, id)
     ON DELETE CASCADE,
+  FOREIGN KEY (workspace_id, detection_id)
+    REFERENCES detections (workspace_id, id)
+    ON DELETE CASCADE,
+  FOREIGN KEY (workspace_id, work_id)
+    REFERENCES works (workspace_id, id)
+    ON DELETE CASCADE,
+  CONSTRAINT notifications_content_shape_check CHECK (
+    (
+      type = 'license_expiring' AND license_id IS NOT NULL AND
+      valid_until IS NOT NULL AND detection_id IS NULL AND work_id IS NULL
+    ) OR (
+      type = 'detection_created' AND detection_id IS NOT NULL AND
+      work_id IS NOT NULL AND license_id IS NULL AND valid_until IS NULL
+    )
+  ),
   CHECK (read_at IS NULL OR read_at >= created_at)
 );
 
@@ -2875,6 +2985,8 @@ CREATE INDEX IF NOT EXISTS notifications_recipient_occurred_idx
   );
 CREATE INDEX IF NOT EXISTS notifications_license_expiry_idx
   ON notifications (workspace_id, license_id, type, valid_until);
+CREATE INDEX IF NOT EXISTS notifications_detection_idx
+  ON notifications (workspace_id, detection_id, recipient_subject);
 CREATE INDEX IF NOT EXISTS notification_deliveries_due_idx
   ON notification_deliveries (
     workspace_id, status, available_at, created_at, id
@@ -2908,6 +3020,8 @@ BEGIN
      OLD.recipient_subject IS DISTINCT FROM NEW.recipient_subject OR
      OLD.type IS DISTINCT FROM NEW.type OR
      OLD.license_id IS DISTINCT FROM NEW.license_id OR
+     OLD.detection_id IS DISTINCT FROM NEW.detection_id OR
+     OLD.work_id IS DISTINCT FROM NEW.work_id OR
      OLD.title IS DISTINCT FROM NEW.title OR
      OLD.body IS DISTINCT FROM NEW.body OR
      OLD.dedupe_key IS DISTINCT FROM NEW.dedupe_key OR
@@ -3276,6 +3390,8 @@ FOR EACH ROW EXECUTE FUNCTION prevent_monitoring_provider_billing_update();
 `;
 
 export const CASE_CAPTURE_TYPES_SQL = `
+DROP TRIGGER IF EXISTS case_capture_transition ON case_captures;
+
 ALTER TABLE case_captures
   ADD COLUMN capture_type text,
   ADD COLUMN browser_renderer text,
@@ -3343,6 +3459,11 @@ BEGIN
   RETURN NEW;
 END;
 $$;
+
+CREATE TRIGGER case_capture_transition
+BEFORE UPDATE ON case_captures
+FOR EACH ROW
+EXECUTE FUNCTION enforce_case_capture_transition();
 `;
 
 export const MONITORING_PROVIDER_BILLING_IMPORTS_SQL = `
@@ -4109,4 +4230,2502 @@ $$;
 CREATE TRIGGER license_signature_envelope_events_immutable
 BEFORE UPDATE ON license_signature_envelope_events
 FOR EACH ROW EXECUTE FUNCTION prevent_license_signature_envelope_event_update();
+`;
+
+export const LICENSE_SIGNATURE_ARTIFACT_ARCHIVE_SQL = `
+ALTER TABLE license_signature_envelopes
+  ADD COLUMN source_document_object_key text,
+  ADD COLUMN source_document_sha256 text,
+  ADD COLUMN source_document_size_bytes bigint,
+  ADD COLUMN source_document_archived_at timestamptz,
+  ADD COLUMN completed_document_object_key text,
+  ADD COLUMN completed_document_size_bytes bigint,
+  ADD COLUMN completed_document_archived_at timestamptz,
+  ADD COLUMN completion_certificate_object_key text,
+  ADD COLUMN completion_certificate_sha256 text,
+  ADD COLUMN completion_certificate_content_type text,
+  ADD COLUMN completion_certificate_size_bytes bigint,
+  ADD COLUMN completion_certificate_archived_at timestamptz;
+
+ALTER TABLE license_documents
+  ADD CONSTRAINT license_documents_signature_archive_link_unique UNIQUE (
+    workspace_id, id, license_id, license_revision_number, document_sha256
+  );
+
+ALTER TABLE license_signature_envelopes
+  ADD CONSTRAINT license_signature_source_document_hash_fk FOREIGN KEY (
+    workspace_id, license_document_id, license_id,
+    license_revision_number, source_document_sha256
+  ) REFERENCES license_documents (
+    workspace_id, id, license_id, license_revision_number, document_sha256
+  ) ON DELETE CASCADE;
+
+ALTER TABLE license_signature_envelopes
+  ADD CONSTRAINT license_signature_source_archive_check CHECK (
+    (
+      source_document_object_key IS NULL AND
+      source_document_sha256 IS NULL AND
+      source_document_size_bytes IS NULL AND
+      source_document_archived_at IS NULL
+    ) OR (
+      char_length(source_document_object_key) BETWEEN 1 AND 2000 AND
+      source_document_sha256 ~ '^[a-f0-9]{64}$' AND
+      source_document_size_bytes > 0 AND
+      source_document_archived_at <= created_at
+    )
+  ),
+  ADD CONSTRAINT license_signature_completion_archive_check CHECK (
+    (
+      completed_document_object_key IS NULL AND
+      completed_document_size_bytes IS NULL AND
+      completed_document_archived_at IS NULL AND
+      completion_certificate_object_key IS NULL AND
+      completion_certificate_sha256 IS NULL AND
+      completion_certificate_content_type IS NULL AND
+      completion_certificate_size_bytes IS NULL AND
+      completion_certificate_archived_at IS NULL
+    ) OR (
+      status = 'completed' AND
+      char_length(completed_document_object_key) BETWEEN 1 AND 2000 AND
+      completed_document_size_bytes > 0 AND
+      completed_document_archived_at >= created_at AND
+      char_length(completion_certificate_object_key) BETWEEN 1 AND 2000 AND
+      completion_certificate_sha256 ~ '^[a-f0-9]{64}$' AND
+      completion_certificate_content_type ~
+        '^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$' AND
+      completion_certificate_size_bytes > 0 AND
+      completion_certificate_archived_at >= created_at
+    )
+  );
+
+CREATE UNIQUE INDEX license_signature_source_object_key_unique
+  ON license_signature_envelopes (source_document_object_key)
+  WHERE source_document_object_key IS NOT NULL;
+CREATE UNIQUE INDEX license_signature_completed_object_key_unique
+  ON license_signature_envelopes (completed_document_object_key)
+  WHERE completed_document_object_key IS NOT NULL;
+CREATE UNIQUE INDEX license_signature_certificate_object_key_unique
+  ON license_signature_envelopes (completion_certificate_object_key)
+  WHERE completion_certificate_object_key IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION protect_license_signature_envelope_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.id IS DISTINCT FROM OLD.id OR
+     NEW.workspace_id IS DISTINCT FROM OLD.workspace_id OR
+     NEW.license_id IS DISTINCT FROM OLD.license_id OR
+     NEW.license_revision_number IS DISTINCT FROM OLD.license_revision_number OR
+     NEW.license_document_id IS DISTINCT FROM OLD.license_document_id OR
+     NEW.provider IS DISTINCT FROM OLD.provider OR
+     NEW.provider_envelope_id IS DISTINCT FROM OLD.provider_envelope_id OR
+     NEW.signer_email IS DISTINCT FROM OLD.signer_email OR
+     NEW.signer_name IS DISTINCT FROM OLD.signer_name OR
+     NEW.source_document_object_key IS DISTINCT FROM OLD.source_document_object_key OR
+     NEW.source_document_sha256 IS DISTINCT FROM OLD.source_document_sha256 OR
+     NEW.source_document_size_bytes IS DISTINCT FROM OLD.source_document_size_bytes OR
+     NEW.source_document_archived_at IS DISTINCT FROM OLD.source_document_archived_at OR
+     NEW.created_by_subject IS DISTINCT FROM OLD.created_by_subject OR
+     NEW.created_at IS DISTINCT FROM OLD.created_at THEN
+    RAISE EXCEPTION 'license signature envelope identity is immutable';
+  END IF;
+  IF OLD.status IN ('completed', 'declined', 'voided', 'failed') THEN
+    RAISE EXCEPTION 'terminal license signature envelope is immutable';
+  END IF;
+  IF NOT (
+    (OLD.status = 'pending' AND NEW.status IN (
+      'sent', 'completed', 'declined', 'voided', 'failed'
+    )) OR
+    (OLD.status = 'sent' AND NEW.status IN (
+      'completed', 'declined', 'voided', 'failed'
+    ))
+  ) THEN
+    RAISE EXCEPTION 'license signature envelope transition is invalid';
+  END IF;
+  IF NEW.last_provider_event_id IS NULL OR
+     NEW.last_provider_event_at IS NULL OR
+     (OLD.last_provider_event_at IS NOT NULL AND
+       NEW.last_provider_event_at < OLD.last_provider_event_at) OR
+     NEW.updated_at < OLD.updated_at THEN
+    RAISE EXCEPTION 'license signature envelope event audit is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+`;
+
+export const WORKSPACE_DELETION_DUE_CLAIMS_SQL = `
+ALTER TABLE workspace_deletion_requests
+  ADD COLUMN claimed_by text,
+  ADD COLUMN claimed_until timestamptz,
+  ADD CONSTRAINT workspace_deletion_claim_check CHECK (
+    (claimed_by IS NULL AND claimed_until IS NULL) OR
+    (
+      char_length(claimed_by) BETWEEN 1 AND 200 AND
+      claimed_until IS NOT NULL
+    )
+  );
+
+ALTER TABLE workspace_deletion_objects
+  DROP CONSTRAINT workspace_deletion_objects_store_kind_check;
+ALTER TABLE workspace_deletion_objects
+  ADD CONSTRAINT workspace_deletion_objects_store_kind_check CHECK (
+    store_kind IN (
+      'vault_source', 'vault_public', 'case_capture', 'case_evidence',
+      'monitoring_billing_source', 'license_signature_artifact'
+    )
+  );
+
+DROP INDEX workspace_deletion_due_idx;
+CREATE INDEX workspace_deletion_due_idx
+  ON workspace_deletion_requests (
+    scheduled_for ASC, updated_at ASC, id ASC
+  )
+  WHERE status IN ('scheduled', 'executing', 'failed');
+`;
+
+export const WORKSPACE_DELETION_BACKUP_PROOFS_SQL = `
+CREATE TABLE workspace_deletion_backup_proofs (
+  workspace_id text NOT NULL,
+  request_id text NOT NULL,
+  status text NOT NULL DEFAULT 'pending' CHECK (
+    status IN ('pending', 'failed', 'verified')
+  ),
+  boundary_at timestamptz NOT NULL,
+  provider_id text CHECK (
+    provider_id IS NULL OR char_length(provider_id) BETWEEN 1 AND 200
+  ),
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  blocking_recovery_point_count integer NOT NULL DEFAULT 0 CHECK (
+    blocking_recovery_point_count >= 0
+  ),
+  latest_blocking_recovery_point_created_at timestamptz,
+  evidence_sha256 text CHECK (
+    evidence_sha256 IS NULL OR evidence_sha256 ~ '^[0-9a-f]{64}$'
+  ),
+  last_checked_at timestamptz,
+  verified_at timestamptz,
+  last_error text CHECK (
+    last_error IS NULL OR char_length(last_error) BETWEEN 1 AND 2000
+  ),
+  claimed_by text,
+  claimed_until timestamptz,
+  PRIMARY KEY (workspace_id, request_id),
+  FOREIGN KEY (workspace_id, request_id)
+    REFERENCES workspace_deletion_requests (workspace_id, id),
+  CHECK (
+    (claimed_by IS NULL AND claimed_until IS NULL) OR
+    (char_length(claimed_by) BETWEEN 1 AND 200 AND claimed_until IS NOT NULL)
+  ),
+  CHECK (
+    (status = 'pending' AND verified_at IS NULL AND last_error IS NULL AND (
+      (attempts = 0 AND provider_id IS NULL AND last_checked_at IS NULL AND
+        evidence_sha256 IS NULL AND blocking_recovery_point_count = 0) OR
+      (attempts > 0 AND provider_id IS NOT NULL AND last_checked_at IS NOT NULL AND
+        evidence_sha256 IS NOT NULL AND blocking_recovery_point_count > 0)
+    )) OR
+    (status = 'failed' AND attempts > 0 AND provider_id IS NOT NULL AND
+      last_checked_at IS NOT NULL AND verified_at IS NULL AND
+      evidence_sha256 IS NULL AND last_error IS NOT NULL) OR
+    (status = 'verified' AND attempts > 0 AND provider_id IS NOT NULL AND
+      last_checked_at IS NOT NULL AND verified_at IS NOT NULL AND
+      evidence_sha256 IS NOT NULL AND blocking_recovery_point_count = 0 AND
+      latest_blocking_recovery_point_created_at IS NULL AND last_error IS NULL)
+  )
+);
+
+CREATE TABLE workspace_deletion_backup_checks (
+  workspace_id text NOT NULL,
+  request_id text NOT NULL,
+  attempt integer NOT NULL CHECK (attempt > 0),
+  provider_id text NOT NULL CHECK (char_length(provider_id) BETWEEN 1 AND 200),
+  status text NOT NULL CHECK (status IN ('pending', 'failed', 'verified')),
+  checked_at timestamptz NOT NULL,
+  blocking_recovery_point_count integer NOT NULL CHECK (
+    blocking_recovery_point_count >= 0
+  ),
+  latest_blocking_recovery_point_created_at timestamptz,
+  evidence jsonb,
+  evidence_sha256 text CHECK (
+    evidence_sha256 IS NULL OR evidence_sha256 ~ '^[0-9a-f]{64}$'
+  ),
+  error text CHECK (error IS NULL OR char_length(error) BETWEEN 1 AND 2000),
+  PRIMARY KEY (workspace_id, request_id, attempt),
+  FOREIGN KEY (workspace_id, request_id)
+    REFERENCES workspace_deletion_backup_proofs (workspace_id, request_id),
+  CHECK (
+    (status = 'failed' AND evidence IS NULL AND evidence_sha256 IS NULL AND
+      error IS NOT NULL) OR
+    (status IN ('pending', 'verified') AND jsonb_typeof(evidence) = 'object' AND
+      evidence_sha256 IS NOT NULL AND error IS NULL)
+  ),
+  CHECK (
+    (status = 'pending' AND blocking_recovery_point_count > 0) OR
+    (status = 'failed') OR
+    (status = 'verified' AND blocking_recovery_point_count = 0 AND
+      latest_blocking_recovery_point_created_at IS NULL)
+  )
+);
+
+INSERT INTO workspace_deletion_backup_proofs (
+  workspace_id, request_id, boundary_at
+)
+SELECT workspace_id, id, completed_at
+FROM workspace_deletion_requests
+WHERE status = 'completed'
+ON CONFLICT (workspace_id, request_id) DO NOTHING;
+
+CREATE INDEX workspace_deletion_backup_proof_due_idx
+  ON workspace_deletion_backup_proofs (
+    last_checked_at ASC NULLS FIRST, boundary_at ASC, request_id ASC
+  )
+  WHERE status IN ('pending', 'failed');
+
+ALTER TABLE workspace_deletion_backup_proofs ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_deletion_backup_proofs FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_deletion_backup_proofs_isolation
+  ON workspace_deletion_backup_proofs
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+ALTER TABLE workspace_deletion_backup_checks ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_deletion_backup_checks FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_deletion_backup_checks_isolation
+  ON workspace_deletion_backup_checks
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION reject_workspace_deletion_backup_check_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  RAISE EXCEPTION 'workspace deletion backup checks are immutable';
+END;
+$$;
+
+CREATE TRIGGER workspace_deletion_backup_checks_immutable
+BEFORE UPDATE OR DELETE ON workspace_deletion_backup_checks
+FOR EACH ROW EXECUTE FUNCTION reject_workspace_deletion_backup_check_mutation();
+`;
+
+export const WORKSPACE_RETENTION_EXPIRATIONS_SQL = `
+CREATE TABLE workspace_retention_expirations (
+  workspace_id text NOT NULL,
+  request_id text NOT NULL,
+  work_id text NOT NULL CHECK (char_length(work_id) BETWEEN 1 AND 200),
+  status text NOT NULL CHECK (
+    status IN ('pending', 'executing', 'failed', 'completed')
+  ),
+  policy_version text NOT NULL CHECK (char_length(policy_version) BETWEEN 1 AND 100),
+  retention_deadlines jsonb NOT NULL CHECK (
+    jsonb_typeof(retention_deadlines) = 'object'
+  ),
+  retained_until timestamptz NOT NULL,
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  started_at timestamptz,
+  completed_at timestamptz,
+  last_error text CHECK (
+    last_error IS NULL OR char_length(last_error) BETWEEN 1 AND 2000
+  ),
+  claimed_by text,
+  claimed_until timestamptz,
+  created_at timestamptz NOT NULL,
+  updated_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, request_id, work_id),
+  FOREIGN KEY (workspace_id, request_id)
+    REFERENCES workspace_deletion_requests (workspace_id, id),
+  CHECK (updated_at >= created_at),
+  CHECK (
+    (claimed_by IS NULL AND claimed_until IS NULL) OR
+    (char_length(claimed_by) BETWEEN 1 AND 200 AND claimed_until IS NOT NULL)
+  ),
+  CHECK (
+    (status = 'pending' AND attempts = 0 AND started_at IS NULL AND
+      completed_at IS NULL AND last_error IS NULL AND claimed_by IS NULL) OR
+    (status = 'executing' AND attempts > 0 AND started_at IS NOT NULL AND
+      completed_at IS NULL AND last_error IS NULL AND claimed_by IS NOT NULL) OR
+    (status = 'failed' AND attempts > 0 AND started_at IS NOT NULL AND
+      completed_at IS NULL AND last_error IS NOT NULL AND claimed_by IS NULL) OR
+    (status = 'completed' AND attempts > 0 AND started_at IS NOT NULL AND
+      completed_at IS NOT NULL AND last_error IS NULL AND claimed_by IS NULL)
+  )
+);
+
+CREATE TABLE workspace_retention_expiration_objects (
+  workspace_id text NOT NULL,
+  request_id text NOT NULL,
+  work_id text NOT NULL,
+  store_kind text NOT NULL CHECK (
+    store_kind IN (
+      'vault_source', 'vault_public', 'case_capture', 'case_evidence',
+      'license_signature_artifact'
+    )
+  ),
+  object_key text NOT NULL CHECK (char_length(object_key) BETWEEN 1 AND 2000),
+  status text NOT NULL CHECK (status IN ('pending', 'failed', 'deleted')),
+  attempts integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  last_error text CHECK (
+    last_error IS NULL OR char_length(last_error) BETWEEN 1 AND 2000
+  ),
+  updated_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, request_id, work_id, store_kind, object_key),
+  FOREIGN KEY (workspace_id, request_id, work_id)
+    REFERENCES workspace_retention_expirations (
+      workspace_id, request_id, work_id
+    ),
+  CHECK (
+    (status = 'pending' AND attempts = 0 AND last_error IS NULL) OR
+    (status = 'failed' AND attempts > 0 AND last_error IS NOT NULL) OR
+    (status = 'deleted' AND attempts > 0 AND last_error IS NULL)
+  )
+);
+
+CREATE INDEX workspace_retention_expiration_due_idx
+  ON workspace_retention_expirations (
+    retained_until ASC, updated_at ASC, request_id, work_id
+  ) WHERE status IN ('pending', 'executing', 'failed');
+
+ALTER TABLE workspace_retention_expirations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_retention_expirations FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_retention_expirations_isolation
+  ON workspace_retention_expirations
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+ALTER TABLE workspace_retention_expiration_objects ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_retention_expiration_objects FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_retention_expiration_objects_isolation
+  ON workspace_retention_expiration_objects
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION enforce_workspace_retention_expiration_ledger()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'workspace retention expiration ledger is immutable';
+  END IF;
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.request_id IS DISTINCT FROM NEW.request_id OR
+     OLD.work_id IS DISTINCT FROM NEW.work_id OR
+     OLD.policy_version IS DISTINCT FROM NEW.policy_version OR
+     OLD.retention_deadlines IS DISTINCT FROM NEW.retention_deadlines OR
+     OLD.retained_until IS DISTINCT FROM NEW.retained_until OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at OR
+     OLD.status = 'completed' THEN
+    RAISE EXCEPTION 'workspace retention expiration ledger is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER workspace_retention_expiration_ledger_guard
+BEFORE UPDATE OR DELETE ON workspace_retention_expirations
+FOR EACH ROW EXECUTE FUNCTION enforce_workspace_retention_expiration_ledger();
+
+CREATE OR REPLACE FUNCTION enforce_workspace_retention_object_ledger()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' OR
+     OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.request_id IS DISTINCT FROM NEW.request_id OR
+     OLD.work_id IS DISTINCT FROM NEW.work_id OR
+     OLD.store_kind IS DISTINCT FROM NEW.store_kind OR
+     OLD.object_key IS DISTINCT FROM NEW.object_key OR
+     OLD.status = 'deleted' THEN
+    RAISE EXCEPTION 'workspace retention expiration object ledger is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER workspace_retention_expiration_object_ledger_guard
+BEFORE UPDATE OR DELETE ON workspace_retention_expiration_objects
+FOR EACH ROW EXECUTE FUNCTION enforce_workspace_retention_object_ledger();
+`;
+
+export const POSTGRES_RUNTIME_ROLES_SQL = `
+DO $$
+DECLARE
+  role_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY[
+    'artist_guild_runtime',
+    'artist_guild_api_runtime',
+    'artist_guild_worker_runtime',
+    'artist_guild_scheduler_runtime'
+  ] LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+      EXECUTE format(
+        'CREATE ROLE %I NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION',
+        role_name
+      );
+    ELSE
+      EXECUTE format(
+        'ALTER ROLE %I NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOREPLICATION',
+        role_name
+      );
+    END IF;
+  END LOOP;
+END;
+$$;
+
+GRANT artist_guild_runtime TO artist_guild_api_runtime;
+GRANT artist_guild_runtime TO artist_guild_worker_runtime;
+GRANT artist_guild_runtime TO artist_guild_scheduler_runtime;
+
+REVOKE CREATE ON SCHEMA public FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public FROM artist_guild_runtime;
+REVOKE CREATE ON SCHEMA public FROM artist_guild_api_runtime;
+REVOKE CREATE ON SCHEMA public FROM artist_guild_worker_runtime;
+REVOKE CREATE ON SCHEMA public FROM artist_guild_scheduler_runtime;
+
+GRANT USAGE ON SCHEMA public TO artist_guild_runtime;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public
+  TO artist_guild_runtime;
+GRANT USAGE, SELECT, UPDATE ON ALL SEQUENCES IN SCHEMA public
+  TO artist_guild_runtime;
+
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO artist_guild_runtime;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO artist_guild_runtime;
+
+DO $$
+BEGIN
+  IF to_regclass('public.case_capture_artifacts') IS NOT NULL THEN
+    REVOKE UPDATE, DELETE ON TABLE case_capture_artifacts
+      FROM artist_guild_runtime;
+  END IF;
+  IF to_regclass('public.case_capture_cleanup_runs') IS NOT NULL THEN
+    REVOKE UPDATE, DELETE ON TABLE case_capture_cleanup_runs
+      FROM artist_guild_runtime;
+  END IF;
+  IF to_regclass('public.subject_activity_disclosures') IS NOT NULL THEN
+    REVOKE UPDATE, DELETE ON TABLE subject_activity_disclosures
+      FROM artist_guild_runtime;
+  END IF;
+  IF to_regclass('public.subject_activity_disclosure_revocations') IS NOT NULL THEN
+    REVOKE UPDATE, DELETE ON TABLE subject_activity_disclosure_revocations
+      FROM artist_guild_runtime;
+  END IF;
+END;
+$$;
+`;
+
+export const AUDIT_EXPORTS_SQL = `
+CREATE TABLE audit_exports (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  requested_by_subject_hash text NOT NULL CHECK (
+    requested_by_subject_hash ~ '^[0-9a-f]{64}$'
+  ),
+  format text NOT NULL CHECK (format = 'ndjson'),
+  range_from timestamptz NOT NULL,
+  range_to timestamptz NOT NULL,
+  event_count integer NOT NULL CHECK (event_count >= 0),
+  content_sha256 text NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id),
+  CHECK (range_from <= range_to)
+);
+
+CREATE INDEX audit_exports_workspace_created_idx
+  ON audit_exports (workspace_id, created_at DESC, id DESC);
+
+ALTER TABLE audit_exports ENABLE ROW LEVEL SECURITY;
+ALTER TABLE audit_exports FORCE ROW LEVEL SECURITY;
+CREATE POLICY audit_exports_workspace_isolation
+  ON audit_exports
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION reject_audit_export_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'audit export record is immutable';
+END;
+$$;
+CREATE TRIGGER audit_exports_immutable
+BEFORE UPDATE OR DELETE ON audit_exports
+FOR EACH ROW EXECUTE FUNCTION reject_audit_export_mutation();
+
+CREATE OR REPLACE FUNCTION protect_outbox_event_audit_fields()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.id IS DISTINCT FROM NEW.id OR
+     OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.aggregate_type IS DISTINCT FROM NEW.aggregate_type OR
+     OLD.aggregate_id IS DISTINCT FROM NEW.aggregate_id OR
+     OLD.event_type IS DISTINCT FROM NEW.event_type OR
+     OLD.version IS DISTINCT FROM NEW.version OR
+     OLD.payload IS DISTINCT FROM NEW.payload OR
+     OLD.occurred_at IS DISTINCT FROM NEW.occurred_at OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'outbox event audit fields are immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER outbox_event_audit_fields_immutable
+BEFORE UPDATE ON outbox_events
+FOR EACH ROW EXECUTE FUNCTION protect_outbox_event_audit_fields();
+
+ALTER TABLE outbox_events
+  DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events
+  ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+    aggregate_type IN (
+      'audit_export', 'work', 'detection', 'case', 'case_capture',
+      'case_evidence_attachment', 'case_response', 'case_response_delivery',
+      'vault_file', 'license', 'license_template', 'license_document',
+      'license_signature_envelope', 'evidence_package', 'notification',
+      'workspace_deletion'
+    )
+  );
+`;
+
+export const WORKSPACE_DATA_EXPORTS_SQL = `
+CREATE TABLE workspace_data_exports (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  requested_by_subject_hash text NOT NULL CHECK (requested_by_subject_hash ~ '^[0-9a-f]{64}$'),
+  format text NOT NULL CHECK (format = 'ndjson'),
+  record_count integer NOT NULL CHECK (record_count >= 0),
+  section_counts jsonb NOT NULL CHECK (jsonb_typeof(section_counts) = 'object'),
+  content_sha256 text NOT NULL CHECK (content_sha256 ~ '^[0-9a-f]{64}$'),
+  created_at timestamptz NOT NULL,
+  UNIQUE (workspace_id, id)
+);
+CREATE INDEX workspace_data_exports_created_idx ON workspace_data_exports (workspace_id, created_at DESC, id DESC);
+ALTER TABLE workspace_data_exports ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_data_exports FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_data_exports_isolation ON workspace_data_exports
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+CREATE OR REPLACE FUNCTION reject_workspace_data_export_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'workspace data export record is immutable'; END; $$;
+CREATE TRIGGER workspace_data_exports_immutable BEFORE UPDATE OR DELETE ON workspace_data_exports
+FOR EACH ROW EXECUTE FUNCTION reject_workspace_data_export_mutation();
+ALTER TABLE outbox_events DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+  aggregate_type IN ('audit_export','workspace_data_export','work','detection','case','case_capture','case_evidence_attachment','case_response','case_response_delivery','vault_file','license','license_template','license_document','license_signature_envelope','evidence_package','notification','workspace_deletion')
+);
+`;
+
+export const EVENT_OPERATIONS_SQL = `
+CREATE INDEX IF NOT EXISTS outbox_published_retention_idx
+  ON outbox_events (published_at ASC, id ASC)
+  WHERE published_at IS NOT NULL;
+CREATE INDEX IF NOT EXISTS inbox_completed_retention_idx
+  ON consumer_event_receipts (processed_at ASC, consumer_name, event_id)
+  WHERE status = 'completed';
+
+CREATE TABLE event_retention_runs (
+  id text PRIMARY KEY,
+  outbox_before timestamptz NOT NULL,
+  inbox_before timestamptz NOT NULL,
+  outbox_deleted integer NOT NULL CHECK (outbox_deleted >= 0),
+  inbox_deleted integer NOT NULL CHECK (inbox_deleted >= 0),
+  completed_at timestamptz NOT NULL
+);
+CREATE INDEX event_retention_runs_completed_idx ON event_retention_runs (completed_at DESC, id DESC);
+CREATE OR REPLACE FUNCTION reject_event_retention_run_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'event retention run is immutable'; END; $$;
+CREATE TRIGGER event_retention_runs_immutable BEFORE UPDATE OR DELETE ON event_retention_runs
+FOR EACH ROW EXECUTE FUNCTION reject_event_retention_run_mutation();
+`;
+
+export const CASE_RESPONSE_DELIVERY_WEBHOOK_SQL = `
+DROP TRIGGER IF EXISTS case_response_delivery_provider_event_immutable
+  ON case_response_delivery_provider_events;
+ALTER TABLE case_response_delivery_provider_events
+  ADD COLUMN IF NOT EXISTS provider text,
+  ADD COLUMN IF NOT EXISTS payload_sha256 text;
+UPDATE case_response_delivery_provider_events e
+SET provider = d.provider
+FROM case_response_deliveries d
+WHERE e.workspace_id = d.workspace_id AND e.delivery_id = d.id
+  AND e.provider IS NULL;
+ALTER TABLE case_response_delivery_provider_events
+  ALTER COLUMN provider SET NOT NULL,
+  ADD CONSTRAINT case_response_provider_event_provider_check CHECK (char_length(provider) BETWEEN 1 AND 100),
+  ADD CONSTRAINT case_response_provider_event_payload_hash_check CHECK (payload_sha256 IS NULL OR payload_sha256 ~ '^[0-9a-f]{64}$');
+CREATE UNIQUE INDEX case_response_provider_event_workspace_idx
+  ON case_response_delivery_provider_events (
+    workspace_id, provider, provider_event_id
+  );
+CREATE OR REPLACE FUNCTION reject_case_response_provider_event_update()
+RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'case response provider event is immutable'; END; $$;
+CREATE TRIGGER case_response_provider_events_immutable BEFORE UPDATE ON case_response_delivery_provider_events
+FOR EACH ROW EXECUTE FUNCTION reject_case_response_provider_event_update();
+`;
+
+export const AUTHENTICATED_CASE_CAPTURES_SQL = `
+ALTER TABLE case_captures
+  ADD COLUMN approval_consumed_at timestamptz,
+  ADD COLUMN approval_expires_at timestamptz,
+  ADD COLUMN approval_reason text,
+  ADD COLUMN approved_at timestamptz,
+  ADD COLUMN approved_by_subject text,
+  ADD COLUMN session_secret_reference text,
+  ADD COLUMN session_secret_reference_hash text;
+
+ALTER TABLE case_captures DROP CONSTRAINT case_captures_type_check;
+ALTER TABLE case_captures ADD CONSTRAINT case_captures_type_check CHECK (
+  capture_type IN ('http_snapshot', 'browser_screenshot', 'authenticated_browser_screenshot')
+);
+ALTER TABLE case_captures DROP CONSTRAINT case_captures_browser_shape_check;
+ALTER TABLE case_captures ADD CONSTRAINT case_captures_browser_shape_check CHECK (
+  (
+    capture_type = 'http_snapshot' AND browser_renderer IS NULL AND
+    screenshot_height IS NULL AND screenshot_width IS NULL
+  ) OR (
+    capture_type IN ('browser_screenshot', 'authenticated_browser_screenshot') AND
+    status = 'captured' AND content_type = 'image/png' AND
+    browser_renderer IS NOT NULL AND char_length(browser_renderer) BETWEEN 1 AND 200 AND
+    screenshot_height > 0 AND screenshot_width > 0
+  ) OR (
+    capture_type IN ('browser_screenshot', 'authenticated_browser_screenshot') AND
+    status IN ('requested', 'failed') AND browser_renderer IS NULL AND
+    screenshot_height IS NULL AND screenshot_width IS NULL
+  )
+);
+ALTER TABLE case_captures ADD CONSTRAINT case_captures_live_approval_shape_check CHECK (
+  (
+    capture_type <> 'authenticated_browser_screenshot' AND
+    approved_at IS NULL AND approved_by_subject IS NULL AND approval_reason IS NULL AND
+    approval_expires_at IS NULL AND approval_consumed_at IS NULL AND
+    session_secret_reference IS NULL AND session_secret_reference_hash IS NULL
+  ) OR (
+    capture_type = 'authenticated_browser_screenshot' AND
+    approved_at = requested_at AND approval_expires_at > approved_at AND
+    char_length(approved_by_subject) BETWEEN 1 AND 500 AND
+    char_length(approval_reason) BETWEEN 10 AND 1000 AND
+    session_secret_reference_hash ~ '^[0-9a-f]{64}$' AND
+    (
+      (status = 'requested' AND session_secret_reference IS NOT NULL AND
+       char_length(session_secret_reference) BETWEEN 1 AND 500 AND approval_consumed_at IS NULL) OR
+      (status IN ('captured', 'failed') AND session_secret_reference IS NULL AND
+       approval_consumed_at = completed_at)
+    )
+  )
+);
+
+CREATE OR REPLACE FUNCTION enforce_case_capture_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.case_id IS DISTINCT FROM NEW.case_id OR
+     OLD.source_url IS DISTINCT FROM NEW.source_url OR
+     OLD.capture_type IS DISTINCT FROM NEW.capture_type OR
+     OLD.version_number IS DISTINCT FROM NEW.version_number OR
+     OLD.requested_by_subject IS DISTINCT FROM NEW.requested_by_subject OR
+     OLD.requested_at IS DISTINCT FROM NEW.requested_at OR
+     OLD.approved_at IS DISTINCT FROM NEW.approved_at OR
+     OLD.approved_by_subject IS DISTINCT FROM NEW.approved_by_subject OR
+     OLD.approval_reason IS DISTINCT FROM NEW.approval_reason OR
+     OLD.approval_expires_at IS DISTINCT FROM NEW.approval_expires_at OR
+     OLD.session_secret_reference_hash IS DISTINCT FROM NEW.session_secret_reference_hash THEN
+    RAISE EXCEPTION 'case capture request metadata is immutable';
+  END IF;
+  IF OLD.status <> 'requested' OR NEW.status NOT IN ('captured', 'failed') THEN
+    RAISE EXCEPTION 'case capture terminal record is immutable';
+  END IF;
+  IF OLD.capture_type = 'authenticated_browser_screenshot' AND
+     (NEW.session_secret_reference IS NOT NULL OR NEW.approval_consumed_at IS NULL) THEN
+    RAISE EXCEPTION 'authenticated case capture approval must be consumed';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+`;
+
+export const WORKSPACE_EMAIL_INVITATIONS_SQL = `
+CREATE TABLE workspace_email_invitations (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+  email text NOT NULL CHECK (char_length(email) BETWEEN 3 AND 320),
+  role text NOT NULL CHECK (role IN ('admin', 'editor', 'viewer', 'support')),
+  token_hash text NOT NULL CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  status text NOT NULL CHECK (status IN ('pending', 'accepted', 'cancelled', 'expired')),
+  created_by_subject text NOT NULL CHECK (char_length(created_by_subject) BETWEEN 1 AND 500),
+  created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL CHECK (expires_at > created_at),
+  accepted_at timestamptz,
+  accepted_by_subject text,
+  accepted_by_email text,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= created_at),
+  UNIQUE (workspace_id, id),
+  CHECK (
+    (status = 'pending' AND accepted_at IS NULL AND accepted_by_subject IS NULL AND accepted_by_email IS NULL) OR
+    (status = 'accepted' AND accepted_at IS NOT NULL AND accepted_by_subject IS NOT NULL AND
+      char_length(accepted_by_subject) BETWEEN 1 AND 500 AND accepted_by_email = email) OR
+    (status IN ('cancelled', 'expired') AND accepted_at IS NULL AND accepted_by_subject IS NULL AND accepted_by_email IS NULL)
+  )
+);
+CREATE INDEX workspace_email_invitations_workspace_created_idx
+  ON workspace_email_invitations (workspace_id, created_at DESC, id DESC);
+CREATE INDEX workspace_email_invitations_token_idx
+  ON workspace_email_invitations (workspace_id, token_hash)
+  WHERE status = 'pending';
+ALTER TABLE workspace_email_invitations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_email_invitations FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_email_invitations_isolation ON workspace_email_invitations
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+CREATE OR REPLACE FUNCTION enforce_workspace_email_invitation_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'workspace email invitation records cannot be deleted';
+  END IF;
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.email IS DISTINCT FROM NEW.email OR OLD.role IS DISTINCT FROM NEW.role OR
+     OLD.token_hash IS DISTINCT FROM NEW.token_hash OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at OR OLD.expires_at IS DISTINCT FROM NEW.expires_at THEN
+    RAISE EXCEPTION 'workspace email invitation request metadata is immutable';
+  END IF;
+  IF OLD.status <> 'pending' OR NEW.status NOT IN ('accepted', 'cancelled', 'expired') THEN
+    RAISE EXCEPTION 'workspace email invitation terminal record is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER workspace_email_invitation_transition
+BEFORE UPDATE OR DELETE ON workspace_email_invitations
+FOR EACH ROW EXECUTE FUNCTION enforce_workspace_email_invitation_transition();
+ALTER TABLE outbox_events DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+  aggregate_type IN ('audit_export','workspace_data_export','workspace_email_invitation','work','detection','case','case_capture','case_evidence_attachment','case_response','case_response_delivery','vault_file','license','license_template','license_document','license_signature_envelope','evidence_package','notification','workspace_deletion')
+);
+`;
+
+export const WORKSPACE_SUPPORT_ACCESS_SQL = `
+CREATE TABLE workspace_support_access_grants (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+  support_subject text NOT NULL CHECK (char_length(support_subject) BETWEEN 1 AND 500),
+  reason text NOT NULL CHECK (char_length(reason) BETWEEN 1 AND 1000),
+  status text NOT NULL CHECK (status IN ('active', 'revoked', 'expired')),
+  created_by_subject text NOT NULL CHECK (char_length(created_by_subject) BETWEEN 1 AND 500),
+  created_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL CHECK (expires_at > created_at),
+  revoked_at timestamptz,
+  revoked_by_subject text,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= created_at),
+  UNIQUE (workspace_id, id),
+  CHECK (
+    (status = 'active' AND revoked_at IS NULL AND revoked_by_subject IS NULL) OR
+    (status = 'revoked' AND revoked_at IS NOT NULL AND revoked_by_subject IS NOT NULL AND
+      char_length(revoked_by_subject) BETWEEN 1 AND 500) OR
+    (status = 'expired' AND revoked_at IS NULL AND revoked_by_subject IS NULL)
+  )
+);
+CREATE INDEX workspace_support_access_active_idx
+  ON workspace_support_access_grants (workspace_id, support_subject, expires_at DESC, id DESC)
+  WHERE status = 'active';
+CREATE INDEX workspace_support_access_workspace_created_idx
+  ON workspace_support_access_grants (workspace_id, created_at DESC, id DESC);
+ALTER TABLE workspace_support_access_grants ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_support_access_grants FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_support_access_grants_isolation ON workspace_support_access_grants
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+CREATE OR REPLACE FUNCTION enforce_workspace_support_access_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'workspace support access records cannot be deleted';
+  END IF;
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.support_subject IS DISTINCT FROM NEW.support_subject OR
+     OLD.reason IS DISTINCT FROM NEW.reason OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at OR OLD.expires_at IS DISTINCT FROM NEW.expires_at THEN
+    RAISE EXCEPTION 'workspace support access approval metadata is immutable';
+  END IF;
+  IF OLD.status <> 'active' OR NEW.status NOT IN ('revoked', 'expired') THEN
+    RAISE EXCEPTION 'workspace support access terminal record is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER workspace_support_access_transition
+BEFORE UPDATE OR DELETE ON workspace_support_access_grants
+FOR EACH ROW EXECUTE FUNCTION enforce_workspace_support_access_transition();
+ALTER TABLE outbox_events DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+  aggregate_type IN ('audit_export','workspace_data_export','workspace_email_invitation','workspace_support_access','work','detection','case','case_capture','case_evidence_attachment','case_response','case_response_delivery','vault_file','license','license_template','license_document','license_signature_envelope','evidence_package','notification','workspace_deletion')
+);
+`;
+
+export const WORKSPACE_RETENTION_POLICIES_SQL = `
+CREATE TABLE workspace_retention_policies (
+  workspace_id text NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  revision integer NOT NULL CHECK (revision > 0),
+  version text NOT NULL CHECK (char_length(version) BETWEEN 1 AND 100),
+  active_license_retention_days integer NOT NULL CHECK (active_license_retention_days BETWEEN 1 AND 36500),
+  evidence_package_retention_days integer NOT NULL CHECK (evidence_package_retention_days BETWEEN 1 AND 36500),
+  license_document_retention_days integer NOT NULL CHECK (license_document_retention_days BETWEEN 1 AND 36500),
+  change_reason text NOT NULL CHECK (char_length(change_reason) BETWEEN 1 AND 1000),
+  approved_by_subject text NOT NULL CHECK (char_length(approved_by_subject) BETWEEN 1 AND 500),
+  approved_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, revision), UNIQUE (workspace_id, version)
+);
+ALTER TABLE workspace_retention_policies ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_retention_policies FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_retention_policies_isolation ON workspace_retention_policies
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+CREATE FUNCTION reject_workspace_retention_policy_mutation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'workspace retention policies are immutable'; END; $$;
+CREATE TRIGGER workspace_retention_policies_immutable BEFORE UPDATE OR DELETE ON workspace_retention_policies FOR EACH ROW EXECUTE FUNCTION reject_workspace_retention_policy_mutation();
+ALTER TABLE outbox_events DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+ aggregate_type IN ('audit_export','workspace_data_export','workspace_email_invitation','workspace_support_access','workspace_retention_policy','work','detection','case','case_capture','case_evidence_attachment','case_response','case_response_delivery','vault_file','license','license_template','license_document','license_signature_envelope','evidence_package','notification','workspace_deletion')
+);
+`;
+export const WORKS_KEYSET_SQL = `
+DROP INDEX IF EXISTS works_workspace_updated_idx;
+CREATE INDEX works_workspace_updated_idx ON works (workspace_id, updated_at DESC, id DESC);
+`;
+export const CORE_LISTS_KEYSET_SQL = `
+DROP INDEX IF EXISTS detections_workspace_seen_idx;
+CREATE INDEX detections_workspace_seen_idx
+  ON detections (workspace_id, last_seen_at DESC, id DESC);
+
+DROP INDEX IF EXISTS detections_work_seen_idx;
+CREATE INDEX detections_work_seen_idx
+  ON detections (workspace_id, work_id, last_seen_at DESC, id DESC);
+
+DROP INDEX IF EXISTS rights_cases_workspace_updated_idx;
+CREATE INDEX rights_cases_workspace_updated_idx
+  ON rights_cases (workspace_id, updated_at DESC, id DESC);
+
+DROP INDEX IF EXISTS vault_files_work_version_idx;
+CREATE INDEX vault_files_work_version_idx
+  ON vault_files (workspace_id, work_id, version_number ASC, id ASC);
+`;
+export const CASE_DETAILS_SQL = `
+ALTER TABLE rights_cases
+  ADD COLUMN IF NOT EXISTS counterparty_name text,
+  ADD COLUMN IF NOT EXISTS counterparty_platform text,
+  ADD COLUMN IF NOT EXISTS counterparty_email text,
+  ADD COLUMN IF NOT EXISTS counterparty_contact_url text,
+  ADD COLUMN IF NOT EXISTS resolution_reason text,
+  ADD COLUMN IF NOT EXISTS resolution_outcome text,
+  ADD COLUMN IF NOT EXISTS resolution_recorded_at timestamptz,
+  ADD COLUMN IF NOT EXISTS resolution_recorded_by_subject text;
+
+ALTER TABLE rights_cases
+  ADD CONSTRAINT rights_cases_counterparty_shape_check CHECK (
+    (counterparty_name IS NULL OR char_length(counterparty_name) BETWEEN 1 AND 200) AND
+    (counterparty_platform IS NULL OR char_length(counterparty_platform) BETWEEN 1 AND 200) AND
+    (counterparty_email IS NULL OR char_length(counterparty_email) BETWEEN 3 AND 320) AND
+    (counterparty_contact_url IS NULL OR char_length(counterparty_contact_url) BETWEEN 1 AND 4096)
+  );
+
+ALTER TABLE rights_cases
+  ADD CONSTRAINT rights_cases_resolution_shape_check CHECK (
+    (
+      resolution_reason IS NULL AND resolution_outcome IS NULL AND
+      resolution_recorded_at IS NULL AND resolution_recorded_by_subject IS NULL
+    ) OR (
+      resolution_reason IS NOT NULL AND char_length(resolution_reason) BETWEEN 1 AND 500 AND
+      resolution_outcome IS NOT NULL AND char_length(resolution_outcome) BETWEEN 1 AND 2000 AND
+      resolution_recorded_at IS NOT NULL AND resolution_recorded_by_subject IS NOT NULL AND
+      status IN ('resolved', 'closed_no_action')
+    )
+  );
+
+ALTER TABLE case_timeline_events
+  DROP CONSTRAINT IF EXISTS case_timeline_events_event_type_check;
+ALTER TABLE case_timeline_events
+  ADD CONSTRAINT case_timeline_events_event_type_check CHECK (
+    event_type IN ('created', 'details_updated', 'status_changed')
+  );
+
+CREATE OR REPLACE FUNCTION guard_rights_case_resolution()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF OLD.resolution_recorded_at IS NOT NULL AND (
+    NEW.resolution_reason IS DISTINCT FROM OLD.resolution_reason OR
+    NEW.resolution_outcome IS DISTINCT FROM OLD.resolution_outcome OR
+    NEW.resolution_recorded_at IS DISTINCT FROM OLD.resolution_recorded_at OR
+    NEW.resolution_recorded_by_subject IS DISTINCT FROM OLD.resolution_recorded_by_subject
+  ) THEN
+    RAISE EXCEPTION 'rights case resolution is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS rights_cases_resolution_immutable ON rights_cases;
+CREATE TRIGGER rights_cases_resolution_immutable
+BEFORE UPDATE ON rights_cases
+FOR EACH ROW
+EXECUTE FUNCTION guard_rights_case_resolution();
+`;
+
+export const DETECTION_NOTIFICATIONS_SQL = `
+ALTER TABLE notification_preferences
+  ADD COLUMN IF NOT EXISTS detection_created_in_app boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS detection_created_email boolean NOT NULL DEFAULT false;
+
+ALTER TABLE notification_preferences
+  DROP CONSTRAINT IF EXISTS notification_preferences_email_channel_check,
+  DROP CONSTRAINT IF EXISTS notification_preferences_check;
+ALTER TABLE notification_preferences
+  ADD CONSTRAINT notification_preferences_email_channel_check CHECK (
+    NOT (license_expiry_email OR detection_created_email) OR email IS NOT NULL
+  );
+
+ALTER TABLE notifications
+  ADD COLUMN IF NOT EXISTS detection_id text,
+  ADD COLUMN IF NOT EXISTS work_id text,
+  ALTER COLUMN license_id DROP NOT NULL,
+  ALTER COLUMN valid_until DROP NOT NULL;
+
+ALTER TABLE notifications
+  DROP CONSTRAINT IF EXISTS notifications_type_check,
+  DROP CONSTRAINT IF EXISTS notifications_content_shape_check,
+  DROP CONSTRAINT IF EXISTS notifications_workspace_id_detection_id_fkey,
+  DROP CONSTRAINT IF EXISTS notifications_workspace_id_work_id_fkey;
+ALTER TABLE notifications
+  ADD CONSTRAINT notifications_type_check CHECK (
+    type IN ('detection_created', 'license_expiring')
+  ),
+  ADD CONSTRAINT notifications_content_shape_check CHECK (
+    (
+      type = 'license_expiring' AND license_id IS NOT NULL AND
+      valid_until IS NOT NULL AND detection_id IS NULL AND work_id IS NULL
+    ) OR (
+      type = 'detection_created' AND detection_id IS NOT NULL AND
+      work_id IS NOT NULL AND license_id IS NULL AND valid_until IS NULL
+    )
+  ),
+  ADD CONSTRAINT notifications_workspace_id_detection_id_fkey
+    FOREIGN KEY (workspace_id, detection_id)
+    REFERENCES detections (workspace_id, id) ON DELETE CASCADE,
+  ADD CONSTRAINT notifications_workspace_id_work_id_fkey
+    FOREIGN KEY (workspace_id, work_id)
+    REFERENCES works (workspace_id, id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS notifications_detection_idx
+  ON notifications (workspace_id, detection_id, recipient_subject);
+
+CREATE OR REPLACE FUNCTION enforce_notification_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.recipient_subject IS DISTINCT FROM NEW.recipient_subject OR
+     OLD.type IS DISTINCT FROM NEW.type OR
+     OLD.license_id IS DISTINCT FROM NEW.license_id OR
+     OLD.detection_id IS DISTINCT FROM NEW.detection_id OR
+     OLD.work_id IS DISTINCT FROM NEW.work_id OR
+     OLD.title IS DISTINCT FROM NEW.title OR
+     OLD.body IS DISTINCT FROM NEW.body OR
+     OLD.dedupe_key IS DISTINCT FROM NEW.dedupe_key OR
+     OLD.valid_until IS DISTINCT FROM NEW.valid_until OR
+     OLD.occurred_at IS DISTINCT FROM NEW.occurred_at OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'notification content is immutable';
+  END IF;
+  IF OLD.read_at IS NOT NULL AND OLD.read_at IS DISTINCT FROM NEW.read_at THEN
+    RAISE EXCEPTION 'notification read timestamp is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+`;
+
+export const WORK_AI_DISCLOSURE_SQL = `
+DROP TRIGGER IF EXISTS work_metadata_revision_immutable
+  ON work_metadata_revisions;
+
+ALTER TABLE works
+  ADD COLUMN IF NOT EXISTS ai_classification text NOT NULL DEFAULT 'not_declared',
+  ADD COLUMN IF NOT EXISTS ai_tools jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS ai_process_note text,
+  ADD COLUMN IF NOT EXISTS ai_declared_by_subject text,
+  ADD COLUMN IF NOT EXISTS ai_declared_at timestamptz;
+UPDATE works SET
+  ai_declared_by_subject = COALESCE(ai_declared_by_subject, created_by_subject),
+  ai_declared_at = COALESCE(ai_declared_at, created_at)
+WHERE ai_declared_by_subject IS NULL OR ai_declared_at IS NULL;
+ALTER TABLE works
+  ALTER COLUMN ai_declared_by_subject SET NOT NULL,
+  ALTER COLUMN ai_declared_at SET NOT NULL,
+  ADD CONSTRAINT works_ai_disclosure_check CHECK (
+    ai_classification IN ('human','ai_assisted','ai_generated','mixed','not_declared') AND
+    jsonb_typeof(ai_tools) = 'array' AND jsonb_array_length(ai_tools) <= 20 AND
+    (ai_process_note IS NULL OR char_length(ai_process_note) BETWEEN 1 AND 2000) AND
+    char_length(ai_declared_by_subject) BETWEEN 1 AND 500 AND
+    ai_declared_at <= updated_at
+  );
+
+ALTER TABLE work_metadata_revisions
+  ADD COLUMN IF NOT EXISTS ai_classification text NOT NULL DEFAULT 'not_declared',
+  ADD COLUMN IF NOT EXISTS ai_tools jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN IF NOT EXISTS ai_process_note text,
+  ADD COLUMN IF NOT EXISTS ai_declared_by_subject text,
+  ADD COLUMN IF NOT EXISTS ai_declared_at timestamptz;
+UPDATE work_metadata_revisions SET
+  ai_declared_by_subject = COALESCE(ai_declared_by_subject, changed_by_subject),
+  ai_declared_at = COALESCE(ai_declared_at, changed_at)
+WHERE ai_declared_by_subject IS NULL OR ai_declared_at IS NULL;
+ALTER TABLE work_metadata_revisions
+  ALTER COLUMN ai_declared_by_subject SET NOT NULL,
+  ALTER COLUMN ai_declared_at SET NOT NULL,
+  ADD CONSTRAINT work_metadata_revisions_ai_disclosure_check CHECK (
+    ai_classification IN ('human','ai_assisted','ai_generated','mixed','not_declared') AND
+    jsonb_typeof(ai_tools) = 'array' AND jsonb_array_length(ai_tools) <= 20 AND
+    (ai_process_note IS NULL OR char_length(ai_process_note) BETWEEN 1 AND 2000) AND
+    char_length(ai_declared_by_subject) BETWEEN 1 AND 500 AND
+    ai_declared_at <= changed_at
+  );
+
+CREATE OR REPLACE FUNCTION enforce_work_provenance_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE metadata_changed boolean;
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'work creation provenance is immutable';
+  END IF;
+  metadata_changed :=
+    OLD.title IS DISTINCT FROM NEW.title OR
+    OLD.description IS DISTINCT FROM NEW.description OR
+    OLD.authored_at IS DISTINCT FROM NEW.authored_at OR
+    OLD.first_published_at IS DISTINCT FROM NEW.first_published_at OR
+    OLD.publication_urls IS DISTINCT FROM NEW.publication_urls OR
+    OLD.ai_classification IS DISTINCT FROM NEW.ai_classification OR
+    OLD.ai_tools IS DISTINCT FROM NEW.ai_tools OR
+    OLD.ai_process_note IS DISTINCT FROM NEW.ai_process_note OR
+    OLD.ai_declared_by_subject IS DISTINCT FROM NEW.ai_declared_by_subject OR
+    OLD.ai_declared_at IS DISTINCT FROM NEW.ai_declared_at;
+  IF metadata_changed AND NEW.current_revision_number <> OLD.current_revision_number + 1 THEN
+    RAISE EXCEPTION 'work metadata change requires the next revision';
+  END IF;
+  IF NOT metadata_changed AND NEW.current_revision_number <> OLD.current_revision_number THEN
+    RAISE EXCEPTION 'work revision cannot advance without metadata changes';
+  END IF;
+  IF metadata_changed AND NOT EXISTS (
+    SELECT 1 FROM work_metadata_revisions revision
+    WHERE revision.workspace_id = NEW.workspace_id
+      AND revision.work_id = NEW.id
+      AND revision.revision_number = NEW.current_revision_number
+      AND revision.title IS NOT DISTINCT FROM NEW.title
+      AND revision.description IS NOT DISTINCT FROM NEW.description
+      AND revision.authored_at IS NOT DISTINCT FROM NEW.authored_at
+      AND revision.first_published_at IS NOT DISTINCT FROM NEW.first_published_at
+      AND revision.publication_urls IS NOT DISTINCT FROM NEW.publication_urls
+      AND revision.ai_classification IS NOT DISTINCT FROM NEW.ai_classification
+      AND revision.ai_tools IS NOT DISTINCT FROM NEW.ai_tools
+      AND revision.ai_process_note IS NOT DISTINCT FROM NEW.ai_process_note
+      AND revision.ai_declared_by_subject IS NOT DISTINCT FROM NEW.ai_declared_by_subject
+      AND revision.ai_declared_at IS NOT DISTINCT FROM NEW.ai_declared_at
+  ) THEN
+    RAISE EXCEPTION 'work metadata revision snapshot is missing';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER work_metadata_revision_immutable
+BEFORE UPDATE ON work_metadata_revisions
+FOR EACH ROW
+EXECUTE FUNCTION prevent_work_metadata_revision_update();
+`;
+
+export const VAULT_FILE_VISIBILITY_SQL = `
+ALTER TABLE vault_files
+  ADD COLUMN IF NOT EXISTS visibility text NOT NULL DEFAULT 'monitoring',
+  ADD COLUMN IF NOT EXISTS visibility_changed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS visibility_changed_by_subject text;
+
+UPDATE vault_files SET
+  visibility_changed_at = COALESCE(visibility_changed_at, created_at),
+  visibility_changed_by_subject = COALESCE(
+    visibility_changed_by_subject,
+    'legacy-migration'
+  )
+WHERE visibility_changed_at IS NULL OR visibility_changed_by_subject IS NULL;
+
+ALTER TABLE vault_files
+  ALTER COLUMN visibility_changed_at SET NOT NULL,
+  ALTER COLUMN visibility_changed_by_subject SET NOT NULL,
+  ADD CONSTRAINT vault_files_visibility_check CHECK (
+    visibility IN ('private', 'monitoring', 'public') AND
+    char_length(visibility_changed_by_subject) BETWEEN 1 AND 500 AND
+    visibility_changed_at >= created_at AND
+    visibility_changed_at <= updated_at
+  );
+
+CREATE INDEX IF NOT EXISTS vault_files_monitoring_visibility_idx
+  ON vault_files (workspace_id, work_id, version_number DESC, id DESC)
+  WHERE status = 'available' AND visibility IN ('monitoring', 'public');
+
+CREATE OR REPLACE FUNCTION enforce_vault_file_visibility_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.visibility IS NOT DISTINCT FROM NEW.visibility AND (
+    OLD.visibility_changed_at IS DISTINCT FROM NEW.visibility_changed_at OR
+    OLD.visibility_changed_by_subject IS DISTINCT FROM
+      NEW.visibility_changed_by_subject
+  ) THEN
+    RAISE EXCEPTION 'vault file visibility audit cannot change without visibility';
+  END IF;
+  IF OLD.visibility IS DISTINCT FROM NEW.visibility AND (
+    NEW.visibility_changed_at < OLD.visibility_changed_at OR
+    NEW.updated_at < NEW.visibility_changed_at OR
+    char_length(NEW.visibility_changed_by_subject) NOT BETWEEN 1 AND 500
+  ) THEN
+    RAISE EXCEPTION 'vault file visibility transition is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS vault_file_visibility_transition ON vault_files;
+CREATE TRIGGER vault_file_visibility_transition
+BEFORE UPDATE ON vault_files
+FOR EACH ROW EXECUTE FUNCTION enforce_vault_file_visibility_transition();
+`;
+
+export const WORK_MONITORING_CONFIGURATION_SQL = `
+ALTER TABLE works
+  ADD COLUMN IF NOT EXISTS monitoring_enabled boolean NOT NULL DEFAULT true,
+  ADD COLUMN IF NOT EXISTS monitoring_interval_minutes integer NOT NULL DEFAULT 1440,
+  ADD COLUMN IF NOT EXISTS monitoring_configuration_changed_at timestamptz,
+  ADD COLUMN IF NOT EXISTS monitoring_configuration_changed_by_subject text;
+
+UPDATE works SET
+  monitoring_configuration_changed_at = COALESCE(
+    monitoring_configuration_changed_at,
+    created_at
+  ),
+  monitoring_configuration_changed_by_subject = COALESCE(
+    monitoring_configuration_changed_by_subject,
+    created_by_subject,
+    'legacy-migration'
+  )
+WHERE monitoring_configuration_changed_at IS NULL
+   OR monitoring_configuration_changed_by_subject IS NULL;
+
+ALTER TABLE works
+  ALTER COLUMN monitoring_configuration_changed_at SET NOT NULL,
+  ALTER COLUMN monitoring_configuration_changed_by_subject SET NOT NULL,
+  ADD CONSTRAINT works_monitoring_configuration_check CHECK (
+    monitoring_interval_minutes BETWEEN 60 AND 43200 AND
+    char_length(monitoring_configuration_changed_by_subject)
+      BETWEEN 1 AND 500 AND
+    monitoring_configuration_changed_at >= created_at AND
+    monitoring_configuration_changed_at <= updated_at
+  );
+
+CREATE INDEX IF NOT EXISTS works_monitoring_schedule_idx
+  ON works (monitoring_interval_minutes, updated_at, id)
+  WHERE status = 'active' AND monitoring_enabled;
+
+CREATE OR REPLACE FUNCTION enforce_work_monitoring_configuration_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF OLD.monitoring_enabled IS NOT DISTINCT FROM NEW.monitoring_enabled AND
+     OLD.monitoring_interval_minutes IS NOT DISTINCT FROM
+       NEW.monitoring_interval_minutes AND (
+       OLD.monitoring_configuration_changed_at IS DISTINCT FROM
+         NEW.monitoring_configuration_changed_at OR
+       OLD.monitoring_configuration_changed_by_subject IS DISTINCT FROM
+         NEW.monitoring_configuration_changed_by_subject
+     ) THEN
+    RAISE EXCEPTION 'work monitoring audit cannot change without configuration';
+  END IF;
+  IF (
+    OLD.monitoring_enabled IS DISTINCT FROM NEW.monitoring_enabled OR
+    OLD.monitoring_interval_minutes IS DISTINCT FROM
+      NEW.monitoring_interval_minutes
+  ) AND (
+    NEW.monitoring_configuration_changed_at <
+      OLD.monitoring_configuration_changed_at OR
+    NEW.monitoring_configuration_changed_at > NEW.updated_at OR
+    char_length(NEW.monitoring_configuration_changed_by_subject)
+      NOT BETWEEN 1 AND 500
+  ) THEN
+    RAISE EXCEPTION 'work monitoring configuration transition is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS work_monitoring_configuration_transition ON works;
+CREATE TRIGGER work_monitoring_configuration_transition
+BEFORE UPDATE ON works
+FOR EACH ROW EXECUTE FUNCTION enforce_work_monitoring_configuration_transition();
+`;
+
+export const SUBSCRIPTION_USAGE_SQL = `
+CREATE TABLE workspace_subscriptions (
+  workspace_id text PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+  plan text NOT NULL CHECK (plan IN ('free','creator','pro','studio','custom')),
+  status text NOT NULL CHECK (status IN ('trialing','active','past_due','canceled')),
+  max_works integer CHECK (max_works IS NULL OR max_works > 0),
+  max_storage_bytes bigint CHECK (max_storage_bytes IS NULL OR max_storage_bytes > 0),
+  max_monthly_monitoring_runs integer CHECK (
+    max_monthly_monitoring_runs IS NULL OR max_monthly_monitoring_runs >= 0
+  ),
+  minimum_monitoring_interval_minutes integer NOT NULL CHECK (
+    minimum_monitoring_interval_minutes BETWEEN 60 AND 43200
+  ),
+  provider_customer_id text,
+  provider_subscription_id text,
+  effective_at timestamptz NOT NULL,
+  changed_by_subject text NOT NULL CHECK (
+    char_length(changed_by_subject) BETWEEN 1 AND 500
+  ),
+  updated_at timestamptz NOT NULL CHECK (updated_at >= effective_at),
+  CHECK (
+    (provider_subscription_id IS NULL) OR (provider_customer_id IS NOT NULL)
+  )
+);
+
+CREATE UNIQUE INDEX workspace_subscriptions_provider_subscription_idx
+  ON workspace_subscriptions(provider_subscription_id)
+  WHERE provider_subscription_id IS NOT NULL;
+
+ALTER TABLE workspace_subscriptions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_subscriptions FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_subscriptions_workspace_isolation
+  ON workspace_subscriptions
+  USING (workspace_id = current_setting('app.workspace_id', true))
+  WITH CHECK (workspace_id = current_setting('app.workspace_id', true));
+
+CREATE OR REPLACE FUNCTION enforce_subscription_work_limit()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE subscription workspace_subscriptions%ROWTYPE;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('subscription:' || NEW.workspace_id, 0));
+  SELECT * INTO subscription FROM workspace_subscriptions
+    WHERE workspace_id = NEW.workspace_id;
+  IF FOUND THEN
+    IF subscription.status NOT IN ('active','trialing') THEN
+      RAISE EXCEPTION 'active subscription required for work creation';
+    END IF;
+    IF subscription.max_works IS NOT NULL AND
+       (SELECT count(*) FROM works WHERE workspace_id = NEW.workspace_id) >=
+         subscription.max_works THEN
+      RAISE EXCEPTION 'subscription work limit exceeded';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER subscription_work_limit
+BEFORE INSERT ON works
+FOR EACH ROW EXECUTE FUNCTION enforce_subscription_work_limit();
+
+CREATE OR REPLACE FUNCTION enforce_subscription_monitoring_interval()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE subscription workspace_subscriptions%ROWTYPE;
+BEGIN
+  SELECT * INTO subscription FROM workspace_subscriptions
+    WHERE workspace_id = NEW.workspace_id;
+  IF FOUND AND NEW.monitoring_enabled AND (
+    subscription.status NOT IN ('active','trialing') OR
+    NEW.monitoring_interval_minutes <
+      subscription.minimum_monitoring_interval_minutes
+  ) THEN
+    RAISE EXCEPTION 'subscription monitoring entitlement exceeded';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER subscription_monitoring_interval
+BEFORE INSERT OR UPDATE OF monitoring_enabled, monitoring_interval_minutes
+ON works FOR EACH ROW EXECUTE FUNCTION enforce_subscription_monitoring_interval();
+
+CREATE OR REPLACE FUNCTION enforce_subscription_storage_limit()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE subscription workspace_subscriptions%ROWTYPE;
+DECLARE used_bytes bigint;
+BEGIN
+  PERFORM pg_advisory_xact_lock(hashtextextended('subscription:' || NEW.workspace_id, 0));
+  SELECT * INTO subscription FROM workspace_subscriptions
+    WHERE workspace_id = NEW.workspace_id;
+  IF FOUND AND subscription.max_storage_bytes IS NOT NULL THEN
+    SELECT COALESCE(sum(COALESCE(actual_size_bytes, expected_size_bytes)), 0)
+      INTO used_bytes FROM vault_files WHERE workspace_id = NEW.workspace_id;
+    IF used_bytes + NEW.expected_size_bytes > subscription.max_storage_bytes THEN
+      RAISE EXCEPTION 'subscription storage limit exceeded';
+    END IF;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER subscription_storage_limit
+BEFORE INSERT ON vault_files
+FOR EACH ROW EXECUTE FUNCTION enforce_subscription_storage_limit();
+`;
+
+export const CASE_STATE_LEDGER_GUARD_SQL = `
+ALTER TABLE case_timeline_events
+  ADD CONSTRAINT case_timeline_events_from_status_check CHECK (
+    from_status IS NULL OR from_status IN (
+      'new',
+      'reviewing',
+      'contact_prepared',
+      'sent',
+      'waiting',
+      'resolved',
+      'closed_no_action'
+    )
+  ),
+  ADD CONSTRAINT case_timeline_events_to_status_check CHECK (
+    to_status IN (
+      'new',
+      'reviewing',
+      'contact_prepared',
+      'sent',
+      'waiting',
+      'resolved',
+      'closed_no_action'
+    )
+  ),
+  ADD CONSTRAINT case_timeline_events_shape_check CHECK (
+    (
+      event_type = 'created' AND
+      sequence_number = 1 AND
+      from_status IS NULL AND
+      to_status = 'new'
+    ) OR (
+      event_type = 'details_updated' AND
+      sequence_number > 1 AND
+      from_status IS NULL
+    ) OR (
+      event_type = 'status_changed' AND
+      sequence_number > 1 AND
+      from_status IS NOT NULL AND
+      from_status <> to_status AND (
+        (from_status = 'new' AND to_status IN ('reviewing', 'closed_no_action')) OR
+        (from_status = 'reviewing' AND to_status IN (
+          'contact_prepared', 'resolved', 'closed_no_action'
+        )) OR
+        (from_status = 'contact_prepared' AND to_status IN (
+          'reviewing', 'sent', 'closed_no_action'
+        )) OR
+        (from_status = 'sent' AND to_status IN ('waiting', 'resolved')) OR
+        (from_status = 'waiting' AND to_status IN ('contact_prepared', 'resolved'))
+      )
+    )
+  );
+
+CREATE OR REPLACE FUNCTION assert_rights_case_timeline_consistency(
+  target_workspace_id text,
+  target_case_id text
+)
+RETURNS void
+LANGUAGE plpgsql
+AS $$
+DECLARE
+  current_status text;
+  current_updated_at timestamptz;
+  event_count integer;
+  first_sequence integer;
+  last_sequence integer;
+  invalid_event_count integer;
+  latest_status text;
+  latest_occurred_at timestamptz;
+BEGIN
+  SELECT status, updated_at
+    INTO current_status, current_updated_at
+  FROM rights_cases
+  WHERE workspace_id = target_workspace_id AND id = target_case_id;
+
+  IF NOT FOUND THEN
+    RETURN;
+  END IF;
+
+  WITH ordered_events AS (
+    SELECT
+      event_type,
+      from_status,
+      to_status,
+      occurred_at,
+      sequence_number,
+      lag(to_status) OVER (ORDER BY sequence_number) AS previous_status
+    FROM case_timeline_events
+    WHERE workspace_id = target_workspace_id AND case_id = target_case_id
+  )
+  SELECT
+    count(*)::integer,
+    min(sequence_number),
+    max(sequence_number),
+    count(*) FILTER (WHERE NOT (
+      (
+        sequence_number = 1 AND
+        event_type = 'created' AND
+        previous_status IS NULL AND
+        from_status IS NULL AND
+        to_status = 'new'
+      ) OR (
+        sequence_number > 1 AND
+        event_type = 'details_updated' AND
+        from_status IS NULL AND
+        to_status = previous_status
+      ) OR (
+        sequence_number > 1 AND
+        event_type = 'status_changed' AND
+        from_status = previous_status
+      )
+    ))::integer,
+    (array_agg(to_status ORDER BY sequence_number DESC))[1],
+    (array_agg(occurred_at ORDER BY sequence_number DESC))[1]
+  INTO
+    event_count,
+    first_sequence,
+    last_sequence,
+    invalid_event_count,
+    latest_status,
+    latest_occurred_at
+  FROM ordered_events;
+
+  IF event_count = 0 OR
+     first_sequence <> 1 OR
+     last_sequence <> event_count OR
+     invalid_event_count <> 0 OR
+     latest_status IS DISTINCT FROM current_status OR
+     latest_occurred_at IS DISTINCT FROM current_updated_at THEN
+    RAISE EXCEPTION 'rights case timeline is inconsistent for workspace %, case %',
+      target_workspace_id, target_case_id;
+  END IF;
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION enforce_rights_case_timeline_consistency()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  PERFORM assert_rights_case_timeline_consistency(
+    COALESCE(NEW.workspace_id, OLD.workspace_id),
+    COALESCE(NEW.id, OLD.id)
+  );
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION enforce_case_timeline_consistency()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  PERFORM assert_rights_case_timeline_consistency(
+    COALESCE(NEW.workspace_id, OLD.workspace_id),
+    COALESCE(NEW.case_id, OLD.case_id)
+  );
+  RETURN COALESCE(NEW, OLD);
+END;
+$$;
+
+CREATE OR REPLACE FUNCTION prevent_case_timeline_mutation()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF TG_OP = 'DELETE' AND NOT EXISTS (
+    SELECT 1 FROM rights_cases
+    WHERE workspace_id = OLD.workspace_id AND id = OLD.case_id
+  ) THEN
+    RETURN OLD;
+  END IF;
+  RAISE EXCEPTION 'case timeline events are immutable';
+END;
+$$;
+
+DROP TRIGGER IF EXISTS rights_case_timeline_consistency ON rights_cases;
+CREATE CONSTRAINT TRIGGER rights_case_timeline_consistency
+AFTER INSERT OR UPDATE ON rights_cases
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION enforce_rights_case_timeline_consistency();
+
+DROP TRIGGER IF EXISTS case_timeline_consistency ON case_timeline_events;
+CREATE CONSTRAINT TRIGGER case_timeline_consistency
+AFTER INSERT OR DELETE ON case_timeline_events
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION enforce_case_timeline_consistency();
+
+DROP TRIGGER IF EXISTS case_timeline_immutable ON case_timeline_events;
+CREATE TRIGGER case_timeline_immutable
+BEFORE UPDATE OR DELETE ON case_timeline_events
+FOR EACH ROW EXECUTE FUNCTION prevent_case_timeline_mutation();
+
+DO $$
+DECLARE target record;
+BEGIN
+  FOR target IN SELECT workspace_id, id FROM rights_cases LOOP
+    PERFORM assert_rights_case_timeline_consistency(
+      target.workspace_id,
+      target.id
+    );
+  END LOOP;
+END;
+$$;
+`;
+
+export const WORK_STATE_TRANSITION_GUARD_SQL = `
+CREATE OR REPLACE FUNCTION enforce_work_status_transition()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF NEW.status IS NOT DISTINCT FROM OLD.status THEN
+    RETURN NEW;
+  END IF;
+
+  IF NOT (
+    (OLD.status = 'draft' AND NEW.status IN ('active', 'archived')) OR
+    (OLD.status = 'active' AND NEW.status = 'archived') OR
+    (OLD.status = 'archived' AND NEW.status = 'active')
+  ) THEN
+    RAISE EXCEPTION 'work status transition from % to % is invalid',
+      OLD.status, NEW.status;
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS work_status_transition_guard ON works;
+CREATE TRIGGER work_status_transition_guard
+BEFORE UPDATE OF status ON works
+FOR EACH ROW EXECUTE FUNCTION enforce_work_status_transition();
+`;
+
+export const SUBSCRIPTION_REVISIONS_SQL = `
+ALTER TABLE workspace_subscriptions
+  ADD COLUMN IF NOT EXISTS provider text,
+  ADD COLUMN IF NOT EXISTS current_revision_number integer NOT NULL DEFAULT 1;
+
+ALTER TABLE workspace_subscriptions
+  ADD CONSTRAINT workspace_subscriptions_current_revision_check CHECK (
+    current_revision_number > 0
+  ),
+  ADD CONSTRAINT workspace_subscriptions_provider_shape_check CHECK (
+    (
+      provider IS NULL AND provider_customer_id IS NULL AND
+      provider_subscription_id IS NULL
+    ) OR (
+      provider IS NOT NULL AND char_length(provider) BETWEEN 1 AND 100 AND
+      provider_customer_id IS NOT NULL AND
+      char_length(provider_customer_id) BETWEEN 1 AND 500 AND
+      provider_subscription_id IS NOT NULL AND
+      char_length(provider_subscription_id) BETWEEN 1 AND 500
+    )
+  );
+
+DROP INDEX IF EXISTS workspace_subscriptions_provider_subscription_idx;
+CREATE UNIQUE INDEX workspace_subscriptions_provider_subscription_idx
+  ON workspace_subscriptions(provider, provider_subscription_id)
+  WHERE provider IS NOT NULL AND provider_subscription_id IS NOT NULL;
+
+CREATE TABLE workspace_subscription_revisions (
+  workspace_id text NOT NULL,
+  revision_number integer NOT NULL CHECK (revision_number > 0),
+  source text NOT NULL CHECK (
+    source IN ('free_default','migration_backfill','provider_webhook')
+  ),
+  provider text,
+  provider_event_id text,
+  plan text NOT NULL CHECK (plan IN ('free','creator','pro','studio','custom')),
+  status text NOT NULL CHECK (status IN ('trialing','active','past_due','canceled')),
+  max_works integer CHECK (max_works IS NULL OR max_works > 0),
+  max_storage_bytes bigint CHECK (max_storage_bytes IS NULL OR max_storage_bytes > 0),
+  max_monthly_monitoring_runs integer CHECK (
+    max_monthly_monitoring_runs IS NULL OR max_monthly_monitoring_runs >= 0
+  ),
+  minimum_monitoring_interval_minutes integer NOT NULL CHECK (
+    minimum_monitoring_interval_minutes BETWEEN 60 AND 43200
+  ),
+  provider_customer_id text,
+  provider_subscription_id text,
+  effective_at timestamptz NOT NULL,
+  changed_by_subject text NOT NULL CHECK (
+    char_length(changed_by_subject) BETWEEN 1 AND 500
+  ),
+  recorded_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, revision_number),
+  FOREIGN KEY (workspace_id) REFERENCES workspace_subscriptions(workspace_id)
+    ON DELETE CASCADE,
+  CHECK (
+    (
+      source = 'free_default' AND revision_number = 1 AND
+      provider IS NULL AND provider_event_id IS NULL AND
+      provider_customer_id IS NULL AND provider_subscription_id IS NULL
+    ) OR source = 'migration_backfill' OR (
+      source = 'provider_webhook' AND
+      provider IS NOT NULL AND char_length(provider) BETWEEN 1 AND 100 AND
+      provider_event_id IS NOT NULL AND
+      char_length(provider_event_id) BETWEEN 1 AND 500 AND
+      provider_customer_id IS NOT NULL AND
+      char_length(provider_customer_id) BETWEEN 1 AND 500 AND
+      provider_subscription_id IS NOT NULL AND
+      char_length(provider_subscription_id) BETWEEN 1 AND 500
+    )
+  )
+);
+
+INSERT INTO workspace_subscription_revisions (
+  workspace_id, revision_number, source, provider, provider_event_id,
+  plan, status, max_works, max_storage_bytes, max_monthly_monitoring_runs,
+  minimum_monitoring_interval_minutes, provider_customer_id,
+  provider_subscription_id, effective_at, changed_by_subject, recorded_at
+)
+SELECT
+  workspace_id,
+  current_revision_number,
+  CASE
+    WHEN plan = 'free' AND provider_customer_id IS NULL AND
+      provider_subscription_id IS NULL THEN 'free_default'
+    ELSE 'migration_backfill'
+  END,
+  provider,
+  NULL,
+  plan,
+  status,
+  max_works,
+  max_storage_bytes,
+  max_monthly_monitoring_runs,
+  minimum_monitoring_interval_minutes,
+  provider_customer_id,
+  provider_subscription_id,
+  effective_at,
+  changed_by_subject,
+  updated_at
+FROM workspace_subscriptions
+ON CONFLICT (workspace_id, revision_number) DO NOTHING;
+
+CREATE TABLE subscription_provider_events (
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  provider_event_id text NOT NULL CHECK (
+    char_length(provider_event_id) BETWEEN 1 AND 500
+  ),
+  workspace_id text NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+  provider_customer_id text NOT NULL CHECK (
+    char_length(provider_customer_id) BETWEEN 1 AND 500
+  ),
+  provider_subscription_id text NOT NULL CHECK (
+    char_length(provider_subscription_id) BETWEEN 1 AND 500
+  ),
+  payload_sha256 text NOT NULL CHECK (payload_sha256 ~ '^[a-f0-9]{64}$'),
+  occurred_at timestamptz NOT NULL,
+  received_at timestamptz NOT NULL,
+  applied boolean NOT NULL,
+  ignored_reason text CHECK (ignored_reason IN ('stale')),
+  applied_revision_number integer,
+  PRIMARY KEY (provider, provider_event_id),
+  FOREIGN KEY (workspace_id, applied_revision_number)
+    REFERENCES workspace_subscription_revisions(workspace_id, revision_number)
+    ON DELETE RESTRICT,
+  CHECK (
+    (applied AND ignored_reason IS NULL AND applied_revision_number IS NOT NULL) OR
+    (NOT applied AND ignored_reason IS NOT NULL AND applied_revision_number IS NULL)
+  )
+);
+
+CREATE INDEX subscription_provider_events_workspace_time_idx
+  ON subscription_provider_events(workspace_id, occurred_at DESC, provider_event_id DESC);
+
+ALTER TABLE workspace_subscription_revisions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_subscription_revisions FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_subscription_revisions_workspace_isolation
+  ON workspace_subscription_revisions
+  USING (workspace_id = current_setting('app.workspace_id', true))
+  WITH CHECK (workspace_id = current_setting('app.workspace_id', true));
+
+ALTER TABLE subscription_provider_events ENABLE ROW LEVEL SECURITY;
+ALTER TABLE subscription_provider_events FORCE ROW LEVEL SECURITY;
+CREATE POLICY subscription_provider_events_workspace_isolation
+  ON subscription_provider_events
+  USING (workspace_id = current_setting('app.workspace_id', true))
+  WITH CHECK (workspace_id = current_setting('app.workspace_id', true));
+
+CREATE OR REPLACE FUNCTION prevent_subscription_revision_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'subscription revisions are immutable';
+END;
+$$;
+
+CREATE TRIGGER subscription_revision_immutable
+BEFORE UPDATE OR DELETE ON workspace_subscription_revisions
+FOR EACH ROW EXECUTE FUNCTION prevent_subscription_revision_mutation();
+
+CREATE OR REPLACE FUNCTION prevent_subscription_provider_event_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'subscription provider events are immutable';
+END;
+$$;
+
+CREATE TRIGGER subscription_provider_event_immutable
+BEFORE UPDATE OR DELETE ON subscription_provider_events
+FOR EACH ROW EXECUTE FUNCTION prevent_subscription_provider_event_mutation();
+
+CREATE OR REPLACE FUNCTION enforce_subscription_current_revision()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF NEW.workspace_id IS DISTINCT FROM OLD.workspace_id THEN
+    RAISE EXCEPTION 'subscription workspace identity is immutable';
+  END IF;
+  IF NEW.current_revision_number <> OLD.current_revision_number + 1 THEN
+    RAISE EXCEPTION 'subscription revision must advance by one';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM workspace_subscription_revisions revision
+    WHERE revision.workspace_id = NEW.workspace_id
+      AND revision.revision_number = NEW.current_revision_number
+      AND revision.plan = NEW.plan
+      AND revision.status = NEW.status
+      AND revision.max_works IS NOT DISTINCT FROM NEW.max_works
+      AND revision.max_storage_bytes IS NOT DISTINCT FROM NEW.max_storage_bytes
+      AND revision.max_monthly_monitoring_runs IS NOT DISTINCT FROM
+        NEW.max_monthly_monitoring_runs
+      AND revision.minimum_monitoring_interval_minutes =
+        NEW.minimum_monitoring_interval_minutes
+      AND revision.provider IS NOT DISTINCT FROM NEW.provider
+      AND revision.provider_customer_id IS NOT DISTINCT FROM
+        NEW.provider_customer_id
+      AND revision.provider_subscription_id IS NOT DISTINCT FROM
+        NEW.provider_subscription_id
+      AND revision.effective_at = NEW.effective_at
+      AND revision.changed_by_subject = NEW.changed_by_subject
+      AND revision.recorded_at = NEW.updated_at
+  ) THEN
+    RAISE EXCEPTION 'subscription revision snapshot is missing';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE TRIGGER subscription_current_revision_guard
+BEFORE UPDATE ON workspace_subscriptions
+FOR EACH ROW EXECUTE FUNCTION enforce_subscription_current_revision();
+`;
+
+export const SUBSCRIPTION_OUTBOX_SQL = `
+ALTER TABLE outbox_events
+  DROP CONSTRAINT IF EXISTS outbox_events_aggregate_type_check;
+ALTER TABLE outbox_events
+  ADD CONSTRAINT outbox_events_aggregate_type_check CHECK (
+    aggregate_type IN (
+      'audit_export',
+      'workspace_data_export',
+      'workspace_email_invitation',
+      'workspace_support_access',
+      'workspace_retention_policy',
+      'work',
+      'detection',
+      'case',
+      'case_capture',
+      'case_evidence_attachment',
+      'case_response',
+      'case_response_delivery',
+      'vault_file',
+      'license',
+      'license_template',
+      'license_document',
+      'license_signature_envelope',
+      'evidence_package',
+      'notification',
+      'workspace_deletion',
+      'subscription'
+    )
+  );
+`;
+
+export const CASE_CAPTURE_ARTIFACTS_SQL = `
+CREATE TABLE case_capture_artifacts (
+  workspace_id text NOT NULL,
+  capture_id text NOT NULL,
+  artifact_kind text NOT NULL CHECK (
+    artifact_kind IN ('snapshot','screenshot','dom','response_headers','pdf')
+  ),
+  content_type text NOT NULL CHECK (
+    content_type ~ '^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$'
+  ),
+  size_bytes bigint NOT NULL CHECK (size_bytes > 0),
+  sha256 text NOT NULL CHECK (sha256 ~ '^[a-f0-9]{64}$'),
+  object_key text NOT NULL CHECK (char_length(object_key) BETWEEN 1 AND 2000),
+  captured_at timestamptz NOT NULL,
+  PRIMARY KEY (workspace_id, capture_id, artifact_kind),
+  UNIQUE (object_key),
+  FOREIGN KEY (workspace_id, capture_id)
+    REFERENCES case_captures(workspace_id, id) ON DELETE CASCADE,
+  CHECK (
+    (artifact_kind = 'screenshot' AND content_type = 'image/png') OR
+    (artifact_kind = 'dom' AND content_type IN ('text/html','application/xhtml+xml')) OR
+    (artifact_kind = 'response_headers' AND content_type = 'application/json') OR
+    (artifact_kind = 'pdf' AND content_type = 'application/pdf') OR
+    artifact_kind = 'snapshot'
+  )
+);
+
+INSERT INTO case_capture_artifacts (
+  workspace_id, capture_id, artifact_kind, content_type, size_bytes,
+  sha256, object_key, captured_at
+)
+SELECT
+  workspace_id,
+  id,
+  CASE WHEN capture_type = 'http_snapshot' THEN 'snapshot' ELSE 'screenshot' END,
+  content_type,
+  size_bytes,
+  sha256,
+  object_key,
+  captured_at
+FROM case_captures
+WHERE status = 'captured'
+ON CONFLICT (workspace_id, capture_id, artifact_kind) DO NOTHING;
+
+ALTER TABLE case_capture_artifacts ENABLE ROW LEVEL SECURITY;
+ALTER TABLE case_capture_artifacts FORCE ROW LEVEL SECURITY;
+CREATE POLICY case_capture_artifacts_workspace_isolation
+  ON case_capture_artifacts
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+
+CREATE OR REPLACE FUNCTION prevent_case_capture_artifact_update()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'case capture artifacts are immutable';
+END;
+$$;
+
+CREATE TRIGGER case_capture_artifact_immutable
+BEFORE UPDATE ON case_capture_artifacts
+FOR EACH ROW EXECUTE FUNCTION prevent_case_capture_artifact_update();
+
+CREATE OR REPLACE FUNCTION enforce_case_capture_artifact_set()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  capture_record case_captures%ROWTYPE;
+  artifact_count integer;
+  required_count integer;
+  primary_kind text;
+BEGIN
+  SELECT * INTO capture_record
+  FROM case_captures
+  WHERE workspace_id = NEW.workspace_id AND id = NEW.capture_id;
+  IF NOT FOUND OR capture_record.status <> 'captured' THEN
+    RAISE EXCEPTION 'case capture artifacts require a captured parent';
+  END IF;
+
+  primary_kind := CASE
+    WHEN capture_record.capture_type = 'http_snapshot' THEN 'snapshot'
+    ELSE 'screenshot'
+  END;
+  required_count := CASE
+    WHEN capture_record.capture_type = 'authenticated_browser_screenshot' THEN 4
+    ELSE 1
+  END;
+  SELECT count(*)::integer INTO artifact_count
+  FROM case_capture_artifacts
+  WHERE workspace_id = NEW.workspace_id AND capture_id = NEW.capture_id;
+
+  IF artifact_count <> required_count OR NOT EXISTS (
+    SELECT 1 FROM case_capture_artifacts artifact
+    WHERE artifact.workspace_id = NEW.workspace_id
+      AND artifact.capture_id = NEW.capture_id
+      AND artifact.artifact_kind = primary_kind
+      AND artifact.content_type = capture_record.content_type
+      AND artifact.size_bytes = capture_record.size_bytes
+      AND artifact.sha256 = capture_record.sha256
+      AND artifact.object_key = capture_record.object_key
+      AND artifact.captured_at = capture_record.captured_at
+  ) THEN
+    RAISE EXCEPTION 'case capture primary artifact does not match capture ledger';
+  END IF;
+
+  IF capture_record.capture_type = 'authenticated_browser_screenshot' AND EXISTS (
+    SELECT required.kind
+    FROM (VALUES ('screenshot'), ('dom'), ('response_headers'), ('pdf')) AS required(kind)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM case_capture_artifacts artifact
+      WHERE artifact.workspace_id = NEW.workspace_id
+        AND artifact.capture_id = NEW.capture_id
+        AND artifact.artifact_kind = required.kind
+    )
+  ) THEN
+    RAISE EXCEPTION 'authenticated case capture artifact set is incomplete';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER case_capture_artifact_set_guard
+AFTER INSERT ON case_capture_artifacts
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION enforce_case_capture_artifact_set();
+
+CREATE OR REPLACE FUNCTION enforce_case_capture_artifact_set_from_capture()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  artifact_count integer;
+  required_count integer;
+  primary_kind text;
+BEGIN
+  IF NEW.status <> 'captured' THEN
+    RETURN NEW;
+  END IF;
+  primary_kind := CASE
+    WHEN NEW.capture_type = 'http_snapshot' THEN 'snapshot'
+    ELSE 'screenshot'
+  END;
+  required_count := CASE
+    WHEN NEW.capture_type = 'authenticated_browser_screenshot' THEN 4
+    ELSE 1
+  END;
+  SELECT count(*)::integer INTO artifact_count
+  FROM case_capture_artifacts
+  WHERE workspace_id = NEW.workspace_id AND capture_id = NEW.id;
+  IF artifact_count <> required_count OR NOT EXISTS (
+    SELECT 1 FROM case_capture_artifacts artifact
+    WHERE artifact.workspace_id = NEW.workspace_id
+      AND artifact.capture_id = NEW.id
+      AND artifact.artifact_kind = primary_kind
+      AND artifact.content_type = NEW.content_type
+      AND artifact.size_bytes = NEW.size_bytes
+      AND artifact.sha256 = NEW.sha256
+      AND artifact.object_key = NEW.object_key
+      AND artifact.captured_at = NEW.captured_at
+  ) THEN
+    RAISE EXCEPTION 'case capture artifact ledger is incomplete';
+  END IF;
+  IF NEW.capture_type = 'authenticated_browser_screenshot' AND EXISTS (
+    SELECT required.kind
+    FROM (VALUES ('screenshot'), ('dom'), ('response_headers'), ('pdf')) AS required(kind)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM case_capture_artifacts artifact
+      WHERE artifact.workspace_id = NEW.workspace_id
+        AND artifact.capture_id = NEW.id
+        AND artifact.artifact_kind = required.kind
+    )
+  ) THEN
+    RAISE EXCEPTION 'authenticated case capture artifact set is incomplete';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+CREATE CONSTRAINT TRIGGER case_capture_artifact_parent_guard
+AFTER UPDATE OF status ON case_captures
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION enforce_case_capture_artifact_set_from_capture();
+`;
+
+export const CASE_CAPTURE_ARTIFACT_GUARD_SQL = `
+CREATE OR REPLACE FUNCTION enforce_case_capture_artifact_set_from_capture()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  artifact_count integer;
+  required_count integer;
+  primary_kind text;
+BEGIN
+  IF NEW.status <> 'captured' THEN
+    RETURN NEW;
+  END IF;
+  primary_kind := CASE
+    WHEN NEW.capture_type = 'http_snapshot' THEN 'snapshot'
+    ELSE 'screenshot'
+  END;
+  required_count := CASE
+    WHEN NEW.capture_type = 'authenticated_browser_screenshot' THEN 4
+    ELSE 1
+  END;
+  SELECT count(*)::integer INTO artifact_count
+  FROM case_capture_artifacts
+  WHERE workspace_id = NEW.workspace_id AND capture_id = NEW.id;
+  IF artifact_count <> required_count OR NOT EXISTS (
+    SELECT 1 FROM case_capture_artifacts artifact
+    WHERE artifact.workspace_id = NEW.workspace_id
+      AND artifact.capture_id = NEW.id
+      AND artifact.artifact_kind = primary_kind
+      AND artifact.content_type = NEW.content_type
+      AND artifact.size_bytes = NEW.size_bytes
+      AND artifact.sha256 = NEW.sha256
+      AND artifact.object_key = NEW.object_key
+      AND artifact.captured_at = NEW.captured_at
+  ) THEN
+    RAISE EXCEPTION 'case capture artifact ledger is incomplete';
+  END IF;
+  IF NEW.capture_type = 'authenticated_browser_screenshot' AND EXISTS (
+    SELECT required.kind
+    FROM (VALUES ('screenshot'), ('dom'), ('response_headers'), ('pdf')) AS required(kind)
+    WHERE NOT EXISTS (
+      SELECT 1 FROM case_capture_artifacts artifact
+      WHERE artifact.workspace_id = NEW.workspace_id
+        AND artifact.capture_id = NEW.id
+        AND artifact.artifact_kind = required.kind
+    )
+  ) THEN
+    RAISE EXCEPTION 'authenticated case capture artifact set is incomplete';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS case_capture_artifact_parent_guard ON case_captures;
+CREATE CONSTRAINT TRIGGER case_capture_artifact_parent_guard
+AFTER UPDATE OF status ON case_captures
+DEFERRABLE INITIALLY DEFERRED
+FOR EACH ROW EXECUTE FUNCTION enforce_case_capture_artifact_set_from_capture();
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_runtime') THEN
+    REVOKE UPDATE, DELETE ON TABLE case_capture_artifacts
+      FROM artist_guild_runtime;
+  END IF;
+END;
+$$;
+`;
+
+export const CASE_CAPTURE_OPERATIONS_SQL = `
+CREATE TABLE case_capture_cleanup_runs (
+  id text PRIMARY KEY,
+  cutoff_at timestamptz NOT NULL,
+  started_at timestamptz NOT NULL,
+  completed_at timestamptz NOT NULL,
+  status text NOT NULL CHECK (status IN ('completed', 'failed')),
+  scan_cursor text,
+  next_cursor text,
+  scanned_count integer NOT NULL CHECK (scanned_count >= 0),
+  referenced_count integer NOT NULL CHECK (referenced_count >= 0),
+  deleted_count integer NOT NULL CHECK (deleted_count >= 0),
+  skipped_count integer NOT NULL CHECK (skipped_count >= 0),
+  error_code text,
+  error_message text,
+  CHECK (started_at <= completed_at),
+  CHECK (referenced_count + deleted_count + skipped_count = scanned_count),
+  CHECK (
+    (status = 'completed' AND error_code IS NULL AND error_message IS NULL) OR
+    (status = 'failed' AND error_code IS NOT NULL AND error_message IS NOT NULL)
+  )
+);
+CREATE INDEX case_capture_cleanup_runs_completed_idx
+  ON case_capture_cleanup_runs (completed_at DESC, id DESC);
+CREATE OR REPLACE FUNCTION reject_case_capture_cleanup_run_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'case capture cleanup run is immutable';
+END;
+$$;
+CREATE TRIGGER case_capture_cleanup_runs_immutable
+BEFORE UPDATE OR DELETE ON case_capture_cleanup_runs
+FOR EACH ROW EXECUTE FUNCTION reject_case_capture_cleanup_run_mutation();
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_runtime') THEN
+    REVOKE UPDATE, DELETE ON TABLE case_capture_cleanup_runs
+      FROM artist_guild_runtime;
+  END IF;
+END;
+$$;
+`;
+
+export const CASE_CAPTURE_OPERATIONS_INDEXES_SQL = `
+CREATE INDEX case_captures_workspace_requested_operations_idx
+  ON case_captures (workspace_id, requested_at ASC, id ASC)
+  WHERE status = 'requested';
+CREATE INDEX case_captures_workspace_completed_operations_idx
+  ON case_captures (workspace_id, completed_at DESC, id DESC)
+  WHERE status IN ('captured', 'failed');
+`;
+
+export const SUBJECT_ACTIVITY_DISCLOSURES_SQL = `
+CREATE TABLE subject_activity_disclosures (
+  id text PRIMARY KEY,
+  applicant_issuer text NOT NULL CHECK (char_length(applicant_issuer) BETWEEN 1 AND 500),
+  applicant_subject text NOT NULL CHECK (char_length(applicant_subject) BETWEEN 1 AND 500),
+  reviewer_issuer text NOT NULL CHECK (char_length(reviewer_issuer) BETWEEN 1 AND 500),
+  reviewer_subject text NOT NULL CHECK (char_length(reviewer_subject) BETWEEN 1 AND 500),
+  purpose text NOT NULL CHECK (purpose = 'ans_certification'),
+  consent_version text NOT NULL CHECK (
+    consent_version = 'artist-guild-ans-activity-disclosure-v1'
+  ),
+  token_hash text NOT NULL UNIQUE CHECK (token_hash ~ '^[0-9a-f]{64}$'),
+  disclosure_snapshot jsonb NOT NULL CHECK (jsonb_typeof(disclosure_snapshot) = 'object'),
+  issued_at timestamptz NOT NULL,
+  expires_at timestamptz NOT NULL CHECK (expires_at > issued_at),
+  CHECK ((disclosure_snapshot->>'schemaVersion')::integer = 1),
+  CHECK ((disclosure_snapshot->>'id') = id),
+  CHECK ((disclosure_snapshot->>'purpose') = purpose),
+  CHECK ((disclosure_snapshot->>'issuedAt')::timestamptz = issued_at),
+  CHECK ((disclosure_snapshot->>'expiresAt')::timestamptz = expires_at),
+  CHECK ((disclosure_snapshot#>>'{applicant,issuer}') = applicant_issuer),
+  CHECK ((disclosure_snapshot#>>'{applicant,subject}') = applicant_subject),
+  CHECK ((disclosure_snapshot#>>'{reviewer,issuer}') = reviewer_issuer),
+  CHECK ((disclosure_snapshot#>>'{reviewer,subject}') = reviewer_subject),
+  CHECK ((disclosure_snapshot#>>'{consent,version}') = consent_version),
+  CHECK ((disclosure_snapshot->>'legalMeaning') = 'server_recorded_activity_not_rights_ownership'),
+  CHECK (
+    disclosure_snapshot::text !~
+      '"(authoredAt|firstPublishedAt|publicationUrls)"[[:space:]]*:'
+  )
+);
+
+CREATE TABLE subject_activity_disclosure_revocations (
+  disclosure_id text PRIMARY KEY REFERENCES subject_activity_disclosures(id) ON DELETE RESTRICT,
+  revoked_by_issuer text NOT NULL CHECK (char_length(revoked_by_issuer) BETWEEN 1 AND 500),
+  revoked_by_subject text NOT NULL CHECK (char_length(revoked_by_subject) BETWEEN 1 AND 500),
+  revoked_at timestamptz NOT NULL
+);
+
+CREATE INDEX subject_activity_disclosures_applicant_idx
+  ON subject_activity_disclosures (
+    applicant_issuer, applicant_subject, issued_at DESC, id DESC
+  );
+CREATE INDEX subject_activity_disclosures_reviewer_active_idx
+  ON subject_activity_disclosures (
+    reviewer_issuer, reviewer_subject, expires_at DESC, id DESC
+  );
+
+CREATE OR REPLACE FUNCTION reject_subject_activity_disclosure_mutation()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  RAISE EXCEPTION 'subject activity disclosure ledger is immutable';
+END;
+$$;
+CREATE TRIGGER subject_activity_disclosures_immutable
+BEFORE UPDATE OR DELETE ON subject_activity_disclosures
+FOR EACH ROW EXECUTE FUNCTION reject_subject_activity_disclosure_mutation();
+CREATE TRIGGER subject_activity_disclosure_revocations_immutable
+BEFORE UPDATE OR DELETE ON subject_activity_disclosure_revocations
+FOR EACH ROW EXECUTE FUNCTION reject_subject_activity_disclosure_mutation();
+
+CREATE OR REPLACE FUNCTION enforce_subject_activity_disclosure_revocation()
+RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE
+  owner_issuer text;
+  owner_subject text;
+  disclosure_issued_at timestamptz;
+BEGIN
+  SELECT applicant_issuer, applicant_subject, issued_at
+  INTO owner_issuer, owner_subject, disclosure_issued_at
+  FROM subject_activity_disclosures
+  WHERE id = NEW.disclosure_id;
+  IF owner_issuer IS DISTINCT FROM NEW.revoked_by_issuer OR
+     owner_subject IS DISTINCT FROM NEW.revoked_by_subject OR
+     NEW.revoked_at < disclosure_issued_at THEN
+    RAISE EXCEPTION 'subject activity disclosure revocation identity is invalid';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER subject_activity_disclosure_revocation_guard
+BEFORE INSERT ON subject_activity_disclosure_revocations
+FOR EACH ROW EXECUTE FUNCTION enforce_subject_activity_disclosure_revocation();
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'artist_guild_runtime') THEN
+    REVOKE UPDATE, DELETE ON TABLE subject_activity_disclosures,
+      subject_activity_disclosure_revocations FROM artist_guild_runtime;
+  END IF;
+END;
+$$;
+`;
+
+export const EVIDENCE_ED25519_SQL = `
+ALTER TABLE evidence_packages
+  DROP CONSTRAINT IF EXISTS evidence_packages_signature_algorithm_check;
+ALTER TABLE evidence_packages
+  DROP CONSTRAINT IF EXISTS evidence_packages_signature_check;
+
+ALTER TABLE evidence_packages
+  ADD CONSTRAINT evidence_packages_signature_algorithm_check CHECK (
+    signature_algorithm IN ('hmac-sha256', 'ed25519')
+  );
+ALTER TABLE evidence_packages
+  ADD CONSTRAINT evidence_packages_signature_check CHECK (
+    (signature_algorithm = 'hmac-sha256' AND signature ~ '^[0-9a-f]{64}$') OR
+    (signature_algorithm = 'ed25519' AND signature ~ '^[A-Za-z0-9_-]{86}$')
+  );
+`;
+
+export const EVIDENCE_KMS_ED25519_SQL = `
+ALTER TABLE evidence_packages
+  DROP CONSTRAINT IF EXISTS evidence_packages_signature_algorithm_check;
+ALTER TABLE evidence_packages
+  DROP CONSTRAINT IF EXISTS evidence_packages_signature_check;
+
+ALTER TABLE evidence_packages
+  ADD CONSTRAINT evidence_packages_signature_algorithm_check CHECK (
+    signature_algorithm IN (
+      'hmac-sha256',
+      'ed25519',
+      'ed25519-sha256'
+    )
+  );
+ALTER TABLE evidence_packages
+  ADD CONSTRAINT evidence_packages_signature_check CHECK (
+    (signature_algorithm = 'hmac-sha256' AND signature ~ '^[0-9a-f]{64}$') OR
+    (signature_algorithm IN ('ed25519', 'ed25519-sha256') AND
+      signature ~ '^[A-Za-z0-9_-]{86}$')
+  );
+`;
+
+export const EVIDENCE_RFC3161_TIMESTAMP_SQL = `
+ALTER TABLE evidence_packages
+  ADD COLUMN timestamp_authority text,
+  ADD COLUMN timestamp_commitment_sha256 text,
+  ADD COLUMN timestamp_generated_at timestamptz,
+  ADD COLUMN timestamp_policy_oid text,
+  ADD COLUMN timestamp_serial_number text,
+  ADD COLUMN timestamp_request bytea,
+  ADD COLUMN timestamp_request_sha256 text,
+  ADD COLUMN timestamp_response bytea,
+  ADD COLUMN timestamp_response_sha256 text,
+  ADD COLUMN timestamp_verified_at timestamptz;
+
+ALTER TABLE evidence_packages
+  ADD CONSTRAINT evidence_packages_timestamp_shape_check CHECK (
+    (timestamp_authority IS NULL AND
+      timestamp_commitment_sha256 IS NULL AND
+      timestamp_generated_at IS NULL AND
+      timestamp_policy_oid IS NULL AND
+      timestamp_serial_number IS NULL AND
+      timestamp_request IS NULL AND
+      timestamp_request_sha256 IS NULL AND
+      timestamp_response IS NULL AND
+      timestamp_response_sha256 IS NULL AND
+      timestamp_verified_at IS NULL) OR
+    (timestamp_authority IS NOT NULL AND
+      timestamp_commitment_sha256 IS NOT NULL AND
+      timestamp_generated_at IS NOT NULL AND
+      timestamp_policy_oid IS NOT NULL AND
+      timestamp_serial_number IS NOT NULL AND
+      timestamp_request IS NOT NULL AND
+      timestamp_request_sha256 IS NOT NULL AND
+      timestamp_response IS NOT NULL AND
+      timestamp_response_sha256 IS NOT NULL AND
+      timestamp_verified_at IS NOT NULL AND
+      char_length(timestamp_authority) BETWEEN 1 AND 100 AND
+      timestamp_commitment_sha256 ~ '^[0-9a-f]{64}$' AND
+      timestamp_policy_oid ~ '^[0-9]+([.][0-9]+)+$' AND
+      char_length(timestamp_policy_oid) <= 200 AND
+      timestamp_serial_number ~ '^(0x)?[A-Fa-f0-9]{1,40}$' AND
+      octet_length(timestamp_request) BETWEEN 1 AND 65536 AND
+      timestamp_request_sha256 ~ '^[0-9a-f]{64}$' AND
+      octet_length(timestamp_response) BETWEEN 1 AND 1048576 AND
+      timestamp_response_sha256 ~ '^[0-9a-f]{64}$' AND
+      timestamp_verified_at >= timestamp_generated_at)
+  );
+`;
+
+export const EVIDENCE_TSA_CERTIFICATE_STATUS_SQL = `
+ALTER TABLE evidence_packages
+  ADD COLUMN timestamp_certificate_status jsonb;
+
+ALTER TABLE evidence_packages
+  ADD CONSTRAINT evidence_packages_timestamp_certificate_status_check CHECK (
+    timestamp_certificate_status IS NULL OR
+    (timestamp_authority IS NOT NULL AND
+      jsonb_typeof(timestamp_certificate_status) = 'object' AND
+      timestamp_certificate_status->>'method' IN ('crl', 'ocsp') AND
+      timestamp_certificate_status->>'status' = 'good' AND
+      timestamp_certificate_status ? 'checkedAt' AND
+      timestamp_certificate_status ? 'signerCertificateBase64' AND
+      timestamp_certificate_status ? 'signerCertificateSha256' AND
+      timestamp_certificate_status ? 'issuerCertificateBase64' AND
+      timestamp_certificate_status ? 'issuerCertificateSha256' AND
+      octet_length(timestamp_certificate_status::text) BETWEEN 1 AND 8388608)
+  );
+`;
+
+export const CASE_RESPONSE_INBOUND_EMAIL_SQL = `
+ALTER TABLE case_response_inbound_responses
+  ADD COLUMN source text NOT NULL DEFAULT 'user_recorded',
+  ADD COLUMN attachment_ids jsonb NOT NULL DEFAULT '[]'::jsonb,
+  ADD COLUMN provider text,
+  ADD COLUMN provider_event_id text,
+  ADD COLUMN payload_sha256 text,
+  ADD COLUMN original_message_sha256 text,
+  ADD COLUMN original_message_size_bytes bigint,
+  ADD COLUMN original_message_content_type text,
+  ADD COLUMN original_message_object_key text,
+  ADD COLUMN original_message_stored_at timestamptz,
+  ADD COLUMN body_source text,
+  ADD COLUMN body_truncated boolean NOT NULL DEFAULT false;
+
+ALTER TABLE case_response_inbound_responses
+  ADD CONSTRAINT case_response_inbound_source_check CHECK (
+    (source = 'user_recorded' AND jsonb_array_length(attachment_ids) = 0 AND
+      provider IS NULL AND
+      provider_event_id IS NULL AND payload_sha256 IS NULL AND
+      original_message_sha256 IS NULL AND
+      original_message_size_bytes IS NULL AND
+      original_message_content_type IS NULL AND
+      original_message_object_key IS NULL AND
+      original_message_stored_at IS NULL AND body_source IS NULL AND
+      body_truncated = false) OR
+    (source = 'provider_webhook' AND channel = 'email' AND
+      char_length(provider) BETWEEN 1 AND 100 AND
+      char_length(provider_event_id) BETWEEN 1 AND 500 AND
+      payload_sha256 ~ '^[0-9a-f]{64}$' AND
+      original_message_sha256 ~ '^[0-9a-f]{64}$' AND
+      original_message_size_bytes > 0 AND
+      original_message_content_type = 'message/rfc822' AND
+      original_message_object_key LIKE 'case-response-inbound-events/%' AND
+      char_length(original_message_object_key) BETWEEN 1 AND 2000 AND
+      original_message_stored_at IS NOT NULL AND
+      body_source IN ('empty', 'html_sanitized', 'text_plain'))
+  ),
+  ADD CONSTRAINT case_response_inbound_attachment_ids_check CHECK (
+    jsonb_typeof(attachment_ids) = 'array' AND
+    jsonb_array_length(attachment_ids) <= 10
+  );
+
+CREATE UNIQUE INDEX case_response_inbound_provider_event_unique
+  ON case_response_inbound_responses (
+    workspace_id, provider, provider_event_id
+  ) WHERE source = 'provider_webhook';
+
+ALTER TABLE case_evidence_attachments
+  ADD COLUMN origin text NOT NULL DEFAULT 'user_submitted',
+  ADD COLUMN inbound_response_id text;
+ALTER TABLE case_evidence_attachments
+  ADD CONSTRAINT case_evidence_attachment_origin_check CHECK (
+    (origin = 'user_submitted' AND inbound_response_id IS NULL) OR
+    (origin = 'provider_inbound' AND inbound_response_id IS NOT NULL)
+  ),
+  ADD CONSTRAINT case_evidence_attachment_inbound_fk FOREIGN KEY (
+    workspace_id, inbound_response_id
+  ) REFERENCES case_response_inbound_responses (workspace_id, id)
+    ON DELETE CASCADE;
+CREATE INDEX case_evidence_attachment_inbound_idx
+  ON case_evidence_attachments (
+    workspace_id, inbound_response_id, version_number ASC, id ASC
+  ) WHERE inbound_response_id IS NOT NULL;
+
+CREATE OR REPLACE FUNCTION enforce_case_evidence_attachment_transition()
+RETURNS trigger
+LANGUAGE plpgsql
+AS $$
+BEGIN
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.case_id IS DISTINCT FROM NEW.case_id OR
+     OLD.version_number IS DISTINCT FROM NEW.version_number OR
+     OLD.file_name IS DISTINCT FROM NEW.file_name OR
+     OLD.note IS DISTINCT FROM NEW.note OR
+     OLD.origin IS DISTINCT FROM NEW.origin OR
+     OLD.inbound_response_id IS DISTINCT FROM NEW.inbound_response_id OR
+     OLD.content_type IS DISTINCT FROM NEW.content_type OR
+     OLD.expected_size_bytes IS DISTINCT FROM NEW.expected_size_bytes OR
+     OLD.client_sha256 IS DISTINCT FROM NEW.client_sha256 OR
+     OLD.upload_object_key IS DISTINCT FROM NEW.upload_object_key OR
+     OLD.created_by_subject IS DISTINCT FROM NEW.created_by_subject OR
+     OLD.expires_at IS DISTINCT FROM NEW.expires_at OR
+     OLD.created_at IS DISTINCT FROM NEW.created_at THEN
+    RAISE EXCEPTION 'case evidence attachment request metadata is immutable';
+  END IF;
+
+  IF OLD.status <> 'pending_upload' AND (
+     OLD.detected_content_type IS DISTINCT FROM NEW.detected_content_type OR
+     OLD.actual_size_bytes IS DISTINCT FROM NEW.actual_size_bytes OR
+     OLD.sha256 IS DISTINCT FROM NEW.sha256 OR
+     OLD.received_at IS DISTINCT FROM NEW.received_at) THEN
+    RAISE EXCEPTION 'case evidence attachment inspection is immutable';
+  END IF;
+
+  IF OLD.status NOT IN ('pending_upload', 'quarantined') AND (
+     OLD.malware_scan_completed_at IS DISTINCT FROM NEW.malware_scan_completed_at OR
+     OLD.malware_scanner IS DISTINCT FROM NEW.malware_scanner OR
+     OLD.malware_threat_name IS DISTINCT FROM NEW.malware_threat_name) THEN
+    RAISE EXCEPTION 'case evidence attachment malware result is immutable';
+  END IF;
+
+  IF NOT (
+    (OLD.status = 'pending_upload' AND NEW.status IN ('quarantined', 'rejected')) OR
+    (OLD.status = 'quarantined' AND NEW.status IN ('verified', 'rejected')) OR
+    (OLD.status = 'verified' AND NEW.status IN ('available', 'rejected'))
+  ) THEN
+    RAISE EXCEPTION 'case evidence attachment transition is invalid or terminal';
+  END IF;
+
+  RETURN NEW;
+END;
+$$;
+`;
+
+export const WORKSPACE_EMAIL_INVITATION_DELIVERIES_SQL = `
+CREATE TABLE workspace_email_invitation_deliveries (
+  id text PRIMARY KEY,
+  workspace_id text NOT NULL,
+  invitation_id text NOT NULL,
+  attempt_number integer NOT NULL CHECK (attempt_number > 0),
+  provider text NOT NULL CHECK (char_length(provider) BETWEEN 1 AND 100),
+  status text NOT NULL CHECK (status IN ('sending', 'sent', 'failed')),
+  provider_message_id text,
+  failure_code text,
+  failure_message text,
+  attempted_at timestamptz NOT NULL,
+  sent_at timestamptz,
+  updated_at timestamptz NOT NULL CHECK (updated_at >= attempted_at),
+  UNIQUE (workspace_id, id),
+  UNIQUE (workspace_id, invitation_id, attempt_number),
+  FOREIGN KEY (workspace_id, invitation_id)
+    REFERENCES workspace_email_invitations (workspace_id, id)
+    ON DELETE CASCADE,
+  CHECK (
+    (status = 'sending' AND provider_message_id IS NULL AND
+      failure_code IS NULL AND failure_message IS NULL AND sent_at IS NULL) OR
+    (status = 'sent' AND char_length(provider_message_id) BETWEEN 1 AND 500 AND
+      failure_code IS NULL AND failure_message IS NULL AND
+      sent_at IS NOT NULL AND sent_at >= attempted_at AND updated_at = sent_at) OR
+    (status = 'failed' AND provider_message_id IS NULL AND sent_at IS NULL AND
+      char_length(failure_code) BETWEEN 1 AND 100 AND
+      char_length(failure_message) BETWEEN 1 AND 2000)
+  )
+);
+CREATE INDEX workspace_email_invitation_deliveries_history_idx
+  ON workspace_email_invitation_deliveries (
+    workspace_id, invitation_id, attempt_number ASC
+  );
+CREATE UNIQUE INDEX workspace_email_invitation_deliveries_sending_idx
+  ON workspace_email_invitation_deliveries (workspace_id, invitation_id)
+  WHERE status = 'sending';
+ALTER TABLE workspace_email_invitation_deliveries ENABLE ROW LEVEL SECURITY;
+ALTER TABLE workspace_email_invitation_deliveries FORCE ROW LEVEL SECURITY;
+CREATE POLICY workspace_email_invitation_deliveries_isolation
+  ON workspace_email_invitation_deliveries
+  USING (workspace_id = nullif(current_setting('app.workspace_id', true), ''))
+  WITH CHECK (workspace_id = nullif(current_setting('app.workspace_id', true), ''));
+CREATE OR REPLACE FUNCTION enforce_workspace_email_invitation_delivery_transition()
+RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF TG_OP = 'DELETE' THEN
+    RAISE EXCEPTION 'workspace email invitation delivery records cannot be deleted';
+  END IF;
+  IF OLD.workspace_id IS DISTINCT FROM NEW.workspace_id OR
+     OLD.invitation_id IS DISTINCT FROM NEW.invitation_id OR
+     OLD.attempt_number IS DISTINCT FROM NEW.attempt_number OR
+     OLD.provider IS DISTINCT FROM NEW.provider OR
+     OLD.attempted_at IS DISTINCT FROM NEW.attempted_at THEN
+    RAISE EXCEPTION 'workspace email invitation delivery metadata is immutable';
+  END IF;
+  IF OLD.status <> 'sending' OR NEW.status NOT IN ('sent', 'failed') THEN
+    RAISE EXCEPTION 'workspace email invitation delivery terminal record is immutable';
+  END IF;
+  RETURN NEW;
+END;
+$$;
+CREATE TRIGGER workspace_email_invitation_delivery_transition
+BEFORE UPDATE OR DELETE ON workspace_email_invitation_deliveries
+FOR EACH ROW EXECUTE FUNCTION enforce_workspace_email_invitation_delivery_transition();
+GRANT SELECT, INSERT, UPDATE ON workspace_email_invitation_deliveries
+  TO artist_guild_api_runtime;
 `;

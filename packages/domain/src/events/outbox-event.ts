@@ -1,6 +1,7 @@
 import type { Clock, IdGenerator } from "../model/work.js";
 
 export type OutboxAggregateType =
+  | "audit_export"
   | "case"
   | "case_capture"
   | "case_evidence_attachment"
@@ -12,20 +13,29 @@ export type OutboxAggregateType =
   | "license_document"
   | "license_template"
   | "notification"
+  | "subscription"
   | "vault_file"
   | "work"
-  | "workspace_deletion";
+  | "workspace_deletion"
+  | "workspace_data_export"
+  | "workspace_email_invitation"
+  | "workspace_retention_policy"
+  | "workspace_support_access";
 
 export type OutboxEventType =
+  | "audit.export.created"
   | "case.evidence.attachment.available"
   | "case.evidence.attachment.created"
   | "case.evidence.attachment.quarantined"
   | "case.evidence.attachment.rejected"
   | "case.evidence.attachment.verified"
   | "case.capture.completed"
+  | "case.capture.downloaded"
+  | "case.capture.artifact.downloaded"
   | "case.capture.failed"
   | "case.capture.requested"
   | "case.created"
+  | "case.details.updated"
   | "case.status.changed"
   | "case.response.approved"
   | "case.response.created"
@@ -48,6 +58,7 @@ export type OutboxEventType =
   | "license.acceptance.session.expired"
   | "license.acceptance.completed"
   | "license.signature.completed"
+  | "license.signature.artifact.downloaded"
   | "license.signature.envelope.created"
   | "license.signature.envelope.status.changed"
   | "license.status.changed"
@@ -59,20 +70,35 @@ export type OutboxEventType =
   | "notification.delivery.failed"
   | "notification.delivery.sent"
   | "notification.read"
+  | "subscription.changed"
   | "vault.file.quarantined"
   | "vault.file.available"
   | "vault.file.rejected"
   | "vault.file.validated"
   | "vault.file.verified"
+  | "vault.file.visibility.changed"
   | "work.activated"
   | "work.archived"
   | "work.created"
   | "work.metadata.revised"
+  | "work.monitoring.configured"
   | "workspace.deletion.cancelled"
+  | "workspace.deletion.backup.verified"
   | "workspace.deletion.completed"
   | "workspace.deletion.failed"
   | "workspace.deletion.requested"
-  | "workspace.deletion.started";
+  | "workspace.deletion.started"
+  | "workspace.retention.expiration.completed"
+  | "workspace.retention.policy.approved"
+  | "workspace.data.export.created"
+  | "workspace.invitation.accepted"
+  | "workspace.invitation.cancelled"
+  | "workspace.invitation.created"
+  | "workspace.invitation.delivery.failed"
+  | "workspace.invitation.delivery.requested"
+  | "workspace.invitation.delivery.sent"
+  | "workspace.support.access.granted"
+  | "workspace.support.access.revoked";
 
 export interface OutboxEvent {
   aggregateId: string;
@@ -158,6 +184,7 @@ export function parseOutboxEvent(value: unknown): OutboxEvent {
 }
 
 const OUTBOX_AGGREGATE_TYPES: ReadonlySet<string> = new Set([
+  "audit_export",
   "case",
   "case_capture",
   "case_evidence_attachment",
@@ -169,21 +196,30 @@ const OUTBOX_AGGREGATE_TYPES: ReadonlySet<string> = new Set([
   "license_document",
   "license_template",
   "notification",
+  "subscription",
   "vault_file",
   "work",
   "workspace_deletion",
+  "workspace_data_export",
+  "workspace_email_invitation",
+  "workspace_retention_policy",
+  "workspace_support_access",
 ]);
 
 const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
+  "audit.export.created",
   "case.evidence.attachment.available",
   "case.evidence.attachment.created",
   "case.evidence.attachment.quarantined",
   "case.evidence.attachment.rejected",
   "case.evidence.attachment.verified",
   "case.capture.completed",
+  "case.capture.downloaded",
+  "case.capture.artifact.downloaded",
   "case.capture.failed",
   "case.capture.requested",
   "case.created",
+  "case.details.updated",
   "case.status.changed",
   "case.response.approved",
   "case.response.created",
@@ -206,6 +242,7 @@ const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
   "license.acceptance.session.expired",
   "license.acceptance.completed",
   "license.signature.completed",
+  "license.signature.artifact.downloaded",
   "license.signature.envelope.created",
   "license.signature.envelope.status.changed",
   "license.status.changed",
@@ -217,20 +254,35 @@ const OUTBOX_EVENT_TYPES: ReadonlySet<string> = new Set([
   "notification.delivery.failed",
   "notification.delivery.sent",
   "notification.read",
+  "subscription.changed",
   "vault.file.quarantined",
   "vault.file.available",
   "vault.file.rejected",
   "vault.file.validated",
   "vault.file.verified",
+  "vault.file.visibility.changed",
   "work.activated",
   "work.archived",
   "work.created",
   "work.metadata.revised",
+  "work.monitoring.configured",
   "workspace.deletion.cancelled",
+  "workspace.deletion.backup.verified",
   "workspace.deletion.completed",
   "workspace.deletion.failed",
   "workspace.deletion.requested",
   "workspace.deletion.started",
+  "workspace.retention.expiration.completed",
+  "workspace.retention.policy.approved",
+  "workspace.data.export.created",
+  "workspace.invitation.accepted",
+  "workspace.invitation.cancelled",
+  "workspace.invitation.created",
+  "workspace.invitation.delivery.failed",
+  "workspace.invitation.delivery.requested",
+  "workspace.invitation.delivery.sent",
+  "workspace.support.access.granted",
+  "workspace.support.access.revoked",
 ]);
 
 function isRecord(value: unknown): value is Record<string, unknown> {

@@ -8,6 +8,7 @@ import {
   type LicenseSignatureEnvelopeRepository,
   type LicenseSignatureEnvelopeSnapshot,
   type OutboxEvent,
+  type StoredLicenseSignatureArtifact,
 } from "@artist-guild/domain";
 
 import { InMemoryLicenseRepository } from "./in-memory-license-repository.js";
@@ -23,11 +24,13 @@ export class InMemoryLicenseSignatureEnvelopeRepository
     string,
     LicenseSignatureEnvelopeEventRecord
   >();
+  readonly recordedEvents: OutboxEvent[] = [];
 
   constructor(private readonly licenses: InMemoryLicenseRepository) {}
 
   async create(
     envelope: LicenseSignatureEnvelope,
+    _sourceArtifact: StoredLicenseSignatureArtifact,
     _events: readonly OutboxEvent[] = [],
   ): Promise<CreateLicenseSignatureEnvelopeResult> {
     const snapshot = envelope.snapshot();
@@ -114,6 +117,18 @@ export class InMemoryLicenseSignatureEnvelopeRepository
       return { outcome: "applied", record: structuredClone(snapshot) };
     }
     return { outcome: "applied", record: structuredClone(current) };
+  }
+
+  async recordEvents(
+    workspaceId: string,
+    events: readonly OutboxEvent[],
+  ): Promise<void> {
+    if (events.some((event) => event.workspaceId !== workspaceId)) {
+      throw new DomainConflictError(
+        "전자서명 감사 이벤트 작업공간이 일치하지 않습니다.",
+      );
+    }
+    this.recordedEvents.push(...structuredClone(events));
   }
 
   findEvents(envelopeId: string): LicenseSignatureEnvelopeEventRecord[] {

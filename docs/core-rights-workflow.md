@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-11 |
+| 기준일 | 2026-08-20 |
 | 구현 범위 | 작품 활성화 → 공개 파생본 탐지·정규화·검토 → 사건 전환·진행 → 불변 증거 패키지 |
 | 저장 방식 | PostgreSQL 또는 개발용 인메모리 저장소 |
 
@@ -70,6 +70,7 @@ sequenceDiagram
 - `vault.file.available`과 `work.activated` 이벤트가 최초 공급자 탐지를 실행한다.
 - 작품 상태는 `draft → active → archived` 흐름을 기본으로 한다.
 - 보관 작품은 다시 활성화할 수 있지만 활성 작품을 초안으로 되돌릴 수 없다.
+- PostgreSQL trigger도 같은 전이만 허용해 직접 SQL로 상태를 역전할 수 없다.
 - 모든 조회와 변경은 `workspaceId` 범위에서 수행한다.
 
 ### 탐지 결과
@@ -78,6 +79,7 @@ sequenceDiagram
 - URL fragment와 `utm_*`, `fbclid`, `gclid` 등 추적 파라미터를 제거한다.
 - 공급자·작품·정규화 URL 조합으로 반복 결과를 중복 제거한다.
 - 반복 발견 시 기존 결과의 발견 횟수와 마지막 발견 시각을 갱신한다.
+- PostgreSQL은 같은 dedupe key를 advisory transaction lock과 행 잠금으로 직렬화한다. 동시 최초 기록도 한 행으로 수렴하며 같은 트랜잭션에 `detection.created` 1건과 이후 `detection.seen` 이벤트를 저장한다.
 - 더 강한 일치 유형이 들어오면 `similar → partial → exact` 순으로 갱신한다.
 - 공급자 점수는 저장하지만 서로 다른 공급자의 점수를 합치거나 침해 확률로 표현하지 않는다.
 - 사용자 판정은 `정상 사용`, `확인 필요`, `무단 사용 의심`, `제외`로 구분한다.
@@ -95,14 +97,17 @@ sequenceDiagram
 - `무단 사용 의심`으로 판정한 탐지 결과만 사건으로 전환할 수 있다.
 - 하나의 탐지 결과는 같은 작업공간에서 하나의 사건으로만 전환된다.
 - 사건 생성과 상태 변경은 덮어쓰지 않고 타임라인에 추가한다.
+- PostgreSQL은 허용 전이 쌍과 이벤트 shape를 CHECK하고, 커밋 시 현재 사건 상태·시각과 연속 타임라인이 일치하는지 검증해 직접 SQL 우회를 차단한다.
+- 상대방·플랫폼 이름·이메일·연락 URL을 구조화해 기록하고 상세 변경도 타임라인에 추가한다.
 - 외부 연락과 발송을 바로 실행하지 않으며, `검토 → 연락 준비 → 발송 → 응답 대기` 순서를 강제한다.
-- `resolved`와 `closed_no_action`은 현재 구현에서 종료 상태다.
+- `resolved`와 `closed_no_action`만 종료 사유·결과를 확정할 수 있고, 확정 기록은 애플리케이션과 PostgreSQL trigger 양쪽에서 변경을 차단한다.
 
 ### 증거 패키지
 
 - 사건의 작품·공개 파일 메타데이터·탐지·URL 캡처·검증된 사용자 첨부·전체 타임라인·관련 라이선스를 한 시점의 manifest로 고정한다.
 - 내부 object key와 원본 파일 바이트는 기본 패키지에서 제외한다.
-- canonical JSON의 SHA-256과 서버 HMAC-SHA-256을 저장하고 모든 조회·다운로드 전에 재검증한다.
+- 사용자가 확장 ZIP을 선택하면 manifest에 고정된 불변 Vault source와 검증 완료 사건 첨부를 현재 원장·객체 SHA-256과 다시 대조해 포함한다.
+- canonical JSON의 SHA-256과 Ed25519 또는 레거시 HMAC-SHA-256을 저장하고 모든 조회·다운로드 전에 재검증한다. Ed25519 공개 JWK와 stateless 검증 API로 제3자 독립 검증을 지원한다.
 - 기존 패키지는 수정하지 않으며 이후 상태는 새 패키지로 생성한다.
 - JSON·CSV·한글 폰트가 임베딩된 A4 PDF를 제공하고 다운로드 요청을 Outbox 이벤트로 기록한다.
 
@@ -114,7 +119,8 @@ sequenceDiagram
 - `browser_screenshot`은 같은 SSRF 방어로 선취한 HTML·XHTML만 JavaScript·service worker·모든 network route가 차단된 별도 Chromium container에 전달하고 제한된 전체 페이지 PNG를 저장한다.
 - browser screenshot은 PNG renderer ID·width·height를 유형과 함께 불변 원장과 증거 패키지에 기록한다.
 - 예상된 네트워크·HTTP·정책 실패도 `failed` 종결 기록으로 보존한다.
-- browser sandbox가 외부 URL을 직접 방문하지 않으므로 JavaScript 실행 결과, 외부 resource가 적용된 live page와 로그인 뒤 화면은 지원하지 않는다.
+- 공개 browser sandbox의 무외부통신 보장은 유지하고, 로그인 뒤 화면은 Owner·Admin의 15분 이하 승인과 전용 AWS secret namespace를 거쳐 별도 live-capture 서비스에 위임한다.
+- 로그인 세션 원문은 저장하지 않고 종결 시 secret reference도 제거하며 승인 원장과 참조 SHA-256만 증거 패키지에 남긴다.
 
 ### 사용자 제출 증거
 
@@ -131,7 +137,7 @@ sequenceDiagram
 - 승인은 승인 주체·시각과 정확한 현재 리비전을 고정한다.
 - 승인된 문서를 다시 편집하면 승인을 제거하고 새 리비전의 재승인을 요구한다.
 - 새 발송은 `contact_prepared` 사건의 현재 승인 리비전만 허용하고 정확한 승인 스냅샷과 멱등 키를 고정한다.
-- 공급자 message ID·제출·전달·반송·실패 결과와 외부 수신 응답을 별도 원장에 기록한다. 기본 공급자는 비활성화되어 실제 운영 어댑터 주입 전에는 외부 호출하지 않는다.
+- 공급자 message ID·제출·전달·반송·실패 결과와 외부 수신 응답을 별도 원장에 기록한다. 수신 webhook은 제한 RFC822/MIME parser로 원본·payload SHA-256과 첨부 연결을 고정하고 첨부를 기존 격리 검사에 넣는다. 기본 공급자는 비활성화되어 실제 운영 어댑터 주입 전에는 외부 호출하지 않는다.
 
 ## 사건 상태 전이
 
@@ -176,8 +182,11 @@ stateDiagram-v2
 | `POST` | `/v1/cases` | 의심 결과를 사건으로 전환 |
 | `GET` | `/v1/cases` | 작업공간 사건 조회 |
 | `GET` | `/v1/cases/{caseId}` | 단일 사건과 전체 타임라인 상세 조회 |
+| `PATCH` | `/v1/cases/{caseId}/details` | 상대방 연락처와 종료 사유·결과 기록 |
 | `PATCH` | `/v1/cases/{caseId}/status` | 사건 상태 변경과 타임라인 추가 |
 | `GET`, `POST` | `/v1/cases/{caseId}/captures` | URL 캡처 버전 조회·비동기 요청 |
+| `POST` | `/v1/cases/{caseId}/live-captures` | 관리자 승인 로그인 live-page 캡처 요청 |
+| `POST`, `GET` | `/v1/case-captures/{captureId}/artifacts/{kind}/{download|content}` | screenshot·DOM·응답 헤더·PDF 재검증 단기 다운로드 |
 | `GET`, `POST` | `/v1/cases/{caseId}/evidence-attachments` | 사용자 증거 버전 조회·업로드 생성 |
 | `POST` | `/v1/case-evidence/uploads/{attachmentId}/complete` | 실바이트 검증과 격리 전이 |
 | `POST` | `/v1/case-evidence/attachments/{attachmentId}/download` | available 원본 무결성 재검증과 단기 다운로드 승인 |
@@ -189,19 +198,21 @@ stateDiagram-v2
 | `GET` | `/v1/case-response-deliveries/{deliveryId}` | 발송 승인 스냅샷·결과 조회 |
 | `POST` | `/v1/case-response-deliveries/{deliveryId}/status` | 공급자 이벤트 결과 멱등 기록 |
 | `GET`, `POST` | `/v1/case-response-deliveries/{deliveryId}/inbound-responses` | 외부 수신 응답 조회·기록 |
+| `POST` | `/v1/webhooks/case-response-inbound/{provider}` | 공급자 수신 원본 증명·첨부 격리 |
 | `GET`, `POST` | `/v1/cases/{caseId}/evidence-packages` | 사건별 증거 패키지 목록·생성 |
 | `GET` | `/v1/evidence-packages/{packageId}` | 서명 manifest 상세와 무결성 검증 |
 | `GET` | `/v1/evidence-packages/{packageId}/manifest.{json,csv}` | 데이터 manifest 다운로드 |
 | `GET` | `/v1/evidence-packages/{packageId}/document.pdf` | 사람이 읽는 A4 증거 문서 다운로드 |
+| `GET` | `/v1/evidence-packages/{packageId}/archive.zip` | 봉인 manifest와 재검증 원본을 포함한 ZIP 다운로드 |
+| `GET` | `/v1/evidence-manifest-verification-keys/{keyId}` | 공개 Ed25519 검증 JWK 조회 |
+| `POST` | `/v1/evidence-manifests/verify` | 전달된 manifest·서명의 공개 stateless 검증 |
 
 `POST /v1/detections`는 현재 개발·통합 검증용 수집 경계다. 실제 배포에서는 인증된 워커만 호출하거나 동일한 `MonitoringService`를 영속 저장소와 직접 연결한다.
 
 ## 다음 연결 지점
 
-1. 탐지 중복 기록 경쟁 상황의 원자적 upsert
-2. 전자서명 공급자 인증서·감사 PDF WORM 보존과 secret manager·키 회전
-3. 캡처 원본 단기 다운로드와 승인 기반 live-page·로그인 세션 수집
-4. 실제 플랫폼 발송 어댑터와 webhook 서명 검증
-5. 청구 비용·health 지표와 외부 secret manager resolver
+1. 실제 DocuSign sandbox 계정의 Connect·OAuth·메일/서명 UX·완료 인증서 계약 테스트와 관할별 법적 검토
+2. 작업공간 이메일 초대의 실제 전달 공급자 adapter와 재시도 원장
+3. 관리형 키 배포를 위한 KMS 비대칭 signer adapter
 
 작품 생성 출처와 메타데이터 이력은 [작품 창작 출처와 메타데이터 리비전](./work-provenance.md)을 따른다.

@@ -98,8 +98,12 @@ export class NotificationService {
           aggregateType: "notification",
           occurredAt: readAt,
           payload: {
-            licenseId: snapshot.licenseId,
+            ...(snapshot.detectionId
+              ? { detectionId: snapshot.detectionId }
+              : {}),
+            ...(snapshot.licenseId ? { licenseId: snapshot.licenseId } : {}),
             type: snapshot.type,
+            ...(snapshot.workId ? { workId: snapshot.workId } : {}),
           },
           type: "notification.read",
           workspaceId,
@@ -115,15 +119,23 @@ export class NotificationService {
     notifications: NotificationResponse[],
   ): Promise<NotificationResponse[]> {
     if (notifications.length === 0) return [];
+    const licenseIds = notifications.flatMap((notification) =>
+      notification.type === "license_expiring" && notification.licenseId
+        ? [notification.licenseId]
+        : [],
+    );
+    if (licenseIds.length === 0) return structuredClone(notifications);
     const resolutions = await this.licenses.findRenewalResolutions(
       workspaceId,
-      notifications.map((notification) => notification.licenseId),
+      licenseIds,
     );
     const byLicense = new Map(
       resolutions.map((resolution) => [resolution.licenseId, resolution]),
     );
     return notifications.map((notification) => {
-      const resolution = byLicense.get(notification.licenseId);
+      const resolution = notification.licenseId
+        ? byLicense.get(notification.licenseId)
+        : undefined;
       return {
         ...structuredClone(notification),
         ...(resolution

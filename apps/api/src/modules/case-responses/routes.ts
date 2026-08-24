@@ -1,7 +1,10 @@
 import type {
   CaseResponseResponse,
+  CaseResponseDeliveryWebhookRequest,
   CaseResponseDeliveryResponse,
   CaseResponseInboundResponse,
+  CaseResponseInboundWebhookRequest,
+  CaseResponseInboundWebhookResponse,
   CreateCaseResponseRequest,
   CreateCaseResponseInboundRequest,
   ListCaseResponseDeliveriesResponse,
@@ -23,6 +26,24 @@ const responseParamsSchema = z.object({
 });
 const deliveryParamsSchema = z.object({
   deliveryId: z.string().min(1).max(200),
+});
+const deliveryWebhookParamsSchema = z.object({ provider: z.string().min(1).max(100) });
+const deliveryWebhookSchema = z.object({
+  deliveryId: z.string().min(1).max(200),
+  eventId: z.string().min(1).max(500),
+  occurredAt: z.string().datetime({ offset: true }),
+  providerMessageId: z.string().min(1).max(500),
+  reason: z.string().min(1).max(2_000).optional(),
+  status: z.enum(["bounced", "delivered", "failed"]),
+  workspaceId: z.string().min(1).max(200),
+});
+const inboundWebhookSchema = z.object({
+  deliveryId: z.string().min(1).max(200),
+  eventId: z.string().min(1).max(500),
+  occurredAt: z.string().datetime({ offset: true }),
+  providerMessageId: z.string().min(1).max(500),
+  rawMessageBase64: z.string().min(4).max(42 * 1024 * 1024),
+  workspaceId: z.string().min(1).max(200),
 });
 const idempotencyHeadersSchema = z.object({
   "idempotency-key": z.string().min(1).max(200),
@@ -61,6 +82,52 @@ export function registerCaseResponseRoutes(
   app: FastifyInstance,
   context: AppContext,
 ): void {
+  app.post<{ Body: CaseResponseDeliveryWebhookRequest; Params: { provider: string } }>(
+    "/v1/webhooks/case-response-deliveries/:provider",
+    async (request, reply): Promise<CaseResponseDeliveryResponse> => {
+      const { provider } = deliveryWebhookParamsSchema.parse(request.params);
+      const verification = await context.caseResponseDeliveryWebhookVerifier.verify({
+        payload: request.body,
+        provider,
+        signature: singleHeader(request.headers["x-case-response-sha256"]),
+        timestamp: singleHeader(request.headers["x-case-response-timestamp"]),
+      });
+      const payload = deliveryWebhookSchema.parse(request.body) as CaseResponseDeliveryWebhookRequest;
+      const result = await context.caseResponseDeliveryService.processWebhook(provider, payload, verification.payloadSha256);
+      return reply.header("cache-control", "no-store").send(result);
+    },
+  );
+  app.post<{
+    Body: CaseResponseInboundWebhookRequest;
+    Params: { provider: string };
+  }>(
+    "/v1/webhooks/case-response-inbound/:provider",
+    { bodyLimit: 43 * 1024 * 1024 },
+    async (request, reply): Promise<CaseResponseInboundWebhookResponse> => {
+      const { provider } = deliveryWebhookParamsSchema.parse(request.params);
+      const verification =
+        await context.caseResponseDeliveryWebhookVerifier.verify({
+          payload: request.body,
+          provider,
+          signature: singleHeader(
+            request.headers["x-case-response-sha256"],
+          ),
+          timestamp: singleHeader(
+            request.headers["x-case-response-timestamp"],
+          ),
+        });
+      const payload = inboundWebhookSchema.parse(
+        request.body,
+      ) as CaseResponseInboundWebhookRequest;
+      const result =
+        await context.caseResponseDeliveryService.processInboundWebhook(
+          provider,
+          payload,
+          verification.payloadSha256,
+        );
+      return reply.header("cache-control", "no-store").send(result);
+    },
+  );
   app.get<{ Params: { caseId: string } }>(
     "/v1/cases/:caseId/responses",
     async (request): Promise<ListCaseResponsesResponse> => {
@@ -74,7 +141,11 @@ export function registerCaseResponseRoutes(
         workspaceId,
         caseId,
       );
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `case-responses:${workspaceId}:${caseId}`,
+      );
     },
   );
 
@@ -184,7 +255,11 @@ export function registerCaseResponseRoutes(
         workspaceId,
         responseId,
       );
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `case-response-deliveries:${workspaceId}:${responseId}`,
+      );
     },
   );
 
@@ -262,7 +337,11 @@ export function registerCaseResponseRoutes(
         workspaceId,
         deliveryId,
       );
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `case-response-inbound:${workspaceId}:${deliveryId}`,
+      );
     },
   );
 
@@ -296,4 +375,8 @@ export function registerCaseResponseRoutes(
       return reply.code(201).send(inbound);
     },
   );
+}
+
+function singleHeader(value: string | string[] | undefined): string | undefined {
+  return Array.isArray(value) ? value[0] : value;
 }

@@ -52,6 +52,7 @@ export interface FailMonitoringRunInput {
 }
 
 export interface MonitoringScheduleCandidate {
+  monitoringIntervalMinutes?: number;
   workId: string;
   workspaceId: string;
 }
@@ -59,6 +60,7 @@ export interface MonitoringScheduleCandidate {
 export interface FindDueMonitoringRunsInput {
   dueBefore: string;
   limit: number;
+  now?: string;
   provider: string;
   reclaimBefore: string;
   retryBefore: string;

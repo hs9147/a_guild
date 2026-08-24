@@ -10,11 +10,18 @@ import {
   type VerifyLicenseSignatureWebhookInput,
 } from "@artist-guild/domain";
 
+import type { RuntimeSecretResolver } from "../secrets/runtime-secret-resolver.js";
+
 export interface HmacLicenseSignatureWebhookVerifierOptions {
   clock?: { now(): Date };
   maximumAgeSeconds?: number;
   maximumFutureSkewSeconds?: number;
+  verificationSecrets?: readonly (string | Uint8Array)[];
 }
+
+export type LicenseSignatureSecretSource =
+  | { reference: string }
+  | { value: string | Uint8Array };
 
 export class HmacLicenseSignatureWebhookVerifier
   implements LicenseSignatureWebhookVerifier
@@ -23,18 +30,17 @@ export class HmacLicenseSignatureWebhookVerifier
   private readonly maximumAgeSeconds: number;
   private readonly maximumFutureSkewSeconds: number;
   private readonly providerId: string;
-  private readonly secret: string;
+  private readonly secrets: readonly Uint8Array[];
 
   constructor(
     providerId: string,
-    secret: string,
+    secret: string | Uint8Array,
     options: HmacLicenseSignatureWebhookVerifierOptions = {},
   ) {
     this.providerId = requiredText(providerId, "전자서명 공급자", 100);
-    this.secret = secret.trim();
-    if (Buffer.byteLength(this.secret, "utf8") < 32) {
-      throw new Error("전자서명 webhook secret은 32바이트 이상이어야 합니다.");
-    }
+    this.secrets = [secret, ...(options.verificationSecrets ?? [])].map(
+      normalizedSecret,
+    );
     this.clock = options.clock ?? { now: () => new Date() };
     this.maximumAgeSeconds = positiveInteger(
       options.maximumAgeSeconds,
@@ -70,14 +76,18 @@ export class HmacLicenseSignatureWebhookVerifier
         : null;
       if (!match?.[1]) throw new Error("signature invalid");
       const canonicalPayload = canonicalJson(input.payload);
-      const expected = createHmac("sha256", this.secret)
-        .update(`${input.timestamp}.${canonicalPayload}`, "utf8")
-        .digest();
       const actual = Buffer.from(match[1], "hex");
-      if (
-        actual.byteLength !== expected.byteLength ||
-        !timingSafeEqual(actual, expected)
-      ) {
+      let verified = false;
+      for (const secret of this.secrets) {
+        const expected = createHmac("sha256", secret)
+          .update(`${input.timestamp}.${canonicalPayload}`, "utf8")
+          .digest();
+        verified =
+          (actual.byteLength === expected.byteLength &&
+            timingSafeEqual(actual, expected)) ||
+          verified;
+      }
+      if (!verified) {
         throw new Error("signature mismatch");
       }
       return {
@@ -85,6 +95,44 @@ export class HmacLicenseSignatureWebhookVerifier
           .update(canonicalPayload, "utf8")
           .digest("hex"),
       };
+    } catch {
+      throw new DomainForbiddenError(
+        "전자서명 webhook 인증 정보가 올바르지 않습니다.",
+      );
+    }
+  }
+}
+
+export class SecretResolvingLicenseSignatureWebhookVerifier
+  implements LicenseSignatureWebhookVerifier
+{
+  constructor(
+    private readonly providerId: string,
+    private readonly activeSecret: LicenseSignatureSecretSource,
+    private readonly verificationSecrets: readonly LicenseSignatureSecretSource[],
+    private readonly secrets: RuntimeSecretResolver,
+    private readonly options: Omit<
+      HmacLicenseSignatureWebhookVerifierOptions,
+      "verificationSecrets"
+    > = {},
+  ) {}
+
+  async verify(
+    input: VerifyLicenseSignatureWebhookInput,
+  ): Promise<{ payloadSha256: string }> {
+    try {
+      const [activeSecret, ...verificationSecrets] = await Promise.all([
+        resolveSecretSource(this.activeSecret, this.secrets),
+        ...this.verificationSecrets.map((source) =>
+          resolveSecretSource(source, this.secrets),
+        ),
+      ]);
+      if (!activeSecret) throw new Error("active secret missing");
+      return new HmacLicenseSignatureWebhookVerifier(
+        this.providerId,
+        activeSecret,
+        { ...this.options, verificationSecrets },
+      ).verify(input);
     } catch {
       throw new DomainForbiddenError(
         "전자서명 webhook 인증 정보가 올바르지 않습니다.",
@@ -140,6 +188,26 @@ function requiredText(value: string, label: string, maximum: number): string {
     throw new Error(`${label}가 올바르지 않습니다.`);
   }
   return normalized;
+}
+
+function normalizedSecret(value: string | Uint8Array): Uint8Array {
+  const normalized =
+    typeof value === "string"
+      ? new TextEncoder().encode(value.trim())
+      : Uint8Array.from(value);
+  if (normalized.byteLength < 32) {
+    throw new Error("전자서명 webhook secret은 32바이트 이상이어야 합니다.");
+  }
+  return normalized;
+}
+
+async function resolveSecretSource(
+  source: LicenseSignatureSecretSource,
+  resolver: RuntimeSecretResolver,
+): Promise<string | Uint8Array> {
+  return "reference" in source
+    ? resolver.resolve(source.reference)
+    : source.value;
 }
 
 function positiveInteger(

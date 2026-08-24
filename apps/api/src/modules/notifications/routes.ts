@@ -11,15 +11,14 @@ import type { AppContext } from "../../app-context.js";
 
 const updatePreferenceSchema = z
   .object({
+    detectionCreatedEmail: z.boolean().optional(),
+    detectionCreatedInApp: z.boolean().optional(),
     email: z.string().email().max(320).nullable().optional(),
     licenseExpiryEmail: z.boolean().optional(),
     licenseExpiryInApp: z.boolean().optional(),
     licenseExpiryLeadDays: z.number().int().min(1).max(90).optional(),
   })
   .refine((input) => Object.keys(input).length > 0);
-const listNotificationsSchema = z.object({
-  limit: z.coerce.number().int().min(1).max(200).optional(),
-});
 const notificationParamsSchema = z.object({
   notificationId: z.string().min(1).max(200),
 });
@@ -59,7 +58,7 @@ export function registerNotificationRoutes(
     },
   );
 
-  app.get<{ Querystring: { limit?: number | string } }>(
+  app.get<{ Querystring: { cursor?: string; limit?: number | string } }>(
     "/v1/notifications",
     async (request): Promise<ListNotificationsResponse> => {
       const { subject, workspaceId } =
@@ -67,15 +66,16 @@ export function registerNotificationRoutes(
           request,
           "read",
         );
-      const query = listNotificationsSchema.parse(request.query);
-      return {
-        items: await context.notificationService.list(
-          workspaceId,
-          subject,
-          query.limit,
-        ),
-        nextCursor: null,
-      };
+      const items = await context.notificationService.list(
+        workspaceId,
+        subject,
+        100,
+      );
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `notifications:${workspaceId}:${subject}`,
+      );
     },
   );
 

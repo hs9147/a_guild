@@ -1,6 +1,16 @@
-import type { CaseCaptureType } from "@artist-guild/contracts";
+import type {
+  CaseCaptureArtifactKind,
+  CaseCaptureType,
+} from "@artist-guild/contracts";
+
+export interface WebCaptureArtifact {
+  bytes: Uint8Array;
+  contentType: string;
+  kind: Exclude<CaseCaptureArtifactKind, "screenshot" | "snapshot">;
+}
 
 export interface WebCaptureResult {
+  artifacts?: WebCaptureArtifact[];
   browserRenderer?: string;
   bytes: Uint8Array;
   contentType: string;
@@ -14,7 +24,15 @@ export interface WebCaptureProvider {
   capture(sourceUrl: string): Promise<WebCaptureResult>;
 }
 
+export interface ApprovedLivePageCaptureProvider {
+  capture(input: {
+    sessionSecretReference: string;
+    sourceUrl: string;
+  }): Promise<WebCaptureResult>;
+}
+
 export interface StoreCaseCaptureInput {
+  artifactKind?: CaseCaptureArtifactKind;
   bytes: Uint8Array;
   captureId: string;
   caseId: string;
@@ -26,6 +44,26 @@ export interface StoreCaseCaptureInput {
 
 export interface CaseCaptureObjectStore {
   store(input: StoreCaseCaptureInput): Promise<string>;
+}
+
+export interface CaseCaptureObjectCandidate {
+  lastModifiedAt: string;
+  objectKey: string;
+  sizeBytes: number;
+}
+
+export interface CaseCaptureObjectCandidatePage {
+  items: CaseCaptureObjectCandidate[];
+  nextCursor?: string;
+}
+
+export interface CaseCaptureMaintenanceObjectStore
+  extends CaseCaptureObjectStore {
+  deleteObject(objectKey: string): Promise<void>;
+  listCandidates(input: {
+    cursor?: string;
+    limit: number;
+  }): Promise<CaseCaptureObjectCandidatePage>;
 }
 
 export interface BrowserScreenshotRenderResult {

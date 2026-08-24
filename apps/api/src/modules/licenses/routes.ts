@@ -25,6 +25,8 @@ import type {
 } from "@artist-guild/contracts";
 import { DomainForbiddenError } from "@artist-guild/domain";
 import type { FastifyInstance, FastifyReply } from "fastify";
+import type { FastifyRequest } from "fastify";
+import { Readable } from "node:stream";
 import { z } from "zod";
 
 import type { AppContext } from "../../app-context.js";
@@ -98,9 +100,18 @@ const documentParamsSchema = z.object({
 const signatureEnvelopeParamsSchema = z.object({
   envelopeId: z.string().min(1).max(200),
 });
+const signatureArtifactParamsSchema = z.object({
+  envelopeId: z.string().min(1).max(200),
+  kind: z.enum([
+    "source_document",
+    "completed_document",
+    "completion_certificate",
+  ]),
+});
 const signatureProviderParamsSchema = z.object({
   provider: z.string().min(1).max(100),
 });
+const rawSignatureWebhookPayloads = new WeakMap<FastifyRequest, Uint8Array>();
 const listLicensesQuerySchema = z.object({
   workId: z.string().min(1).max(200).optional(),
 });
@@ -150,7 +161,10 @@ const licenseSignatureWebhookSchema = z.discriminatedUnion("status", [
   signatureWebhookBaseSchema.extend({ status: z.literal("sent") }).strict(),
   signatureWebhookBaseSchema
     .extend({
-      completedDocumentSha256: z.string().regex(/^[a-f0-9]{64}$/u),
+      completedDocumentSha256: z
+        .string()
+        .regex(/^[a-f0-9]{64}$/u)
+        .optional(),
       completionProofId: z.string().min(1).max(500),
       signerEmail: z.string().email().max(320),
       signerName: z.string().min(1).max(200),
@@ -184,10 +198,12 @@ export function registerLicenseRoutes(
           request,
           "read",
         );
-      return {
-        items: await context.licenseTemplateService.list(workspaceId),
-        nextCursor: null,
-      };
+      const items = await context.licenseTemplateService.list(workspaceId);
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `license-templates:${workspaceId}`,
+      );
     },
   );
 
@@ -259,7 +275,11 @@ export function registerLicenseRoutes(
       const { workId } = listLicensesQuerySchema.parse(request.query);
       const items = await context.licenseService.list(workspaceId, workId);
 
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `licenses:${workspaceId}:${workId ?? "all"}`,
+      );
     },
   );
 
@@ -272,13 +292,15 @@ export function registerLicenseRoutes(
           "read",
         );
       const { licenseId } = licenseParamsSchema.parse(request.params);
-      return {
-        items: await context.licenseService.listRenewalChain(
-          workspaceId,
-          licenseId,
-        ),
-        nextCursor: null,
-      };
+      const items = await context.licenseService.listRenewalChain(
+        workspaceId,
+        licenseId,
+      );
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `license-renewals:${workspaceId}:${licenseId}`,
+      );
     },
   );
 
@@ -295,7 +317,13 @@ export function registerLicenseRoutes(
         workspaceId,
         licenseId,
       );
-      return noStore(reply).send({ items, nextCursor: null });
+      return noStore(reply).send(
+        context.cursorPagination.page(
+          items,
+          context.cursorPagination.parseQuery(request.query),
+          `license-acceptances:${workspaceId}:${licenseId}`,
+        ),
+      );
     },
   );
 
@@ -337,7 +365,13 @@ export function registerLicenseRoutes(
         workspaceId,
         licenseId,
       );
-      return noStore(reply).send({ items, nextCursor: null });
+      return noStore(reply).send(
+        context.cursorPagination.page(
+          items,
+          context.cursorPagination.parseQuery(request.query),
+          `license-signatures:${workspaceId}:${licenseId}`,
+        ),
+      );
     },
   );
 
@@ -378,26 +412,89 @@ export function registerLicenseRoutes(
     },
   );
 
+  app.get<{
+    Params: {
+      envelopeId: string;
+      kind: "completed_document" | "completion_certificate" | "source_document";
+    };
+  }>(
+    "/v1/license-signature-envelopes/:envelopeId/artifacts/:kind",
+    async (request, reply) => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "read",
+        );
+      const { envelopeId, kind } = signatureArtifactParamsSchema.parse(
+        request.params,
+      );
+      const artifact =
+        await context.licenseSignatureEnvelopeService.downloadArtifact(
+          workspaceId,
+          envelopeId,
+          kind,
+          subject,
+        );
+      return reply
+        .header("cache-control", "private, no-store")
+        .header(
+          "content-disposition",
+          `attachment; filename="${artifact.fileName}"`,
+        )
+        .header("content-length", String(artifact.sizeBytes))
+        .header("content-type", artifact.contentType)
+        .header("x-content-sha256", artifact.sha256)
+        .header("x-content-type-options", "nosniff")
+        .send(Buffer.from(artifact.bytes));
+    },
+  );
+
   app.post<{
     Body: LicenseSignatureWebhookRequest;
     Params: { provider: string };
   }>(
     "/v1/webhooks/license-signatures/:provider",
+    {
+      preParsing: async (request, _reply, payload) => {
+        const chunks: Buffer[] = [];
+        let total = 0;
+        for await (const chunk of payload) {
+          const bytes = Buffer.from(chunk);
+          total += bytes.byteLength;
+          if (total > 1024 * 1024) {
+            throw new Error("전자서명 webhook 원문 크기 제한을 초과했습니다.");
+          }
+          chunks.push(bytes);
+        }
+        const rawPayload = Buffer.concat(chunks);
+        rawSignatureWebhookPayloads.set(request, rawPayload);
+        return Readable.from(rawPayload);
+      },
+    },
     async (request, reply): Promise<LicenseSignatureWebhookResponse> => {
       const { provider } = signatureProviderParamsSchema.parse(request.params);
+      const rawPayload = rawSignatureWebhookPayloads.get(request);
       const verification =
         await context.licenseSignatureWebhookVerifier.verify({
+          ...(singleHeader(request.headers["x-authorization-digest"])
+            ? {
+                algorithm: singleHeader(
+                  request.headers["x-authorization-digest"],
+                )!,
+              }
+            : {}),
           payload: request.body,
           provider,
-          signature: singleHeader(
-            request.headers["x-license-signature-sha256"],
-          ),
+          ...(rawPayload ? { rawPayload } : {}),
+          signature:
+            docuSignSignatureHeaders(request.headers) ??
+            singleHeader(request.headers["x-license-signature-sha256"]),
           timestamp: singleHeader(
             request.headers["x-license-signature-timestamp"],
           ),
         });
       const payload = licenseSignatureWebhookSchema.parse(
-        request.body,
+        verification.normalizedPayload ?? request.body,
       ) as LicenseSignatureWebhookRequest;
       const result = await context.licenseSignatureEnvelopeService.processWebhook(
         {
@@ -584,7 +681,11 @@ export function registerLicenseRoutes(
         workspaceId,
         licenseId,
       );
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `license-documents:${workspaceId}:${licenseId}`,
+      );
     },
   );
 
@@ -681,4 +782,19 @@ function acceptanceBearerToken(
 
 function singleHeader(value: string | string[] | undefined): string | undefined {
   return Array.isArray(value) ? undefined : value;
+}
+
+function docuSignSignatureHeaders(
+  headers: FastifyRequest["headers"],
+): string | undefined {
+  const signatures: string[] = [];
+  for (let index = 1; index <= 100; index += 1) {
+    const value = headers[`x-docusign-signature-${index}`];
+    if (typeof value === "string" && value.trim()) {
+      signatures.push(value.trim());
+    } else if (Array.isArray(value)) {
+      signatures.push(...value.map((item) => item.trim()).filter(Boolean));
+    }
+  }
+  return signatures.length > 0 ? signatures.join(",") : undefined;
 }

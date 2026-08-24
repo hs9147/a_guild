@@ -120,6 +120,15 @@ describe("WorkMonitoringService", () => {
       },
       { record },
     );
+    const privateDerivative = new WorkMonitoringService(
+      workRepository(activeWork()),
+      fileRepository([
+        { ...availableFile(1, "public/v1.webp"), visibility: "private" },
+      ]),
+      objectStore(readObject),
+      provider(search),
+      { record },
+    );
 
     await expect(
       inactive.monitor("workspace-1", "work-1"),
@@ -140,6 +149,13 @@ describe("WorkMonitoringService", () => {
     ).resolves.toEqual({
       provider: "test-provider",
       reason: "derivative_unsupported",
+      status: "skipped",
+    });
+    await expect(
+      privateDerivative.monitor("workspace-1", "work-1"),
+    ).resolves.toEqual({
+      provider: "test-provider",
+      reason: "derivative_unavailable",
       status: "skipped",
     });
     expect(readObject).not.toHaveBeenCalled();

@@ -85,7 +85,11 @@ export function registerCaseEvidenceRoutes(
         workspaceId,
         caseId,
       );
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `case-evidence:${workspaceId}:${caseId}`,
+      );
     },
   );
 

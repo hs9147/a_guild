@@ -1,6 +1,10 @@
 import { createHash } from "node:crypto";
 
-import { PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import {
+  ListObjectsV2Command,
+  PutObjectCommand,
+  S3Client,
+} from "@aws-sdk/client-s3";
 import {
   CaseCaptureService,
   CaseService,
@@ -17,10 +21,47 @@ import {
   InMemoryCaseCaptureRepository,
   InMemoryCaseRepository,
   InMemoryDetectionRepository,
+  InMemoryVaultObjectStore,
   InMemoryWorkRepository,
+  HttpApprovedLivePageCaptureProvider,
   PublicHttpWebCaptureProvider,
   S3CaseCaptureObjectStore,
 } from "../src/index.js";
+
+const LIVE_DOM = new TextEncoder().encode("<!doctype html><html><body>evidence</body></html>");
+const LIVE_PDF = new TextEncoder().encode("%PDF-1.4\n1 0 obj<<>>endobj\n%%EOF\n");
+
+function liveArtifacts() {
+  return [
+    { bytes: LIVE_DOM, contentType: "text/html", kind: "dom" as const },
+    { bytes: LIVE_PDF, contentType: "application/pdf", kind: "pdf" as const },
+    {
+      bytes: new TextEncoder().encode('{"headers":{"content-type":["text/html"]}}\n'),
+      contentType: "application/json",
+      kind: "response_headers" as const,
+    },
+  ];
+}
+
+function liveResponseBody(
+  png: Uint8Array,
+  finalUrl = "https://protected.example.org/account",
+): string {
+  return JSON.stringify({
+    browserRenderer: "live-service-test-v1",
+    domBase64: Buffer.from(LIVE_DOM).toString("base64"),
+    finalUrl,
+    httpStatus: 200,
+    pdfBase64: Buffer.from(LIVE_PDF).toString("base64"),
+    responseHeaders: {
+      "content-type": ["text/html; charset=utf-8"],
+      "set-cookie": ["sid=must-not-be-stored"],
+    },
+    screenshotBase64: Buffer.from(png).toString("base64"),
+    screenshotHeight: 900,
+    screenshotWidth: 1440,
+  });
+}
 
 describe("case URL capture", () => {
   it("stores immutable versioned snapshots and records expected failures", async () => {
@@ -35,6 +76,9 @@ describe("case URL capture", () => {
     const cases = new InMemoryCaseRepository();
     const captures = new InMemoryCaseCaptureRepository();
     const objectStore = new InMemoryCaseCaptureObjectStore();
+    const downloadStore = new InMemoryVaultObjectStore({
+      downloadUrlPrefix: "/v1/case-captures",
+    });
     const workService = new WorkService(works, dependencies);
     const monitoring = new MonitoringService(
       works,
@@ -79,11 +123,33 @@ describe("case URL capture", () => {
         screenshotWidth: 1440,
       })),
     };
+    const liveProvider = {
+      capture: vi.fn(async ({ sourceUrl }: { sourceUrl: string }) => ({
+        artifacts: liveArtifacts(),
+        browserRenderer: "isolated-live-capture-test-v1",
+        bytes: browserBytes,
+        contentType: "image/png",
+        finalUrl: sourceUrl,
+        httpStatus: 200,
+        screenshotHeight: 1000,
+        screenshotWidth: 1440,
+      })),
+    };
     const service = new CaseCaptureService(
       cases,
       captures,
       dependencies,
-      { browserScreenshotProvider: browserProvider, objectStore, provider },
+      {
+        approvedLivePageProvider: liveProvider,
+        browserScreenshotProvider: browserProvider,
+        objectStore,
+        provider,
+      },
+      { downloadTtlMs: 60_000, objects: downloadStore },
+      {
+        liveCaptureSecretReferencePrefix:
+          "aws-secrets-manager:artist-guild/capture-sessions/",
+      },
     );
     const work = await workService.create({
       title: "캡처 검증 작품",
@@ -154,6 +220,51 @@ describe("case URL capture", () => {
     expect(provider.capture).toHaveBeenCalledTimes(1);
     expect(stored?.objectKey).toMatch(/^case-captures\//u);
     expect(objectStore.read(stored!.objectKey!)).toEqual(bytes);
+    await downloadStore.putObject!({
+      body: bytes,
+      contentType: completed.contentType!,
+      objectKey: stored!.objectKey!,
+    });
+    const download = await service.createDownload(
+      "workspace-capture",
+      first.id,
+      "artist-1",
+    );
+    const token = new URL(download.target.url, "http://localhost").searchParams.get("token");
+    const opened = await service.openDownload(
+      "workspace-capture",
+      first.id,
+      token!,
+    );
+    const openedBytes: Uint8Array[] = [];
+    for await (const chunk of opened.body) openedBytes.push(chunk);
+    expect(Buffer.concat(openedBytes)).toEqual(Buffer.from(bytes));
+    expect(download).toMatchObject({
+      capture: { id: first.id, status: "captured" },
+      target: {
+        expiresAt: "2026-08-01T00:02:00.000Z",
+        method: "GET",
+      },
+    });
+    expect(captures.recordedEvents).toEqual([
+      expect.objectContaining({
+        aggregateId: first.id,
+        payload: expect.objectContaining({
+          requestedBySubjectHash: expect.stringMatching(/^[0-9a-f]{64}$/u),
+        }),
+        type: "case.capture.downloaded",
+      }),
+    ]);
+    await downloadStore.putObject!({
+      body: new TextEncoder().encode("tampered capture"),
+      contentType: completed.contentType!,
+      objectKey: stored!.objectKey!,
+    });
+    await expect(service.createDownload(
+      "workspace-capture",
+      first.id,
+      "artist-1",
+    )).rejects.toThrow(/무결성/u);
 
     const browserRequest = await service.request(
       "workspace-capture",
@@ -181,6 +292,53 @@ describe("case URL capture", () => {
     });
     expect(browserProvider.capture).toHaveBeenCalledOnce();
 
+    const liveRequest = await service.requestAuthenticated(
+      "workspace-capture",
+      rightsCase.id,
+      "workspace-admin",
+      {
+        approvalExpiresAt: "2026-08-01T00:10:00.000Z",
+        approvalReason: "권리 침해 증거 화면을 수집하도록 명시 승인합니다.",
+        riskAcknowledged: true,
+        sessionSecretReference:
+          "aws-secrets-manager:artist-guild/capture-sessions/session-1",
+        sourceUrl: "https://public.example.org/copied",
+      },
+    );
+    expect(liveRequest).toMatchObject({
+      approvalExpiresAt: "2026-08-01T00:10:00.000Z",
+      approvedBySubject: "workspace-admin",
+      captureType: "authenticated_browser_screenshot",
+      status: "requested",
+    });
+    expect(liveRequest).not.toHaveProperty("sessionSecretReference");
+    now = new Date("2026-08-01T00:01:45.000Z");
+    const liveCapture = await service.execute(
+      "workspace-capture",
+      liveRequest.id,
+    );
+    expect(liveCapture).toMatchObject({
+      approvalConsumedAt: "2026-08-01T00:01:45.000Z",
+      browserRenderer: "isolated-live-capture-test-v1",
+      captureType: "authenticated_browser_screenshot",
+      status: "captured",
+    });
+    expect(liveCapture.artifacts?.map((artifact) => artifact.kind)).toEqual([
+      "dom",
+      "pdf",
+      "response_headers",
+      "screenshot",
+    ]);
+    expect(liveCapture).not.toHaveProperty("sessionSecretReference");
+    expect(
+      await captures.findById("workspace-capture", liveRequest.id),
+    ).not.toHaveProperty("sessionSecretReference");
+    expect(liveProvider.capture).toHaveBeenCalledWith({
+      sessionSecretReference:
+        "aws-secrets-manager:artist-guild/capture-sessions/session-1",
+      sourceUrl: "https://public.example.org/copied",
+    });
+
     const failedRequest = await service.request(
       "workspace-capture",
       rightsCase.id,
@@ -206,6 +364,11 @@ describe("case URL capture", () => {
       versionNumber: 1,
     });
     expect(retriedAsNewVersion.versionNumber).toBe(2);
+    await expect(service.createDownload(
+      "workspace-capture",
+      failed.id,
+      "artist-1",
+    )).rejects.toThrow(/완료된 사건 캡처/u);
   });
 
   it("blocks local, private, documentation, and IPv4-mapped addresses", async () => {
@@ -289,6 +452,68 @@ describe("case URL capture", () => {
       SSEKMSKeyId: "capture-kms-key",
       ServerSideEncryption: "aws:kms",
     });
+
+    const artifactKey = await store.store({
+      artifactKind: "dom",
+      bytes,
+      captureId: "capture-1",
+      caseId: "case-1",
+      captureType: "authenticated_browser_screenshot",
+      contentType: "text/html",
+      sha256,
+      workspaceId: "workspace-1",
+    });
+    expect(artifactKey).toBe(
+      `case-captures/workspace-1/case-1/capture-1/dom-${sha256}.html`,
+    );
+    expect(command?.input.Metadata).toMatchObject({
+      "artifact-kind": "dom",
+      "capture-id": "capture-1",
+    });
+  });
+
+  it("lists paginated case-capture cleanup candidates under the private prefix", async () => {
+    let command: ListObjectsV2Command | undefined;
+    const client = {
+      send: async (candidate: ListObjectsV2Command) => {
+        command = candidate;
+        return {
+          Contents: [
+            {
+              Key: "case-captures/workspace-1/case-1/capture-1/snapshot-a.snapshot",
+              LastModified: new Date("2026-08-18T00:00:00.000Z"),
+              Size: 42,
+            },
+          ],
+          NextContinuationToken: "opaque-page-2",
+        };
+      },
+    } as unknown as S3Client;
+    const store = new S3CaseCaptureObjectStore("capture-vault", {
+      client,
+      expectedBucketOwner: "123456789012",
+    });
+
+    await expect(store.listCandidates({
+      cursor: "opaque-page-1",
+      limit: 250,
+    })).resolves.toEqual({
+      items: [{
+        lastModifiedAt: "2026-08-18T00:00:00.000Z",
+        objectKey:
+          "case-captures/workspace-1/case-1/capture-1/snapshot-a.snapshot",
+        sizeBytes: 42,
+      }],
+      nextCursor: "opaque-page-2",
+    });
+    expect(command).toBeInstanceOf(ListObjectsV2Command);
+    expect(command?.input).toEqual({
+      Bucket: "capture-vault",
+      ContinuationToken: "opaque-page-1",
+      ExpectedBucketOwner: "123456789012",
+      MaxKeys: 250,
+      Prefix: "case-captures/",
+    });
   });
 
   it("renders only a safely fetched HTML snapshot as a browser screenshot", async () => {
@@ -342,5 +567,106 @@ describe("case URL capture", () => {
       code: "browser_capture_unsupported_content_type",
     });
     expect(renderer.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("resolves session material only at execution and rejects cross-origin live results", async () => {
+    const png = Uint8Array.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
+    ]);
+    const resolve = vi.fn(async () => '{"cookies":[{"name":"sid","value":"secret"}]}');
+    const fetchMock = vi.fn(async () => new Response(liveResponseBody(png), {
+      headers: {
+        "content-type": "application/vnd.artist-guild.live-capture+json",
+      },
+      status: 200,
+    }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const provider = new HttpApprovedLivePageCaptureProvider(
+        "http://live-capture.internal/v1/capture",
+        { resolve },
+        { allowInsecureHttp: true },
+      );
+      await expect(provider.capture({
+        sessionSecretReference: "aws-secrets-manager:capture/session-1",
+        sourceUrl: "https://protected.example.org/account",
+      })).resolves.toMatchObject({
+        artifacts: [
+          expect.objectContaining({ contentType: "text/html", kind: "dom" }),
+          expect.objectContaining({ contentType: "application/pdf", kind: "pdf" }),
+          expect.objectContaining({ contentType: "application/json", kind: "response_headers" }),
+        ],
+        browserRenderer: "live-service-test-v1",
+        bytes: png,
+        contentType: "image/png",
+        finalUrl: "https://protected.example.org/account",
+      });
+      expect(resolve).toHaveBeenCalledWith(
+        "aws-secrets-manager:capture/session-1",
+      );
+      expect(JSON.parse(fetchMock.mock.calls[0]![1]!.body as string)).toEqual({
+        approvedOrigin: "https://protected.example.org",
+        sessionMaterial: '{"cookies":[{"name":"sid","value":"secret"}]}',
+        sourceUrl: "https://protected.example.org/account",
+      });
+      const capturedResult = await provider.capture({
+        sessionSecretReference: "aws-secrets-manager:capture/session-1",
+        sourceUrl: "https://protected.example.org/account",
+      });
+      const headerArtifact = capturedResult.artifacts?.find(
+        (artifact) => artifact.kind === "response_headers",
+      );
+      expect(new TextDecoder().decode(headerArtifact!.bytes)).toContain(
+        '"redactedHeaderNames":["set-cookie"]',
+      );
+      expect(new TextDecoder().decode(headerArtifact!.bytes)).not.toContain(
+        "must-not-be-stored",
+      );
+
+      fetchMock.mockResolvedValueOnce(new Response(
+        liveResponseBody(png, "https://attacker.example.net/redirect"),
+        {
+        headers: {
+          "content-type": "application/vnd.artist-guild.live-capture+json",
+        },
+        status: 200,
+      }));
+      await expect(provider.capture({
+        sessionSecretReference: "aws-secrets-manager:capture/session-1",
+        sourceUrl: "https://protected.example.org/account",
+      })).rejects.toMatchObject({ code: "live_capture_origin_changed" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("rejects an incomplete live-page evidence bundle", async () => {
+    const png = Uint8Array.from([
+      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1,
+    ]);
+    const payload = JSON.parse(liveResponseBody(png)) as Record<string, unknown>;
+    delete payload.pdfBase64;
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(
+      JSON.stringify(payload),
+      {
+        headers: {
+          "content-type": "application/vnd.artist-guild.live-capture+json",
+        },
+        status: 200,
+      },
+    )));
+    try {
+      const provider = new HttpApprovedLivePageCaptureProvider(
+        "http://live-capture.internal/v1/capture",
+        { resolve: async () => "{}" },
+        { allowInsecureHttp: true },
+      );
+      await expect(provider.capture({
+        sessionSecretReference: "aws-secrets-manager:capture/session-incomplete",
+        sourceUrl: "https://protected.example.org/account",
+      })).rejects.toMatchObject({ code: "live_capture_invalid_response" });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

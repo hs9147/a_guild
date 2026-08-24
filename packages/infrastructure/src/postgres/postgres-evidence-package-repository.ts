@@ -7,6 +7,7 @@ import type {
 import type {
   EvidenceManifest,
   EvidenceManifestIntegrity,
+  EvidenceTimestampCertificateStatusProof,
 } from "@artist-guild/contracts";
 import type { Pool, QueryResultRow } from "pg";
 
@@ -24,6 +25,17 @@ interface EvidencePackageRow extends QueryResultRow {
   signature: string;
   signature_algorithm: EvidenceManifestIntegrity["algorithm"];
   signing_key_id: string;
+  timestamp_authority: null | string;
+  timestamp_commitment_sha256: null | string;
+  timestamp_certificate_status: EvidenceTimestampCertificateStatusProof | null;
+  timestamp_generated_at: Date | null | string;
+  timestamp_policy_oid: null | string;
+  timestamp_request: Buffer | null;
+  timestamp_request_sha256: null | string;
+  timestamp_response: Buffer | null;
+  timestamp_response_sha256: null | string;
+  timestamp_serial_number: null | string;
+  timestamp_verified_at: Date | null | string;
   work_id: string;
   workspace_id: string;
 }
@@ -38,6 +50,17 @@ const SELECT_COLUMNS = `
   signature_algorithm,
   signing_key_id,
   signature,
+  timestamp_authority,
+  timestamp_commitment_sha256,
+  timestamp_certificate_status,
+  timestamp_generated_at,
+  timestamp_policy_oid,
+  timestamp_serial_number,
+  timestamp_request,
+  timestamp_request_sha256,
+  timestamp_response,
+  timestamp_response_sha256,
+  timestamp_verified_at,
   created_by_subject,
   created_at
 `;
@@ -124,11 +147,24 @@ export class PostgresEvidencePackageRepository
               signature_algorithm,
               signing_key_id,
               signature,
+              timestamp_authority,
+              timestamp_commitment_sha256,
+              timestamp_certificate_status,
+              timestamp_generated_at,
+              timestamp_policy_oid,
+              timestamp_serial_number,
+              timestamp_request,
+              timestamp_request_sha256,
+              timestamp_response,
+              timestamp_response_sha256,
+              timestamp_verified_at,
               created_by_subject,
               created_at
             )
             VALUES (
-              $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9, $10, $11
+              $1, $2, $3, $4, $5::jsonb, $6, $7, $8, $9,
+              $10, $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19,
+              $20, $21, $22
             )
           `,
           [
@@ -141,6 +177,23 @@ export class PostgresEvidencePackageRepository
             snapshot.integrity.algorithm,
             snapshot.integrity.keyId,
             snapshot.integrity.signature,
+            snapshot.timestamp?.authority ?? null,
+            snapshot.timestamp?.commitmentSha256 ?? null,
+            snapshot.timestamp?.certificateStatus
+              ? JSON.stringify(snapshot.timestamp.certificateStatus)
+              : null,
+            snapshot.timestamp?.generatedAt ?? null,
+            snapshot.timestamp?.policyOid ?? null,
+            snapshot.timestamp?.serialNumber ?? null,
+            snapshot.timestamp
+              ? Buffer.from(snapshot.timestamp.requestBase64, "base64")
+              : null,
+            snapshot.timestamp?.requestSha256 ?? null,
+            snapshot.timestamp
+              ? Buffer.from(snapshot.timestamp.responseBase64, "base64")
+              : null,
+            snapshot.timestamp?.responseSha256 ?? null,
+            snapshot.timestamp?.verifiedAt ?? null,
             snapshot.createdBySubject,
             snapshot.createdAt,
           ],
@@ -166,6 +219,39 @@ function mapEvidencePackage(
       signature: row.signature,
     },
     manifest: structuredClone(row.manifest),
+    ...(row.timestamp_authority &&
+    row.timestamp_commitment_sha256 &&
+    row.timestamp_generated_at &&
+    row.timestamp_policy_oid &&
+    row.timestamp_serial_number &&
+    row.timestamp_request &&
+    row.timestamp_request_sha256 &&
+    row.timestamp_response &&
+    row.timestamp_response_sha256 &&
+    row.timestamp_verified_at
+      ? {
+          timestamp: {
+            authority: row.timestamp_authority,
+            ...(row.timestamp_certificate_status
+              ? {
+                  certificateStatus: structuredClone(
+                    row.timestamp_certificate_status,
+                  ),
+                }
+              : {}),
+            commitmentSha256: row.timestamp_commitment_sha256,
+            generatedAt: toIsoString(row.timestamp_generated_at),
+            hashAlgorithm: "sha256" as const,
+            policyOid: row.timestamp_policy_oid,
+            requestBase64: row.timestamp_request.toString("base64"),
+            requestSha256: row.timestamp_request_sha256,
+            responseBase64: row.timestamp_response.toString("base64"),
+            responseSha256: row.timestamp_response_sha256,
+            serialNumber: row.timestamp_serial_number,
+            verifiedAt: toIsoString(row.timestamp_verified_at),
+          },
+        }
+      : {}),
     workId: row.work_id,
     workspaceId: row.workspace_id,
   };

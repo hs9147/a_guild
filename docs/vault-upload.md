@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v2.1 |
-| 기준일 | 2026-07-29 |
+| 문서 버전 | v2.3 |
+| 기준일 | 2026-08-20 |
 | 상태 | 업로드·격리·보안 검사, 불변 source 승격과 raster·PDF·PSD 파생본 완료 |
 | 운영 저장소 | Amazon S3 호환 비공개 bucket |
 | 데이터 상태 | `pending_upload → quarantined → verified → validated → available` 또는 `rejected` |
@@ -15,6 +15,7 @@
 구현된 항목:
 
 - 작품별 파일 버전 번호
+- 파일별 `private`·`monitoring`·`public` 범위와 변경 감사 원장
 - 클라이언트 `source` 전용 업로드와 서버 생성 `public` 파생본 분리
 - 15분 단기 PUT 업로드 권한
 - 100 MiB 기본 최대 크기
@@ -38,7 +39,9 @@
 - 스캐너 장애의 Inbox·SQS 재시도
 - PostgreSQL 영속화·RLS
 - `vault.file.quarantined`, `vault.file.verified`, `vault.file.validated`, `vault.file.available`, `vault.file.rejected` Outbox 이벤트
+- `vault.file.visibility.changed` Outbox 이벤트와 같은 값 반복 요청의 멱등 처리
 - 개발용 인메모리 업로드 경로
+- 웹의 작품·공개 범위·파일 선택, Web Crypto SHA-256과 업로드 진행·처리 상태 표시
 - source·파생본별 KMS·버전 관리·공개 차단을 포함한 S3 CloudFormation
 
 ## 2. 처리 흐름
@@ -179,13 +182,18 @@ API 응답에는 내부 bucket과 object key를 노출하지 않는다. 자세�
   "contentType": "image/png",
   "fileKind": "source",
   "fileName": "original.png",
-  "sizeBytes": 123456
+  "sizeBytes": 123456,
+  "visibility": "monitoring"
 }
 ```
 
 응답의 `target.url`, `target.method`, `target.headers`를 그대로 사용해야 한다. 특히 checksum, Content-Type과 서버 측 암호화 헤더를 누락하면 S3 서명이 일치하지 않는다.
 
+웹은 파일 전체를 브라우저 Web Crypto에 전달해 SHA-256을 계산한 뒤 위 요청을 생성한다. 상대 `target.url`은 동일 origin의 `/backend` API 프록시로 변환하고 작업공간·인증 헤더를 추가한다. 외부 절대 URL은 HTTPS만 허용하고 서명에 포함된 `target.headers` 외의 API 인증 헤더는 S3로 전송하지 않는다. PUT 성공 뒤 완료 API를 호출하고 작품별 파일 목록에서 `pending_upload`부터 `available` 또는 `rejected`까지 현재 상태를 보여준다.
+
 요청의 `fileKind`는 반드시 `source`여야 한다. `public`을 보내면 API가 요청 단계에서 거부한다.
+
+`visibility`는 `private`, `monitoring`, `public` 중 하나이며 생략하면 기존 동작과 같은 `monitoring`이다. 범위 변경과 공개 파생본 대상 발급은 [Vault 파일별 공개 범위](./vault-file-visibility.md)를 따른다.
 
 ## 6. 로컬 개발
 
@@ -207,6 +215,7 @@ curl -X PUT \
 | --- | --- | --- |
 | `VAULT_SOURCE_BUCKET` | 운영 필수 | 비공개 Source Vault bucket |
 | `VAULT_PUBLIC_BUCKET` | Worker 필수 | 비공개 Public Derivative bucket |
+| `VAULT_PUBLIC_DOWNLOAD_TTL_MS` | 선택 | `public` 파생본 GET 대상 만료 시간, 기본 `300000`ms |
 | `AWS_REGION` | 환경에 따라 | SDK 리전 |
 | `VAULT_KMS_KEY_ID` | 권장 | PUT에 고정할 KMS key ID/ARN |
 | `VAULT_PUBLIC_KMS_KEY_ID` | 선택 | 미설정 시 source KMS key 사용 |
@@ -229,15 +238,18 @@ curl -X PUT \
 
 API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KMS encrypt/decrypt 권한이 필요하다. Worker에는 source copy·read와 파생본 PUT 권한이 추가로 필요하다.
 
+브라우저 직접 PUT을 사용하려면 배포 시 CloudFormation `WebOrigin`을 실제 웹의 정확한 origin으로 지정한다. 템플릿은 PUT·HEAD, 서명된 요청 헤더와 checksum 응답 헤더를 허용한다. 웹과 S3 origin이 다르면 이 CORS 설정이 없거나 origin이 다를 때 브라우저가 업로드를 차단한다.
+
 ## 8. PostgreSQL
 
-`vault_files`는 파일명·종류·버전, 선언·실제 크기, client/server SHA-256, 선언·판별 MIME, 악성 검사기·완료 시각·탐지명, 내부 source key, source 승격 시각, 파생본 key·MIME·SHA-256·크기·치수·처리기·생성 시각과 상태를 보존한다.
+`vault_files`는 파일명·종류·버전, 선언·실제 크기, client/server SHA-256, 선언·판별 MIME, 악성 검사기·완료 시각·탐지명, 내부 source key, source 승격 시각, 파생본 key·MIME·SHA-256·크기·치수·처리기·생성 시각, 공개 범위·변경 주체·시각과 상태를 보존한다.
 
 - `(workspace_id, work_id, version_number)` 유일성
 - 같은 작업공간의 작품만 참조하는 복합 외래 키
 - 상태·파일 종류·checksum 형식 CHECK
 - `available`일 때 완전한 파생본 메타데이터를 강제하는 CHECK
 - 기록된 source·파생본 무결성 필드의 UPDATE를 거부하는 trigger
+- 공개 범위 변경 없는 감사 필드 수정과 감사 시각 역행을 거부하는 trigger
 - `FORCE ROW LEVEL SECURITY`
 - 파일 상태와 Outbox 이벤트의 동일 트랜잭션 저장
 
@@ -269,6 +281,9 @@ API 역할에는 최소한 격리 prefix의 `s3:PutObject`, `s3:GetObject`와 KM
 - 과거 verified 이벤트의 실패 지연·최대 시도와 동시 Worker claim
 - 파서 스트림 오류 시 `verified` 유지와 메시지 재시도
 - API 직접 업로드·완료·목록 흐름
+- 브라우저 SHA-256, 상대 경로 프록시 변환, 외부 HTTP 차단과 지원 MIME 추론
+- 공개 범위 기본값·변경 멱등성·Outbox 원자 저장과 `private` 모니터링 제외
+- 공개 파생본의 현재 MIME·크기·SHA-256 재검증 및 범위 철회 차단
 - S3 PUT의 KMS·checksum·만료 헤더
 - S3 객체 스트리밍 SHA-256
 - S3 404 오류 매핑

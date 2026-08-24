@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-11 |
+| 기준일 | 2026-08-13 |
 | 대상 | Workspace·삭제 원장, Membership, 작품 출처·리비전, Vault, 탐지, 사건, 캡처, 사용자 증거 첨부, 대응 문서·발송·수신, 라이선스 템플릿·갱신·발급 문서·클릭랩·외부 전자서명·만료 알림, 증거 패키지, Outbox, Inbox, RLS |
 | 드라이버 | node-postgres |
 | 로컬 버전 | PostgreSQL 17 |
@@ -13,7 +13,7 @@
 
 API는 `DATABASE_URL` 유무에 따라 저장소를 선택한다.
 
-- 설정됨: PostgreSQL 마이그레이션 실행 후 PostgreSQL 저장소 사용
+- 설정됨: 개발 환경은 migration 후, 운영 환경은 별도 migration 단계 검증 후 PostgreSQL 저장소 사용
 - 설정되지 않음: 개발·테스트용 인메모리 저장소 사용
 
 도메인 서비스는 저장소 포트에만 의존하므로 두 모드에서 동일한 업무 규칙을 실행한다.
@@ -47,6 +47,7 @@ flowchart LR
 - 사건은 `workspace_id + detection_id` 유일성 제약으로 중복 전환을 방지한다.
 - 작품·탐지·사건 연결은 작업공간 식별자를 포함한 복합 외래 키로 보호한다.
 - 사건 타임라인은 별도 테이블에 추가하고 사건별 순번을 유일하게 유지한다.
+- 사건 상태 전이와 이벤트 shape는 CHECK로 제한하고, deferred trigger가 사건 현재 상태·시각과 연속 타임라인을 커밋 시점에 대조한다. 사건이 존재하는 동안 타임라인 UPDATE·DELETE는 차단한다.
 - 업무 레코드와 Outbox 이벤트는 같은 데이터베이스 트랜잭션으로 저장한다.
 - 소비자별 이벤트 receipt는 완료된 중복 메시지의 handler 재실행을 막는다.
 - 작품·탐지·사건 삭제는 기본적으로 제한하고, 사건 타임라인만 사건 삭제에 종속한다.
@@ -55,7 +56,7 @@ flowchart LR
 - Vault source 승격·파생본 메타데이터와 `available` 이벤트를 원자 저장하고, 기록 뒤 trigger로 무결성 필드 변경을 차단한다.
 - 사건 사용자 첨부의 버전 할당·격리·악성/형식 검사·불변 저장과 각 이벤트를 단계별 단일 트랜잭션으로 보존한다.
 - 사건 대응 문서의 다음 리비전 추가·승인 전이와 Outbox 이벤트를 원자 저장하고 이전 리비전 UPDATE를 차단한다.
-- 승인 대응 발송은 정확한 승인 리비전을 복제해 고정하고, 공급자 이벤트 ID·수신 멱등 키를 원자 확보한 뒤 상태·Outbox를 저장한다.
+- 승인 대응 발송은 정확한 승인 리비전을 복제해 고정하고, 공급자 결과·수신 event ID를 원자 확보한 뒤 상태·RFC822 증명·첨부 연결·Outbox를 저장한다.
 - 라이선스 리비전별 문서 스냅샷·렌더러 버전·PDF SHA-256과 생성 이벤트를 원자 저장하고 모든 문서 UPDATE를 차단한다.
 - 라이선스 갱신은 루트·직전 계약·연속 리비전을 자기 참조 제약과 trigger로 검증하며 기존 계약을 변경하지 않는다.
 - 구매자 수락 세션은 원문 토큰 대신 SHA-256, 정확한 `issued` 스냅샷·해시와 버전 고정 클릭랩 증적을 보존한다. 세션 완료와 라이선스 수락·Outbox를 한 트랜잭션으로 저장하고 terminal 행 변경을 차단한다.
@@ -117,6 +118,42 @@ flowchart LR
 40. `040_monitoring_provider_billing_fetch_targets`: 다중 target 설정·secret 참조, 기간별 claim·lease·실패 실행 이력과 RLS
 41. `041_monitoring_provider_billing_import_count_guard_fix`: import·행 deferred count trigger의 테이블별 식별자 분기 보정
 42. `042_license_signature_envelopes`: 정확한 발급 문서 연결, 공급자 봉투·불변 webhook 이벤트·완료 증명·전이 trigger와 RLS
+43. `043_license_signature_artifact_archive`: 원본·완료 PDF와 인증서 WORM 객체 참조, 메타데이터 완전성·객체 키 유일성·원본 불변성
+44. `044_workspace_deletion_due_claims`: 작업공간 삭제 분산 claim·lease·실패/중단 재개 due 인덱스와 전자서명 보존 객체 종류
+45. `045_workspace_deletion_backup_proofs`: AWS Backup 복구 지점 만료 증명과 추가 전용 확인 원장
+46. `046_workspace_retention_expirations`: 승인 정책 기반 보존 예외 만료·객체/업무 최종 파기 원장
+47. `047_postgres_runtime_roles`: API·Worker·Scheduler NOLOGIN 구성 역할, DML/default privilege와 schema CREATE 회수
+48. `048_audit_exports`: Workspace 감사 NDJSON export digest 원장·RLS·불변 trigger와 Outbox 감사 핵심 필드 보호
+49. `049_workspace_data_exports`: 작업공간 전체 NDJSON export digest·섹션 집계 불변 원장과 RLS
+50. `050_event_operations`: Outbox·Inbox 보존 인덱스, 제한 배치 정리와 불변 실행 원장
+51. `051_case_response_delivery_webhook`: 대응 발송 공급자 event 멱등·payload hash 불변 원장
+52. `052_authenticated_case_captures`: 승인 로그인 캡처, 승인 수명·secret reference 소비 제약
+53. `053_workspace_email_invitations`: 이메일 초대 token hash·만료·수락 원장과 RLS
+54. `054_workspace_support_access`: Owner 승인 Support 임시 접근·만료·철회 원장과 RLS
+55. `055_workspace_retention_policies`: 작업공간 보존 정책 추가 전용 리비전과 승인 감사
+56. `056_works_keyset`: 작품 목록 native keyset 인덱스
+57. `057_core_lists_keyset`: 탐지·사건·Vault 목록 native keyset 인덱스
+58. `058_case_details`: 사건 상대방 정보·종료 기록과 불변 상태 원장
+59. `059_detection_notifications`: 신규 탐지 알림 설정·참조·불변 제약
+60. `060_work_ai_disclosure`: 작품·전체 메타데이터 리비전의 AI 자기신고, 선언 감사와 리비전 guard
+61. `061_vault_file_visibility`: Vault 파일별 비공개·모니터링·공개 범위와 변경 감사
+62. `062_work_monitoring_configuration`: 작품별 탐지 활성·주기와 변경 감사
+63. `063_subscription_usage`: Free entitlement와 작품·저장량·탐지 주기·월 실행 한도
+64. `064_case_state_ledger_guard`: 사건 허용 전이, 이벤트 shape와 현재 상태·추가 전용 타임라인 일치 강제
+65. `065_work_state_transition_guard`: 작품 허용 상태 전이와 직접 SQL 역전 차단
+66. `066_subscription_revisions`: 구독 전체 entitlement 리비전, 공급자 webhook 멱등·stale 원장과 현재값 guard
+67. `067_subscription_outbox`: 적용 구독 변경의 `subscription.changed` Transactional Outbox aggregate
+68. `068_case_capture_artifacts`: snapshot·screenshot·DOM·응답 헤더·PDF 불변 원장, 로그인 4종 완전성·주 캡처 일치 guard와 RLS
+69. `069_case_capture_artifact_guard`: 직접 SQL 캡처 완료의 artifact 원장 완전성 deferred guard와 runtime 수정·삭제 권한 회수 보강
+70. `070_case_capture_operations`: 캡처 S3 고아 객체 정리 cursor·분류 집계·실패 불변 원장
+71. `071_case_capture_operations_indexes`: 대기 캡처 지연·최근 성공/실패 운영 부분 인덱스
+72. `072_subject_activity_disclosures`: 지정 심사자용 최소 활동 사실·token hash·추가 전용 철회 원장
+73. `073_evidence_ed25519`: 증거 패키지 HMAC·Ed25519 알고리즘과 서명 형식 제약
+74. `074_case_response_inbound_email`: 공급자 수신 RFC822 원본 증명, MIME 본문 출처·첨부 연결과 불변성·멱등 제약
+75. `075_workspace_email_invitation_deliveries`: 초대 전달 시도 번호·공급자 결과/실패, 단일 처리 중 시도·RLS·불변 전이 제약
+76. `076_evidence_kms_ed25519`: KMS용 도메인 분리 SHA-256 커밋 Ed25519 알고리즘과 64바이트 서명 형식 제약
+77. `077_evidence_rfc3161_timestamp`: 독립 TSA commitment·정책·serial·생성/검증 시각과 DER 요청/응답 원문·SHA-256 all-or-none 제약
+78. `078_evidence_tsa_certificate_status`: TSA signer/issuer와 CRL/OCSP 장기 상태 증명의 불변 JSONB shape·크기 제약
 
 ## 로컬 실행
 
@@ -129,7 +166,7 @@ DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild 
 pnpm db:migrate
 ```
 
-개발 환경에서는 API 시작 시에도 같은 마이그레이션이 자동 적용된다. 운영 환경은 권한이 분리된 배포 단계에서 마이그레이션을 실행하고 API 런타임 계정에는 DML 권한만 부여한다. 운영 자동 마이그레이션이 필요하면 `RUN_DATABASE_MIGRATIONS=true`를 명시한다.
+개발 환경에서는 API·Worker·Scheduler 시작 시 같은 마이그레이션이 자동 적용된다. 운영 애플리케이션은 `RUN_DATABASE_MIGRATIONS=true`를 명시해도 시작을 거부한다. 배포 단계에서 `MIGRATION_DATABASE_URL`로 migration을 실행하고 runtime LOGIN 역할에는 각 component NOLOGIN 역할만 부여한다.
 
 ```bash
 DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_guild \
@@ -145,7 +182,7 @@ TEST_DATABASE_URL=postgresql://artist_guild:artist_guild@127.0.0.1:5432/artist_g
 pnpm test:postgres
 ```
 
-통합 테스트는 핵심 권리 흐름, 작품 출처 리비전·직접 SQL 우회 차단, Outbox·Inbox, Workspace·Membership에 더해 Vault·사건 첨부 검사, 대응 문서 리비전·승인·발송/수신 원장, 라이선스 PDF·구매자 제한 수락 동시성, 외부 전자서명 완료·라이선스 원자 수락·중복 webhook·터미널 불변성, 정책 삭제의 계약 보존·비보존 행 정리·tombstone·이벤트 round trip과 RLS 교차 테넌트 차단을 검증한다.
+통합 테스트는 핵심 권리 흐름, 작품 출처 리비전·직접 SQL 우회 차단, Outbox·Inbox, Workspace·Membership에 더해 Vault·사건 첨부 검사, 대응 문서 리비전·승인·공급자 수신 RFC822 증명·첨부 연결·중복 webhook·불변 원장, 라이선스 PDF·구매자 제한 수락 동시성, 외부 전자서명 완료·라이선스 원자 수락, 정책 삭제의 계약 보존·비보존 행 정리·tombstone·이벤트 round trip과 RLS 교차 테넌트 차단을 검증한다.
 
 ## RLS 런타임 요구사항
 
@@ -155,16 +192,12 @@ pnpm test:postgres
 SELECT set_config('app.workspace_id', $1, true);
 ```
 
-운영 API 연결 역할은 superuser 또는 `BYPASSRLS`이면 안 된다. 스키마 소유·마이그레이션 계정과 런타임 계정을 분리해야 한다. 로컬 Docker 기본 계정은 superuser이므로 통합 테스트가 별도 비-superuser 역할로 전환해 정책 자체를 검증한다.
+운영 연결 역할은 SUPERUSER, `BYPASSRLS`, CREATEDB, CREATEROLE, REPLICATION 또는 public schema CREATE 권한이 없어야 한다. production API·Worker·Scheduler는 시작 시 이를 검사하고 `DATABASE_EXPECTED_RUNTIME_ROLE`과 실제 역할도 비교한다. 스키마 소유·마이그레이션 계정과 component별 runtime LOGIN 계정을 분리한다. 로컬 Docker 기본 계정은 superuser이므로 통합 테스트가 047의 별도 비-superuser 구성 역할로 전환해 DML과 schema CREATE 거부를 검증한다.
 
 ## 남은 운영 과제
 
-1. 탐지 중복 기록의 경쟁 상황을 원자적 upsert로 처리
-2. 데이터베이스 런타임 역할 자동 프로비저닝
-3. backfill 완료를 보장하는 Outbox 완료 행의 보존·정리 정책
-4. Inbox receipt 보존·정리 정책
-5. 연결 실패·마이그레이션 실패에 대한 배포 상태 검사
-6. 백업·복구와 마이그레이션 롤백 운영 절차
+1. 운영 배포 파이프라인에서 migration 전용 역할의 실패·롤백 rehearsal 자동화
+2. 대규모 테이블 기준 RLS·부분 인덱스 실행 계획과 vacuum 임계치 검증
 
 ## 관련 문서
 
@@ -173,6 +206,8 @@ SELECT set_config('app.workspace_id', $1, true);
 - [핵심 권리 관리 흐름](./core-rights-workflow.md)
 - [작품 창작 출처와 메타데이터 리비전](./work-provenance.md)
 - [Transactional Outbox](./transactional-outbox.md)
+- [PostgreSQL 백업·복구 운영](./postgres-backup-restore.md)
+- [감사 이벤트 내보내기](./audit-export.md)
 - [Identity & Tenant Isolation](./identity-and-tenant-isolation.md)
 - [Vault 업로드·무결성](./vault-upload.md)
 - [Vault 악성 파일 검사](./vault-malware-scanning.md)

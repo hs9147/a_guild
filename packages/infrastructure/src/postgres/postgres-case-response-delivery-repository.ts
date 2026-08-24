@@ -8,6 +8,7 @@ import type {
 import type {
   CaseResponseDelivery,
   CaseResponseDeliveryRepository,
+  CaseResponseInboundOriginalMessage,
   OutboxEvent,
 } from "@artist-guild/domain";
 import type { Pool, PoolClient, QueryResultRow } from "pg";
@@ -41,18 +42,37 @@ interface DeliveryRow extends QueryResultRow {
 }
 
 interface InboundRow extends QueryResultRow {
+  attachment_ids: string[];
   body: string;
+  body_source: null | "empty" | "html_sanitized" | "text_plain";
+  body_truncated: boolean;
   channel: CaseResponseInboundResponse["channel"];
   created_at: Date | string;
   delivery_id: string;
   id: string;
   idempotency_key: string;
+  original_message_content_type: null | string;
+  original_message_sha256: null | string;
+  original_message_size_bytes: null | string;
+  original_message_stored_at: Date | string | null;
+  payload_sha256: null | string;
+  provider: null | string;
+  provider_event_id: null | string;
   received_at: Date | string;
   recorded_by_subject: string;
   sender_address: string;
   sender_name: null | string;
+  source: "provider_webhook" | "user_recorded";
   subject: null | string;
   workspace_id: string;
+}
+
+interface InboundOriginalMessageRow extends QueryResultRow {
+  inbound_response_id: string;
+  object_key: string;
+  sha256: string;
+  size_bytes: string;
+  stored_at: Date | string;
 }
 
 export class PostgresCaseResponseDeliveryRepository
@@ -168,6 +188,56 @@ export class PostgresCaseResponseDeliveryRepository
     });
   }
 
+  findInboundByProviderEvent(
+    workspaceId: string,
+    provider: string,
+    eventId: string,
+  ) {
+    return withWorkspaceTransaction(this.pool, workspaceId, async (client) => {
+      const result = await client.query<InboundRow>(
+        `
+          SELECT *
+          FROM case_response_inbound_responses
+          WHERE workspace_id = $1 AND provider = $2 AND provider_event_id = $3
+        `,
+        [workspaceId, provider, eventId],
+      );
+      return result.rows[0] ? mapInbound(result.rows[0]) : null;
+    });
+  }
+
+  findInboundOriginalMessage(
+    workspaceId: string,
+    inboundResponseId: string,
+  ) {
+    return withWorkspaceTransaction(this.pool, workspaceId, async (client) => {
+      const result = await client.query<InboundOriginalMessageRow>(
+        `
+          SELECT id AS inbound_response_id,
+                 original_message_object_key AS object_key,
+                 original_message_sha256 AS sha256,
+                 original_message_size_bytes AS size_bytes,
+                 original_message_stored_at AS stored_at
+          FROM case_response_inbound_responses
+          WHERE workspace_id = $1 AND id = $2
+            AND source = 'provider_webhook'
+        `,
+        [workspaceId, inboundResponseId],
+      );
+      const row = result.rows[0];
+      if (!row) return null;
+      const message: CaseResponseInboundOriginalMessage = {
+        contentType: "message/rfc822",
+        inboundResponseId: row.inbound_response_id,
+        objectKey: row.object_key,
+        sha256: row.sha256,
+        sizeBytes: Number(row.size_bytes),
+        storedAt: toIsoString(row.stored_at),
+      };
+      return message;
+    });
+  }
+
   hasProviderEvent(
     workspaceId: string,
     deliveryId: string,
@@ -214,9 +284,10 @@ export class PostgresCaseResponseDeliveryRepository
             INSERT INTO case_response_inbound_responses (
               id, workspace_id, delivery_id, idempotency_key, channel,
               sender_name, sender_address, subject, body, received_at,
-              recorded_by_subject, created_at
+              recorded_by_subject, created_at, source, attachment_ids
             ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+              $13, $14::jsonb
             )
             ON CONFLICT (workspace_id, delivery_id, idempotency_key) DO NOTHING
             RETURNING id
@@ -234,9 +305,78 @@ export class PostgresCaseResponseDeliveryRepository
             response.receivedAt,
             response.recordedBySubject,
             response.createdAt,
+            response.source,
+            JSON.stringify(response.attachmentIds),
           ],
         );
         if (inserted.rowCount === 1) await insertOutboxEvents(client, [event]);
+      },
+    );
+  }
+
+  async recordProviderInbound(
+    response: CaseResponseInboundResponse,
+    originalMessageObjectKey: string,
+    event: OutboxEvent,
+  ): Promise<boolean> {
+    const proof = response.providerProof;
+    if (response.source !== "provider_webhook" || !proof) {
+      throw new Error("공급자 수신 응답 증명이 필요합니다.");
+    }
+    return withWorkspaceTransaction(
+      this.pool,
+      response.workspaceId,
+      async (client) => {
+        const inserted = await client.query(
+          `
+            INSERT INTO case_response_inbound_responses (
+              id, workspace_id, delivery_id, idempotency_key, channel,
+              sender_name, sender_address, subject, body, received_at,
+              recorded_by_subject, created_at, source, attachment_ids,
+              provider, provider_event_id, payload_sha256,
+              original_message_sha256, original_message_size_bytes,
+              original_message_content_type, original_message_object_key,
+              original_message_stored_at, body_source, body_truncated
+            ) VALUES (
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+              $13, $14::jsonb, $15, $16, $17, $18, $19, $20, $21,
+              $22, $23, $24
+            )
+            ON CONFLICT (workspace_id, provider, provider_event_id)
+              WHERE source = 'provider_webhook'
+              DO NOTHING
+            RETURNING id
+          `,
+          [
+            response.id,
+            response.workspaceId,
+            response.deliveryId,
+            response.idempotencyKey,
+            response.channel,
+            response.senderName ?? null,
+            response.senderAddress,
+            response.subject ?? null,
+            response.body,
+            response.receivedAt,
+            response.recordedBySubject,
+            response.createdAt,
+            response.source,
+            JSON.stringify(response.attachmentIds),
+            proof.provider,
+            proof.eventId,
+            proof.payloadSha256,
+            proof.originalMessageSha256,
+            proof.originalMessageSizeBytes,
+            proof.originalMessageContentType,
+            originalMessageObjectKey,
+            proof.originalMessageStoredAt,
+            proof.bodySource,
+            proof.bodyTruncated,
+          ],
+        );
+        if (inserted.rowCount !== 1) return false;
+        await insertOutboxEvents(client, [event]);
+        return true;
       },
     );
   }
@@ -245,6 +385,7 @@ export class PostgresCaseResponseDeliveryRepository
     delivery: CaseResponseDelivery,
     events: readonly OutboxEvent[] = [],
     providerEventId?: string,
+    providerPayloadSha256?: string,
   ): Promise<void> {
     const item = delivery.snapshot();
     await withWorkspaceTransaction(this.pool, item.workspaceId, async (client) => {
@@ -253,12 +394,13 @@ export class PostgresCaseResponseDeliveryRepository
         const inserted = await client.query(
           `
             INSERT INTO case_response_delivery_provider_events (
-              workspace_id, delivery_id, provider_event_id, status, occurred_at
-            ) VALUES ($1, $2, $3, $4, $5)
+              workspace_id, delivery_id, provider_event_id, status, occurred_at,
+              payload_sha256, provider
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7)
             ON CONFLICT (workspace_id, delivery_id, provider_event_id) DO NOTHING
             RETURNING provider_event_id
           `,
-          [item.workspaceId, item.id, providerEventId, item.status, item.updatedAt],
+          [item.workspaceId, item.id, providerEventId, item.status, item.updatedAt, providerPayloadSha256 ?? null, item.provider],
         );
         if (inserted.rowCount === 0) return;
       }
@@ -373,6 +515,7 @@ function mapDelivery(row: DeliveryRow): CaseResponseDeliveryResponse {
 
 function mapInbound(row: InboundRow): CaseResponseInboundResponse {
   const item: CaseResponseInboundResponse = {
+    attachmentIds: structuredClone(row.attachment_ids ?? []),
     body: row.body,
     channel: row.channel,
     createdAt: toIsoString(row.created_at),
@@ -382,9 +525,33 @@ function mapInbound(row: InboundRow): CaseResponseInboundResponse {
     receivedAt: toIsoString(row.received_at),
     recordedBySubject: row.recorded_by_subject,
     senderAddress: row.sender_address,
+    source: row.source,
     workspaceId: row.workspace_id,
   };
   if (row.sender_name) item.senderName = row.sender_name;
   if (row.subject) item.subject = row.subject;
+  if (
+    row.source === "provider_webhook" &&
+    row.provider &&
+    row.provider_event_id &&
+    row.payload_sha256 &&
+    row.original_message_sha256 &&
+    row.original_message_size_bytes !== null &&
+    row.original_message_content_type === "message/rfc822" &&
+    row.original_message_stored_at &&
+    row.body_source
+  ) {
+    item.providerProof = {
+      bodySource: row.body_source,
+      bodyTruncated: row.body_truncated,
+      eventId: row.provider_event_id,
+      originalMessageContentType: "message/rfc822",
+      originalMessageSha256: row.original_message_sha256,
+      originalMessageSizeBytes: Number(row.original_message_size_bytes),
+      originalMessageStoredAt: toIsoString(row.original_message_stored_at),
+      payloadSha256: row.payload_sha256,
+      provider: row.provider,
+    };
+  }
   return item;
 }

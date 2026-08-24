@@ -2,14 +2,16 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 기준일 | 2026-08-08 |
-| 상태 | PostgreSQL Outbox, SQS 발행·소비와 Inbox 멱등 처리 완료 |
-| 마이그레이션 | `003_transactional_outbox`, `004_event_inbox` |
+| 기준일 | 2026-08-20 |
+| 상태 | PostgreSQL Outbox, SQS 발행·소비, Inbox 멱등 처리와 안전 보존·지연 경보 완료 |
+| 마이그레이션 | `003_transactional_outbox`, `004_event_inbox`, `067_subscription_outbox` |
 | 발행 어댑터 | 로컬 JSON Lines, 운영용 Amazon SQS |
 
 ## 목적
 
 업무 데이터 변경과 후속 이벤트 기록을 같은 PostgreSQL 트랜잭션으로 커밋한다. API 요청이 성공했는데 이벤트가 사라지거나, 업무 저장이 롤백됐는데 이벤트만 전달되는 문제를 방지한다.
+
+발행 완료 Outbox는 기본 2,555일, 처리 완료 Inbox는 90일 뒤 제한 배치로 정리한다. 미발행·실패·처리 중 레코드는 보존하며 실행 cutoff와 삭제 건수는 불변 원장에 남긴다. 작업공간별 backlog·실패·최고 지연은 운영 API와 웹 작업대에서 확인한다. 상세 정책은 [Outbox·Inbox 보존과 지연 관측성](./event-operations.md)을 따른다.
 
 ```mermaid
 sequenceDiagram
@@ -37,12 +39,15 @@ sequenceDiagram
 | --- | --- | --- |
 | `work.created` | Draft 작품과 출처 리비전 1 생성 | `createdBySubject`, `revisionNumber`, `status` |
 | `work.metadata.revised` | 작품 메타데이터의 다음 리비전 추가 | `revisionNumber`, `revisedBySubject` |
+| `work.monitoring.configured` | 작품별 모니터링 활성 여부 또는 주기 변경 | 이전·새 활성 여부와 분 단위 주기 |
+| `workspace.data.export.created` | 전체 데이터 파일 생성과 digest 불변 원장 저장 | `contentSha256`, `recordCount`, `sectionCounts` |
 | `work.activated` | 작품 활성화 | `fromStatus`, `toStatus` |
 | `work.archived` | 작품 보관 | `fromStatus`, `toStatus` |
 | `vault.file.quarantined` | 업로드 객체의 크기·MIME·SHA-256·시그니처 검증 완료 | `workId`, `fileKind`, `detectedContentType` |
 | `vault.file.verified` | ClamAV 검사 통과 | `workId`, `fileKind` |
 | `vault.file.validated` | 형식 제한 검사 통과 | `workId`, `fileKind`, `formatValidator` |
 | `vault.file.available` | 불변 source 승격과 공개 파생본 기록 완료 | `workId`, `fileKind`, `derivativeContentType`, `derivativeProcessor` |
+| `vault.file.visibility.changed` | 파일 공개 범위가 실제로 변경됨 | `workId`, `fromVisibility`, `toVisibility` |
 | `vault.file.rejected` | 악성 파일·구조 위반·polyglot 의심 | `workId`, `fileKind`, `failureCode` |
 | `detection.created` | 최초 탐지 저장 | `workId`, `provider`, `matchType`, `occurrenceCount` |
 | `detection.seen` | 정규화 키가 같은 탐지 재발견 | `workId`, `provider`, `matchType`, `occurrenceCount` |
@@ -50,7 +55,9 @@ sequenceDiagram
 | `case.created` | 의심 탐지를 사건으로 전환 | `workId`, `detectionId`, `status` |
 | `case.status.changed` | 사건 상태 전이 | `workId`, `fromStatus`, `toStatus` |
 | `case.capture.requested` | 공개 URL의 새 캡처 버전 요청 | `caseId` |
-| `case.capture.completed` | 제한 응답 저장과 SHA-256 기록 완료 | `caseId`, `contentType`, `sizeBytes`, `sha256` |
+| `case.capture.completed` | 제한 응답과 artifact 집합 저장·SHA-256 기록 완료 | `caseId`, `contentType`, `sizeBytes`, `sha256`, `artifacts` |
+| `case.capture.downloaded` | 원본 재검증 뒤 단기 다운로드 승인 발급 | `caseId`, `captureType`, `expiresAt`, `requestedBySubjectHash`, `sha256` |
+| `case.capture.artifact.downloaded` | artifact 전체 재검증 뒤 단기 다운로드 승인 발급 | `caseId`, `captureType`, `artifactKind`, `expiresAt`, `requestedBySubjectHash`, `sha256` |
 | `case.capture.failed` | 네트워크·HTTP·정책 수집 실패 종결 | `caseId`, `errorCode` |
 | `case.evidence.attachment.created` | 사건 첨부 업로드 세션·버전 생성 | `caseId` |
 | `case.evidence.attachment.quarantined` | 실바이트 크기·MIME·SHA·signature 검증 통과 | `caseId` |
@@ -75,20 +82,28 @@ sequenceDiagram
 | `license.signature.envelope.created` | 불변 발급 PDF로 외부 공급자 봉투 생성 | `envelopeId`, `licenseDocumentId`, `licenseRevisionNumber`, `provider`, `status` |
 | `license.signature.envelope.status.changed` | 인증된 공급자 이벤트로 봉투 상태 전이 | `envelopeId`, `fromStatus`, `toStatus`, `providerEventId` |
 | `license.signature.completed` | 완료 문서 해시·증명 ID 보존과 조건부 라이선스 수락 | `envelopeId`, `licenseRevisionNumber`, `completedDocumentSha256`, `completionProofId`, `licenseTransitioned` |
+| `license.signature.artifact.downloaded` | WORM 상태·metadata·전체 SHA-256 검증 뒤 인증된 산출물 다운로드 | `envelopeId`, `licenseRevisionNumber`, `artifactKind`, `sha256`, `downloadedBySubjectHash` |
 | `license.template.created` | 재사용 조건 템플릿 리비전 1 생성 | `revisionNumber` |
 | `license.template.revised` | 템플릿의 다음 불변 리비전 추가 | `revisionNumber`, `revisedBySubject` |
 | `license.status.changed` | 라이선스 발급·수락·취소 | `workId`, `fromStatus`, `toStatus` |
 | `license.document.created` | 라이선스 리비전의 불변 PDF 스냅샷 생성 | `licenseId`, `workId`, `licenseRevisionNumber`, `documentSha256` |
 | `license.document.downloaded` | 재현 SHA 검증을 통과한 PDF 다운로드 | `licenseId`, `downloadedBySubject`, `documentSha256` |
+| `notification.created` | 만료 또는 신규 탐지의 개인별 알림·전달 원장 생성 | `type`과 유형별 `licenseId|detectionId`, 선택적 `workId|validUntil` |
+| `notification.read` | 수신 주체가 알림을 최초 읽음 처리 | `type`과 유형별 식별자 |
+| `notification.delivery.sent` | 이메일 공급자 전달 완료 | `notificationId`, `channel`, `provider` |
+| `notification.delivery.failed` | 이메일 공급자 전달 실패와 재시도 예약 | `notificationId`, `channel`, `attempts` |
+| `subscription.changed` | 인증된 공급자 이벤트가 새 entitlement 리비전에 적용됨 | `provider`, `providerEventId`, `revisionNumber`, `plan`, `status` |
 | `workspace.deletion.requested` | 보존 정책과 유예 시각 고정 | `deletableObjects`, `retainedObjects`, `scheduledFor` |
 | `workspace.deletion.started` | 객체 삭제·DB 정리 시도 시작 | `attempt` |
 | `workspace.deletion.failed` | 재실행 가능한 삭제 실패 | `attempt` |
 | `workspace.deletion.cancelled` | 유예 또는 실패 요청 취소 | 없음 |
 | `workspace.deletion.completed` | 비보존 삭제·접근 제거 완료 | `retainedObjects`, `retainedWorks` |
 | `evidence.package.created` | 사건 기록의 불변 manifest 생성 | `caseId`, `workId`, `manifestSha256` |
-| `evidence.package.downloaded` | JSON·CSV·PDF 다운로드 요청 | `format`, `downloadedBySubject`, `manifestSha256` |
+| `evidence.package.downloaded` | JSON·CSV·PDF·원본 포함 ZIP 다운로드 요청 | `format`, `downloadedBySubject`, `manifestSha256` |
 
 이벤트에는 사용자 메모, 작품 제목·설명·공개 URL, 구매자 개인정보와 발견 URL을 넣지 않는다. 후속 소비자가 필요하면 `workspaceId`, aggregate 유형과 ID로 권한을 확인한 뒤 원본 데이터를 조회한다.
+
+`detection.created`는 Inbox Worker의 `DetectionNotificationService`가 소비한다. Worker는 이벤트에 URL이나 작품명을 요구하지 않고 작업공간·탐지 ID로 현재 탐지, 작품과 Membership을 다시 조회한다. 사용자별 설정에서 두 채널이 모두 꺼진 수신자는 건너뛰며, 생성되는 멱등 키는 탐지 ID와 수신 subject를 함께 고정한다. 알림 본문에는 작품명과 정규화 도메인만 사용하고 발견 URL은 복제하지 않는다.
 
 ## 원자성 경계
 
@@ -312,7 +327,8 @@ Inbox receipt는 정상적인 완료 후 중복 전달을 차단한다. handler�
 1. 추가 업무별 통합 이벤트 handler
 2. 외부 공급자 멱등 키와 처리 상태 연결
 3. Outbox·Inbox 완료 행 보존·정리 정책
-4. DLQ redrive 운영 명령과 권한 자동화
-5. 메트릭과 미발행·미처리 이벤트 지연 알림
+4. 메트릭과 미발행·미처리 이벤트 지연 알림
+
+DLQ 상태 조회·속도 제한 redrive·취소 명령과 최소 IAM 범위는 [SQS DLQ 점검·재처리](./sqs-dlq-redrive.md)에 구현·정리되어 있다.
 
 참고: [AWS SDK v3 `SendMessageCommand`](https://docs.aws.amazon.com/goto/SdkForJavaScriptV3/sqs-2012-11-05/SendMessage), [Amazon SQS DLQ](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-dead-letter-queues.html)

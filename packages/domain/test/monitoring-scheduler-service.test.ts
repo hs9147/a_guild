@@ -6,10 +6,12 @@ describe("MonitoringSchedulerService", () => {
   it("publishes deterministic scheduled jobs for due works", async () => {
     const findDue = vi.fn(async () => [
       {
+        monitoringIntervalMinutes: 60,
         workId: "work-1",
         workspaceId: "workspace-1",
       },
       {
+        monitoringIntervalMinutes: 120,
         workId: "work-2",
         workspaceId: "workspace-2",
       },
@@ -48,6 +50,7 @@ describe("MonitoringSchedulerService", () => {
     expect(findDue).toHaveBeenCalledWith({
       dueBefore: "2026-07-28T00:00:00.000Z",
       limit: 25,
+      now: "2026-07-29T00:00:00.000Z",
       provider: "provider-1",
       reclaimBefore: "2026-07-28T23:55:00.000Z",
       retryBefore: "2026-07-28T23:59:00.000Z",
@@ -56,7 +59,9 @@ describe("MonitoringSchedulerService", () => {
       id: "job-1",
       occurredAt: "2026-07-29T00:00:00.000Z",
       payload: {
-        idempotencyKey: "scheduled:20663",
+        idempotencyKey: `scheduled:${Math.floor(
+          new Date("2026-07-29T00:00:00.000Z").getTime() / 3_600_000,
+        )}`,
         trigger: "scheduled",
         workId: "work-1",
       },

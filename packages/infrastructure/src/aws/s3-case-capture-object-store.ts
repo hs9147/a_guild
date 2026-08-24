@@ -1,12 +1,14 @@
 import {
-  DeleteObjectCommand,
+  ListObjectsV2Command,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
 import type {
-  CaseCaptureObjectStore,
+  CaseCaptureMaintenanceObjectStore,
   StoreCaseCaptureInput,
 } from "@artist-guild/domain";
+
+import { deleteS3ObjectVersions } from "./s3-versioned-object-deletion.js";
 
 export interface S3CaseCaptureObjectStoreOptions {
   client?: S3Client;
@@ -18,7 +20,7 @@ export interface S3CaseCaptureObjectStoreOptions {
 }
 
 export class S3CaseCaptureObjectStore
-  implements CaseCaptureObjectStore
+  implements CaseCaptureMaintenanceObjectStore
 {
   private readonly bucket: string;
   private readonly client: S3Client;
@@ -61,6 +63,7 @@ export class S3CaseCaptureObjectStore
         ContentType: input.contentType,
         Key: objectKey,
         Metadata: {
+          ...(input.artifactKind ? { "artifact-kind": input.artifactKind } : {}),
           "capture-id": input.captureId,
           "capture-type": input.captureType,
           "case-id": input.caseId,
@@ -83,24 +86,64 @@ export class S3CaseCaptureObjectStore
   }
 
   async deleteObject(objectKey: string): Promise<void> {
-    await this.client.send(
-      new DeleteObjectCommand({
+    await deleteS3ObjectVersions({
+      bucket: this.bucket,
+      client: this.client,
+      ...(this.expectedBucketOwner
+        ? { expectedBucketOwner: this.expectedBucketOwner }
+        : {}),
+      objectKey,
+    });
+  }
+
+  async listCandidates(input: { cursor?: string; limit: number }) {
+    const response = await this.client.send(
+      new ListObjectsV2Command({
         Bucket: this.bucket,
-        Key: objectKey,
+        ...(input.cursor ? { ContinuationToken: input.cursor } : {}),
         ...(this.expectedBucketOwner
           ? { ExpectedBucketOwner: this.expectedBucketOwner }
           : {}),
+        MaxKeys: input.limit,
+        Prefix: "case-captures/",
       }),
     );
+    return {
+      items: (response.Contents ?? []).flatMap((item) =>
+        item.Key && item.LastModified
+          ? [{
+              lastModifiedAt: item.LastModified.toISOString(),
+              objectKey: item.Key,
+              sizeBytes: item.Size ?? 0,
+            }]
+          : [],
+      ),
+      ...(response.NextContinuationToken
+        ? { nextCursor: response.NextContinuationToken }
+        : {}),
+    };
   }
 }
 
 function captureObjectKey(input: StoreCaseCaptureInput): string {
+  const leaf = input.artifactKind
+    ? `${input.artifactKind}-${input.sha256}.${artifactExtension(input.artifactKind)}`
+    : `${input.sha256}.snapshot`;
   return [
     "case-captures",
     encodeURIComponent(input.workspaceId),
     encodeURIComponent(input.caseId),
     encodeURIComponent(input.captureId),
-    `${input.sha256}.snapshot`,
+    leaf,
   ].join("/");
+}
+
+function artifactExtension(kind: NonNullable<StoreCaseCaptureInput["artifactKind"]>): string {
+  return {
+    dom: "html",
+    pdf: "pdf",
+    response_headers: "headers.json",
+    screenshot: "png",
+    snapshot: "snapshot",
+  }[kind];
 }

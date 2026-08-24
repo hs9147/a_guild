@@ -306,7 +306,9 @@ services:
     ports:
       - "5432:5432"
     volumes:
-      - artist-guild-postgres:/var/lib/postgresql/data
+      # PostgreSQL 18 stores clusters in a versioned child directory; mount the
+      # parent so an initialized volume is not mistaken for an obsolete cluster.
+      - artist-guild-postgres:/var/lib/postgresql
 
 networks:
   browser-sandbox:

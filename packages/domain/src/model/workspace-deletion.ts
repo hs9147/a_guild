@@ -71,7 +71,6 @@ export class WorkspaceDeletionRequest {
   }
 
   start(at: Date): void {
-    if (this.state.status === "executing") return;
     if (this.state.status !== "scheduled" && this.state.status !== "failed") {
       throw new DomainConflictError("실행할 수 없는 삭제 요청 상태입니다.");
     }
@@ -101,6 +100,12 @@ export class WorkspaceDeletionRequest {
     }
     const now = at.toISOString();
     this.state.completedAt = now;
+    this.state.backupDeletionProof = {
+      attempts: 0,
+      boundaryAt: now,
+      blockingRecoveryPointCount: 0,
+      status: "pending",
+    };
     this.state.status = "completed";
     this.state.updatedAt = now;
     delete this.state.lastError;

@@ -18,14 +18,31 @@ import { LicenseSignatureEnvelope } from "../model/license-signature-envelope.js
 import { License } from "../model/license.js";
 import type { WorkDependencies } from "../model/work.js";
 import type { LicenseDocumentService } from "./license-document-service.js";
+import type {
+  LicenseSignatureArtifactKind,
+  LicenseSignatureArtifactStore,
+  StoredLicenseSignatureArtifact,
+} from "../ports/license-signature-artifact-store.js";
 import type { LicenseSignatureEnvelopeRepository } from "../ports/license-signature-envelope-repository.js";
-import type { LicenseSignatureProvider } from "../ports/license-signature-provider.js";
+import {
+  LicenseSignatureProviderError,
+  type LicenseSignatureProvider,
+} from "../ports/license-signature-provider.js";
 import type { LicenseRepository } from "../ports/license-repository.js";
 
 export interface ProcessLicenseSignatureWebhookCommand
   extends LicenseSignatureWebhookRequest {
   payloadSha256: string;
   provider: string;
+}
+
+export interface LicenseSignatureArtifactDownload {
+  bytes: Uint8Array;
+  contentType: string;
+  fileName: string;
+  kind: LicenseSignatureArtifactKind;
+  sha256: string;
+  sizeBytes: number;
 }
 
 export class LicenseSignatureEnvelopeService {
@@ -39,6 +56,7 @@ export class LicenseSignatureEnvelopeService {
       "create" | "renderForSignature"
     >,
     private readonly provider: LicenseSignatureProvider,
+    private readonly artifacts: LicenseSignatureArtifactStore,
     private readonly dependencies: WorkDependencies,
   ) {
     this.providerId = requiredText(
@@ -105,6 +123,15 @@ export class LicenseSignatureEnvelopeService {
       license.revisionNumber,
       this.providerId,
     );
+    const sourceArtifact = await this.artifacts.store({
+      archivedAt: this.dependencies.clock.now().toISOString(),
+      bytes: documentBytes,
+      contentType: "application/pdf",
+      envelopeId,
+      kind: "source_document",
+      sha256: document.documentSha256,
+      workspaceId: normalizedWorkspaceId,
+    });
     const providerResult = await this.provider.createEnvelope({
       clientEnvelopeId: envelopeId,
       documentBytes,
@@ -131,11 +158,14 @@ export class LicenseSignatureEnvelopeService {
       providerEnvelopeId: providerResult.providerEnvelopeId,
       signerEmail: license.buyerEmail,
       signerName: license.buyerName,
+      sourceDocumentArchivedAt: sourceArtifact.archivedAt,
+      sourceDocumentSha256: sourceArtifact.sha256,
+      sourceDocumentSizeBytes: sourceArtifact.sizeBytes,
       status: providerResult.status,
       workspaceId: normalizedWorkspaceId,
     });
     const snapshot = envelope.snapshot();
-    const saved = await this.envelopes.create(envelope, [
+    const saved = await this.envelopes.create(envelope, sourceArtifact, [
       createOutboxEvent(
         {
           aggregateId: normalizedLicenseId,
@@ -146,6 +176,8 @@ export class LicenseSignatureEnvelopeService {
             licenseDocumentId: document.id,
             licenseRevisionNumber: license.revisionNumber,
             provider: this.providerId,
+            sourceDocumentArchivedAt: sourceArtifact.archivedAt,
+            sourceDocumentSha256: sourceArtifact.sha256,
             status: snapshot.status,
           },
           type: "license.signature.envelope.created",
@@ -203,6 +235,62 @@ export class LicenseSignatureEnvelopeService {
     );
   }
 
+  async downloadArtifact(
+    workspaceId: string,
+    envelopeId: string,
+    kind: LicenseSignatureArtifactKind,
+    downloadedBySubject: string,
+  ): Promise<LicenseSignatureArtifactDownload> {
+    const envelope = await this.get(workspaceId, envelopeId);
+    const subject = requiredText(
+      downloadedBySubject,
+      "전자서명 산출물 다운로드 주체",
+      500,
+    );
+    const expected = artifactMetadata(envelope, kind);
+    const artifact = await this.artifacts.read({
+      contentType: expected.contentType,
+      envelopeId: envelope.id,
+      kind,
+      sha256: expected.sha256,
+      sizeBytes: expected.sizeBytes,
+      workspaceId: envelope.workspaceId,
+    });
+    await this.envelopes.recordEvents(envelope.workspaceId, [
+      createOutboxEvent(
+        {
+          aggregateId: envelope.licenseId,
+          aggregateType: "license",
+          payload: {
+            artifactKind: kind,
+            artifactSha256: artifact.sha256,
+            downloadedBySubjectHash: createHash("sha256")
+              .update(subject)
+              .digest("hex"),
+            envelopeId: envelope.id,
+            licenseRevisionNumber: envelope.licenseRevisionNumber,
+          },
+          type: "license.signature.artifact.downloaded",
+          workspaceId: envelope.workspaceId,
+        },
+        this.dependencies,
+      ),
+    ]);
+    return {
+      bytes: artifact.bytes,
+      contentType: artifact.contentType,
+      fileName: artifactFileName(
+        envelope.licenseId,
+        envelope.licenseRevisionNumber,
+        kind,
+        artifact.contentType,
+      ),
+      kind,
+      sha256: artifact.sha256,
+      sizeBytes: artifact.sizeBytes,
+    };
+  }
+
   async processWebhook(
     command: ProcessLicenseSignatureWebhookCommand,
   ): Promise<LicenseSignatureWebhookResponse> {
@@ -230,6 +318,12 @@ export class LicenseSignatureEnvelopeService {
       500,
     );
     const receivedAt = this.dependencies.clock.now().toISOString();
+    let completionArtifacts:
+      | {
+          certificate: StoredLicenseSignatureArtifact;
+          completedDocument: StoredLicenseSignatureArtifact;
+        }
+      | undefined;
 
     for (let attempt = 0; attempt < 5; attempt += 1) {
       const stored = await this.envelopes.findById(workspaceId, envelopeId);
@@ -242,11 +336,57 @@ export class LicenseSignatureEnvelopeService {
       ) {
         throw new DomainNotFoundError("전자서명 봉투를 찾을 수 없습니다.");
       }
+      if (
+        command.status === "completed" &&
+        shouldApplyCompletion(
+          stored.status,
+          stored.lastProviderEventAt,
+          command.occurredAt,
+        )
+      ) {
+        completionArtifacts ??= await this.archiveCompletionArtifacts({
+          completionProofId: requiredText(
+            command.completionProofId ?? "",
+            "완료 증명 식별자",
+            500,
+          ),
+          envelopeId,
+          ...(command.completedDocumentSha256
+            ? {
+                expectedDocumentSha256: sha256(
+                  command.completedDocumentSha256,
+                  "완료 문서 SHA-256",
+                ),
+              }
+            : {}),
+          providerEnvelopeId,
+          workspaceId,
+        });
+      }
       const envelope = LicenseSignatureEnvelope.restore(stored);
-      const applied = envelope.applyProviderEvent({
+      const providerEvent = {
         ...command,
+        ...(completionArtifacts
+          ? {
+              completedDocumentSha256:
+                completionArtifacts.completedDocument.sha256,
+              completedDocumentArchivedAt:
+                completionArtifacts.completedDocument.archivedAt,
+              completedDocumentSizeBytes:
+                completionArtifacts.completedDocument.sizeBytes,
+              completionCertificateArchivedAt:
+                completionArtifacts.certificate.archivedAt,
+              completionCertificateContentType:
+                completionArtifacts.certificate.contentType,
+              completionCertificateSha256:
+                completionArtifacts.certificate.sha256,
+              completionCertificateSizeBytes:
+                completionArtifacts.certificate.sizeBytes,
+            }
+          : {}),
         receivedAt,
-      });
+      };
+      const applied = envelope.applyProviderEvent(providerEvent);
       const updated = envelope.snapshot();
       let license: License | undefined;
       let licenseTransitioned = false;
@@ -330,6 +470,12 @@ export class LicenseSignatureEnvelopeService {
               payload: {
                 completedDocumentSha256:
                   updated.completedDocumentSha256,
+                completedDocumentArchivedAt:
+                  updated.completedDocumentArchivedAt,
+                completionCertificateArchivedAt:
+                  updated.completionCertificateArchivedAt,
+                completionCertificateSha256:
+                  updated.completionCertificateSha256,
                 completionProofId: updated.completionProofId,
                 envelopeId,
                 licenseRevisionNumber: stored.licenseRevisionNumber,
@@ -345,6 +491,9 @@ export class LicenseSignatureEnvelopeService {
 
       const result = await this.envelopes.applyEvent({
         envelope,
+        ...(completionArtifacts && applied && updated.status === "completed"
+          ? { artifacts: completionArtifacts }
+          : {}),
         event: {
           applied,
           envelopeId,
@@ -376,6 +525,149 @@ export class LicenseSignatureEnvelopeService {
       "전자서명 webhook 동시 갱신을 완료하지 못했습니다.",
     );
   }
+
+  private async archiveCompletionArtifacts(input: {
+    completionProofId: string;
+    envelopeId: string;
+    expectedDocumentSha256?: string;
+    providerEnvelopeId: string;
+    workspaceId: string;
+  }) {
+    const fetched = await this.provider.fetchCompletionArtifacts({
+      completionProofId: input.completionProofId,
+      providerEnvelopeId: input.providerEnvelopeId,
+    });
+    if (
+      fetched.completedDocument.contentType.toLowerCase() !==
+        "application/pdf" ||
+      !hasPdfMagic(fetched.completedDocument.bytes) ||
+      fetched.completedDocument.bytes.byteLength > 20 * 1024 * 1024
+    ) {
+      throw new LicenseSignatureProviderError(
+        "invalid_signature_provider_artifact",
+        "전자서명 완료 문서가 유효한 PDF가 아닙니다.",
+      );
+    }
+    if (
+      !["application/json", "application/pdf"].includes(
+        fetched.certificate.contentType.toLowerCase(),
+      ) ||
+      fetched.certificate.bytes.byteLength < 1 ||
+      fetched.certificate.bytes.byteLength > 5 * 1024 * 1024
+    ) {
+      throw new LicenseSignatureProviderError(
+        "invalid_signature_provider_artifact",
+        "전자서명 완료 인증서 형식이 올바르지 않습니다.",
+      );
+    }
+    const documentSha256 = digest(fetched.completedDocument.bytes);
+    if (
+      input.expectedDocumentSha256 &&
+      documentSha256 !== input.expectedDocumentSha256
+    ) {
+      throw new LicenseSignatureProviderError(
+        "signature_document_integrity_failed",
+        "전자서명 완료 문서가 webhook SHA-256과 일치하지 않습니다.",
+      );
+    }
+    const archivedAt = this.dependencies.clock.now().toISOString();
+    const completedDocument = await this.artifacts.store({
+      archivedAt,
+      bytes: fetched.completedDocument.bytes,
+      contentType: "application/pdf",
+      envelopeId: input.envelopeId,
+      kind: "completed_document",
+      sha256: documentSha256,
+      workspaceId: input.workspaceId,
+    });
+    const certificateSha256 = digest(fetched.certificate.bytes);
+    const certificate = await this.artifacts.store({
+      archivedAt,
+      bytes: fetched.certificate.bytes,
+      contentType: fetched.certificate.contentType.toLowerCase(),
+      envelopeId: input.envelopeId,
+      kind: "completion_certificate",
+      sha256: certificateSha256,
+      workspaceId: input.workspaceId,
+    });
+    return { certificate, completedDocument };
+  }
+}
+
+function artifactMetadata(
+  envelope: LicenseSignatureEnvelopeResponse,
+  kind: LicenseSignatureArtifactKind,
+): { contentType: string; sha256: string; sizeBytes: number } {
+  if (kind === "source_document") {
+    if (!envelope.sourceDocumentSha256 || !envelope.sourceDocumentSizeBytes) {
+      throw new DomainConflictError("전자서명 원본 문서 보관 정보가 없습니다.");
+    }
+    return {
+      contentType: "application/pdf",
+      sha256: envelope.sourceDocumentSha256,
+      sizeBytes: envelope.sourceDocumentSizeBytes,
+    };
+  }
+  if (kind === "completed_document") {
+    if (!envelope.completedDocumentSha256 || !envelope.completedDocumentSizeBytes) {
+      throw new DomainConflictError("전자서명 완료 문서 보관 정보가 없습니다.");
+    }
+    return {
+      contentType: "application/pdf",
+      sha256: envelope.completedDocumentSha256,
+      sizeBytes: envelope.completedDocumentSizeBytes,
+    };
+  }
+  if (
+    !envelope.completionCertificateSha256 ||
+    !envelope.completionCertificateSizeBytes ||
+    !envelope.completionCertificateContentType
+  ) {
+    throw new DomainConflictError("전자서명 완료 인증서 보관 정보가 없습니다.");
+  }
+  return {
+    contentType: envelope.completionCertificateContentType,
+    sha256: envelope.completionCertificateSha256,
+    sizeBytes: envelope.completionCertificateSizeBytes,
+  };
+}
+
+function artifactFileName(
+  licenseId: string,
+  revisionNumber: number,
+  kind: LicenseSignatureArtifactKind,
+  contentType: string,
+): string {
+  const safeLicenseId = licenseId.replace(/[^A-Za-z0-9._-]/gu, "_").slice(0, 120) || "license";
+  const suffix = kind === "source_document"
+    ? "signature-source.pdf"
+    : kind === "completed_document"
+      ? "signature-completed.pdf"
+      : `signature-certificate.${contentType === "application/pdf" ? "pdf" : "json"}`;
+  return `license-${safeLicenseId}-r${revisionNumber}-${suffix}`;
+}
+
+function shouldApplyCompletion(
+  status: LicenseSignatureEnvelopeResponse["status"],
+  lastProviderEventAt: string | undefined,
+  occurredAt: string,
+): boolean {
+  if (["completed", "declined", "failed", "voided"].includes(status)) {
+    return false;
+  }
+  const normalizedOccurredAt = new Date(occurredAt).toISOString();
+  return !lastProviderEventAt || normalizedOccurredAt >= lastProviderEventAt;
+}
+
+function hasPdfMagic(bytes: Uint8Array): boolean {
+  return (
+    bytes.byteLength >= 5 &&
+    new TextDecoder().decode(bytes.slice(0, 5)) === "%PDF-"
+  );
+}
+
+function digest(bytes: Uint8Array): string {
+  return createHash("sha256").update(bytes).digest("hex");
 }
 
 function deterministicEnvelopeId(

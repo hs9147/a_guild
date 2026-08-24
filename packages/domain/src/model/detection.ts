@@ -121,6 +121,47 @@ export class Detection {
   }
 }
 
+export function mergeDetectionOccurrence(
+  existing: DetectionResponse,
+  occurrence: DetectionResponse,
+): DetectionResponse {
+  const merged = structuredClone(existing);
+  merged.lastSeenAt = laterTimestamp(
+    existing.lastSeenAt,
+    occurrence.lastSeenAt,
+  );
+  merged.updatedAt = laterTimestamp(
+    existing.updatedAt,
+    occurrence.updatedAt,
+  );
+  merged.occurrenceCount = existing.occurrenceCount + 1;
+
+  if (
+    matchTypePriority(occurrence.matchType) >
+    matchTypePriority(existing.matchType)
+  ) {
+    merged.matchType = occurrence.matchType;
+  }
+
+  assignOptionalResponseField(merged, occurrence, "fingerprint");
+  assignOptionalResponseField(merged, occurrence, "imageUrl");
+  assignOptionalResponseField(merged, occurrence, "providerResultId");
+  if (occurrence.providerScore !== undefined) {
+    merged.providerScore = occurrence.providerScore;
+  }
+
+  if (
+    existing.reviewStatus === "pending" &&
+    occurrence.reviewStatus === "authorized"
+  ) {
+    merged.reviewStatus = occurrence.reviewStatus;
+    if (occurrence.reviewedAt) merged.reviewedAt = occurrence.reviewedAt;
+    if (occurrence.reviewNote) merged.reviewNote = occurrence.reviewNote;
+  }
+
+  return merged;
+}
+
 export function detectionDedupeKey(
   provider: string,
   workId: string,
@@ -204,6 +245,19 @@ function matchTypePriority(matchType: DetectionMatchType): number {
     partial: 2,
     similar: 1,
   }[matchType];
+}
+
+function assignOptionalResponseField(
+  target: DetectionResponse,
+  source: DetectionResponse,
+  key: "fingerprint" | "imageUrl" | "providerResultId",
+): void {
+  const value = source[key];
+  if (value !== undefined) target[key] = value;
+}
+
+function laterTimestamp(left: string, right: string): string {
+  return left >= right ? left : right;
 }
 
 function normalizeOptionalText(value: string | undefined): string | undefined {

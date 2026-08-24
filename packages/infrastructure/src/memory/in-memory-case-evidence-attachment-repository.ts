@@ -17,6 +17,8 @@ export class InMemoryCaseEvidenceAttachmentRepository
   async createPending(
     input: AllocateCaseEvidenceAttachmentInput,
   ): Promise<CaseEvidenceAttachmentSnapshot> {
+    const existing = this.attachments.get(input.id);
+    if (existing) return structuredClone(existing);
     const versionNumber =
       Math.max(
         0,

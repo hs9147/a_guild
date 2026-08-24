@@ -2,8 +2,8 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.3 |
-| 기준일 | 2026-07-29 |
+| 문서 버전 | v1.4 |
+| 기준일 | 2026-08-20 |
 | 상태 전이 | `validated → available` 또는 `validated` 유지 |
 | 원본 저장소 | 비공개 Source Vault의 `source/` prefix |
 | 파생본 저장소 | 별도 비공개 Public Derivative bucket |
@@ -14,6 +14,8 @@
 검증된 사용자 원본을 격리 prefix에서 불변 key로 승격하고, 외부 모니터링이나 향후 미리보기에서 원본 대신 사용할 제한된 파생본을 만든다. `public`은 원본과 분리된 배포 목적을 뜻하며 S3 bucket 자체를 익명 공개한다는 의미가 아니다.
 
 클라이언트는 `source`만 업로드할 수 있다. `public` 파생본과 해당 해시·크기·처리기 기록은 서버만 생성한다.
+
+수동 복구 API `POST /v1/vault/files/{fileId}/reprocess`는 현재 상태가 `verified`이면 형식 검사, `validated`이면 publication 작업을 기존 Worker 큐에 요청한다. 이미 `available`이거나 `rejected`인 터미널 파일은 재처리하지 않으며, API 프로세스에는 decoder·원본 처리 권한을 추가하지 않는다.
 
 ## 2. 처리 흐름
 
@@ -105,7 +107,7 @@ Bitmap·CMYK·Multichannel·Duotone·Lab, 1/16/32-bit, 필수 color channel이 �
 
 Worker는 새 SQS 메시지뿐 아니라 PostgreSQL에 남은 과거 `vault.file.validated` Outbox 이력도 polling한다. SQS와 backfill은 같은 `(consumer_name, event_id)` Inbox receipt를 claim하므로 동시에 발견해도 publication handler는 한 번만 실행된다.
 
-선택적 Google Vision 모니터링이 활성화되면 `vault.file.available` 이벤트가 활성 작품의 최신 공개 WebP를 첫 탐지 입력으로 사용한다. 모니터링 adapter에는 Source Vault 저장소를 주입하지 않는다. 상세 경계는 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
+선택적 Google Vision 모니터링이 활성화되면 `vault.file.available` 이벤트가 활성 작품의 최신 `monitoring` 또는 `public` WebP를 첫 탐지 입력으로 사용한다. `private` 파일은 도메인 실행과 PostgreSQL 스케줄 후보에서 모두 제외한다. 모니터링 adapter에는 Source Vault 저장소를 주입하지 않는다. 상세 경계는 [공개 파생본 기반 이미지 탐지 공급자](./monitoring-provider.md)를 참고한다.
 
 ## 6. Worker 설정
 
@@ -150,10 +152,10 @@ Worker 역할에 필요한 최소 권한:
 - Public Derivative `public/`: publication은 `s3:PutObject`, monitoring은 `s3:GetObject`
 - 두 bucket에서 사용하는 key의 필요한 KMS encrypt/decrypt 권한
 
-현재 다운로드 URL이나 익명 공개 정책은 제공하지 않는다. Google Vision monitoring adapter는 별도 Public Derivative 읽기 권한으로 저장된 WebP만 전송한다.
+`public` 파일은 익명 API가 파생본의 현재 MIME·크기·SHA-256을 전체 재검증한 뒤 기본 5분 GET 대상을 발급한다. `private`와 `monitoring`은 404로 숨기며 source 원본은 어떤 공개 범위에서도 공개 경로에 연결하지 않는다. 상세 정책은 [Vault 파일별 공개 범위](./vault-file-visibility.md)를 참고한다. Google Vision monitoring adapter는 별도 Public Derivative 읽기 권한으로 저장된 WebP만 전송한다.
 
 ## 8. 현재 한계와 다음 보강
 
 - PSD CMYK·Lab·고 bit-depth 등 renderer 정책 밖의 composite는 `validated`에 머문다.
-- `available` 파생본의 다운로드·서명 URL API는 아직 없다.
+- 이미 발급한 단기 URL을 범위 철회 즉시 강제 만료시키지는 못하므로 기본 5분 TTL 안에서는 유효할 수 있다.
 - 모니터링 실행 ledger·주기 scheduler, 허용 목록 자동·소급 승인과 유효 라이선스 도메인 자동 승인은 구현했다. 샌드박스 관측 지표와 파생본 보존·재생성 정책은 아직 없다.

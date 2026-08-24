@@ -5,6 +5,11 @@ import type { RightsCase } from "../model/rights-case.js";
 
 export interface CaseRepository {
   findAllByWorkspace(workspaceId: string): Promise<RightsCaseResponse[]>;
+  findPageByWorkspace(input: {
+    after?: { id: string; updatedAt: string };
+    limit: number;
+    workspaceId: string;
+  }): Promise<RightsCaseResponse[]>;
   findByDetectionId(
     workspaceId: string,
     detectionId: string,

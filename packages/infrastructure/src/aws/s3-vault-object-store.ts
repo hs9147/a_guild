@@ -2,7 +2,6 @@ import { createHash } from "node:crypto";
 
 import {
   CopyObjectCommand,
-  DeleteObjectCommand,
   GetObjectCommand,
   PutObjectCommand,
   S3Client,
@@ -23,6 +22,8 @@ import {
   type VaultObjectStore,
   type VaultStoredObject,
 } from "@artist-guild/domain";
+
+import { deleteS3ObjectVersions } from "./s3-versioned-object-deletion.js";
 
 type SignedUrlFactory = typeof getSignedUrl;
 
@@ -162,15 +163,14 @@ export class S3VaultObjectStore implements VaultObjectStore {
   }
 
   async deleteObject(objectKey: string): Promise<void> {
-    await this.client.send(
-      new DeleteObjectCommand({
-        Bucket: this.bucket,
-        Key: objectKey,
-        ...(this.expectedBucketOwner
-          ? { ExpectedBucketOwner: this.expectedBucketOwner }
-          : {}),
-      }),
-    );
+    await deleteS3ObjectVersions({
+      bucket: this.bucket,
+      client: this.client,
+      ...(this.expectedBucketOwner
+        ? { expectedBucketOwner: this.expectedBucketOwner }
+        : {}),
+      objectKey,
+    });
   }
 
   async copyObject(input: CopyVaultObjectInput): Promise<void> {

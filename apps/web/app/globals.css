@@ -30,6 +30,7 @@ body {
 
 button,
 input,
+select,
 textarea {
   font: inherit;
 }
@@ -124,12 +125,305 @@ main {
   margin-bottom: 16px;
 }
 
+.subscription-panel {
+  margin-bottom: 16px;
+}
+
+.subscription-status {
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 7px 10px;
+}
+
+.subscription-active,
+.subscription-trialing {
+  background: var(--signal-soft);
+  border-color: #405524;
+  color: var(--signal) !important;
+}
+
+.subscription-past_due,
+.subscription-canceled {
+  background: #281b1b;
+  border-color: #503030;
+  color: #f3a7a7 !important;
+}
+
+.subscription-usage-grid {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(4, 1fr);
+  padding-top: 20px;
+}
+
+.usage-meter,
+.subscription-limit-note {
+  background: #0f1113;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: grid;
+  gap: 12px;
+  padding: 14px;
+}
+
+.usage-meter > div,
+.subscription-limit-note {
+  align-content: space-between;
+}
+
+.usage-meter > div {
+  display: grid;
+  gap: 7px;
+}
+
+.usage-meter span,
+.subscription-limit-note span,
+.unlimited-meter {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.usage-meter strong,
+.subscription-limit-note strong {
+  font-size: 15px;
+}
+
+.usage-meter progress {
+  accent-color: var(--signal);
+  height: 8px;
+  width: 100%;
+}
+
+.compact-empty {
+  padding-block: 24px;
+}
+
 .metric-grid article,
 .panel,
 .roadmap {
   background: rgb(20 23 26 / 84%);
   border: 1px solid var(--border);
   border-radius: 18px;
+}
+
+.operations-heading {
+  margin: 72px 0 24px;
+  max-width: 720px;
+}
+
+.operations-heading h2 {
+  font-size: 36px;
+  letter-spacing: -0.04em;
+  margin: 0;
+}
+
+.operations-heading > p:last-child,
+.operation-message {
+  color: var(--muted);
+  line-height: 1.65;
+}
+
+.event-health {
+  margin-top: 16px;
+}
+
+.event-metrics {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(4, 1fr);
+  padding-top: 20px;
+}
+
+.event-metrics > div {
+  background: #0f1113;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+}
+
+.event-metrics span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.event-metrics strong {
+  font-size: 22px;
+}
+
+.event-metrics small {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.health-ok { color: var(--signal); }
+.health-warning { color: #f3d37a; }
+.health-critical { color: #f3a7a7; }
+.health-unknown { color: var(--muted); }
+
+.capture-cleanup-summary {
+  align-items: center;
+  border-top: 1px solid var(--border);
+  display: flex;
+  justify-content: space-between;
+  margin-top: 18px;
+  padding-top: 16px;
+}
+
+.capture-cleanup-summary span {
+  color: var(--muted);
+}
+
+.capture-alert-list {
+  color: #f3d37a;
+  display: grid;
+  gap: 6px;
+  margin: 14px 0 0;
+  padding-left: 20px;
+}
+
+.operations-panel {
+  margin-bottom: 16px;
+}
+
+.operations-grid {
+  margin-top: 16px;
+  grid-template-columns: 1fr 1fr;
+}
+
+.token-row,
+.preference-form {
+  align-items: end;
+  display: grid;
+  gap: 12px;
+  padding-top: 20px;
+}
+
+.token-row {
+  grid-template-columns: 1fr auto;
+}
+
+.token-row label,
+.preference-form label {
+  color: var(--muted);
+  display: grid;
+  font-size: 12px;
+  gap: 7px;
+}
+
+.preference-form {
+  grid-template-columns: 1fr 100px;
+}
+
+.preference-form .check {
+  align-items: center;
+  display: flex;
+  gap: 8px;
+}
+
+.token-row input,
+.preference-form input,
+.action-list select {
+  background: #0f1113;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  color: var(--foreground);
+  min-width: 0;
+  padding: 10px 12px;
+}
+
+.token-row button,
+.preference-form button,
+.button-stack button,
+.action-list button {
+  background: var(--signal-soft);
+  border: 1px solid #405524;
+  border-radius: 9px;
+  color: var(--signal);
+  cursor: pointer;
+  font-size: 12px;
+  font-weight: 700;
+  padding: 10px 12px;
+}
+
+.token-row button:disabled,
+.preference-form button:disabled,
+.button-stack button:disabled,
+.action-list button:disabled {
+  cursor: not-allowed;
+  opacity: 0.45;
+}
+
+.button-stack {
+  display: grid;
+  gap: 12px;
+  padding-top: 22px;
+}
+
+.button-stack button {
+  min-height: 44px;
+  text-align: left;
+}
+
+.action-list {
+  list-style: none;
+  margin: 0;
+  max-height: 360px;
+  overflow: auto;
+  padding: 8px 0 0;
+}
+
+.action-list li {
+  align-items: center;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 14px 0;
+}
+
+.action-list li:last-child {
+  border-bottom: 0;
+}
+
+.action-list li > div:first-child {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.action-list li > div:first-child span {
+  color: var(--muted);
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.action-list .empty-row {
+  color: var(--muted);
+  justify-content: center;
+  min-height: 96px;
+}
+
+.inline-actions {
+  display: flex;
+  flex: 0 0 auto;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.action-list button.danger {
+  background: #281b1b;
+  border-color: #503030;
+  color: #f3a7a7;
+}
+
+.operation-message {
+  min-height: 24px;
+  text-align: right;
 }
 
 .metric-grid article {
@@ -181,6 +475,7 @@ main {
 }
 
 .work-form input,
+.work-form select,
 .work-form textarea {
   background: #0f1113;
   border: 1px solid var(--border);
@@ -192,11 +487,13 @@ main {
 }
 
 .work-form input:focus,
+.work-form select:focus,
 .work-form textarea:focus {
   border-color: var(--signal);
 }
 
 .work-form input:disabled,
+.work-form select:disabled,
 .work-form textarea:disabled {
   cursor: not-allowed;
   opacity: 0.5;
@@ -246,6 +543,122 @@ main {
 
 .rights-grid {
   margin-top: 16px;
+}
+
+.vault-panel {
+  margin-bottom: 16px;
+}
+
+.vault-upload-form {
+  align-items: end;
+  display: grid;
+  gap: 12px;
+  grid-template-columns: minmax(140px, 1fr) minmax(150px, 0.8fr) minmax(240px, 1.5fr) auto;
+  padding-top: 22px;
+}
+
+.vault-upload-form label {
+  color: var(--muted);
+  display: grid;
+  font-size: 12px;
+  gap: 8px;
+}
+
+.vault-upload-form input,
+.vault-upload-form select {
+  background: #0f1113;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  color: var(--foreground);
+  min-height: 44px;
+  padding: 10px 12px;
+  width: 100%;
+}
+
+.vault-upload-form input:focus,
+.vault-upload-form select:focus {
+  border-color: var(--signal);
+  outline: none;
+}
+
+.vault-upload-form button {
+  background: var(--signal);
+  border: 0;
+  border-radius: 10px;
+  color: #11150d;
+  cursor: pointer;
+  font-weight: 800;
+  min-height: 44px;
+  padding: 10px 16px;
+}
+
+.vault-upload-form button:disabled,
+.vault-upload-form input:disabled,
+.vault-upload-form select:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+.vault-message {
+  color: var(--muted);
+  font-size: 12px;
+  min-height: 18px;
+  margin: 12px 0 0;
+}
+
+.vault-file-list {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.vault-file-list li {
+  align-items: center;
+  border-top: 1px solid var(--border);
+  display: flex;
+  gap: 16px;
+  justify-content: space-between;
+  padding: 14px 0;
+}
+
+.vault-file-list li > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.vault-file-list li > div span,
+.vault-file-list .empty-row {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.vault-file-list strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.vault-status {
+  background: #292513;
+  border: 1px solid #554a22;
+  border-radius: 999px;
+  color: #f4d777;
+  flex: 0 0 auto;
+  font-size: 12px;
+  padding: 7px 10px;
+}
+
+.vault-available {
+  background: var(--signal-soft);
+  border-color: #405524;
+  color: var(--signal);
+}
+
+.vault-rejected {
+  background: #281b1b;
+  border-color: #503030;
+  color: #f3a7a7;
 }
 
 .rights-list {
@@ -365,8 +778,32 @@ main {
 
   .metric-grid,
   .content-grid,
+  .operations-grid,
   .roadmap ol {
     grid-template-columns: 1fr;
+  }
+
+  .token-row,
+  .preference-form,
+  .vault-upload-form {
+    grid-template-columns: 1fr;
+  }
+
+  .action-list li {
+    align-items: stretch;
+    flex-direction: column;
+  }
+
+  .event-metrics {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .subscription-usage-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+
+  .inline-actions {
+    justify-content: flex-start;
   }
 
   .roadmap li,
@@ -378,5 +815,11 @@ main {
 
   .roadmap li:first-child {
     border-top: 0;
+  }
+}
+
+@media (max-width: 480px) {
+  .subscription-usage-grid {
+    grid-template-columns: 1fr;
   }
 }

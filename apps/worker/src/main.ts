@@ -1,7 +1,10 @@
 import {
   CaseCaptureService,
+  CaseCaptureOperationsService,
   CaseEvidenceFormatValidationService,
   CaseEvidenceMalwareScanService,
+  DetectionNotificationService,
+  EventOperationsService,
   IdempotentEventConsumer,
   LicenseService,
   MeteredDetectionProvider,
@@ -17,9 +20,11 @@ import {
   VaultPublicationService,
   WorkMonitoringService,
   type MonitoringProviderPricingSnapshot,
+  type CaseCaptureMaintenanceObjectStore,
   type OutboxEventHandler,
   type OutboxPublisher,
 } from "@artist-guild/domain";
+import type { VaultProcessingPayload } from "@artist-guild/contracts";
 import {
   BrowserSandboxScreenshotRenderer,
   BrowserScreenshotWebCaptureProvider,
@@ -27,6 +32,7 @@ import {
   createPostgresPool,
   GoogleCloudVisionWebProvider,
   HttpNotificationEmailProvider,
+  HttpApprovedLivePageCaptureProvider,
   JpegStructureValidator,
   PdfSandboxServiceValidator,
   PdfSandboxValidator,
@@ -34,6 +40,7 @@ import {
   PostgresCaseEvidenceAttachmentRepository,
   PostgresCaseRepository,
   PostgresInboxRepository,
+  PostgresEventOperationsRepository,
   PostgresLicenseRepository,
   PostgresDetectionRepository,
   PostgresMonitoringAllowlistRepository,
@@ -44,11 +51,14 @@ import {
   PostgresVaultFileRepository,
   PostgresVaultFormatValidationBackfillRepository,
   PostgresWorkRepository,
+  PostgresWorkspaceRepository,
   PngStructureValidator,
   PsdStructureValidator,
   PublicHttpWebCaptureProvider,
   RandomIdGenerator,
+  EnvironmentAndAwsRuntimeSecretResolver,
   runPostgresMigrations,
+  preparePostgresRuntime,
   S3CaseCaptureObjectStore,
   S3VaultObjectStore,
   SqsJobConsumer,
@@ -71,6 +81,9 @@ const pollIntervalMs = positiveInteger(
 );
 const runtime = new WorkerRuntime();
 const databaseUrl = process.env.DATABASE_URL;
+if (!databaseUrl && process.env.NODE_ENV === "production") {
+  throw new Error("운영 Worker에는 DATABASE_URL 설정이 필요합니다.");
+}
 const inboxQueueUrl = process.env.INBOX_QUEUE_URL;
 const jobQueueUrl = process.env.JOB_QUEUE_URL;
 const outboxPublisherName = process.env.OUTBOX_QUEUE_URL
@@ -92,11 +105,26 @@ let vaultPublicationBackfillPollingTimer:
   | NodeJS.Timeout
   | undefined;
 let heartbeat: NodeJS.Timeout | undefined;
+let eventRetentionTimer: NodeJS.Timeout | undefined;
+let caseCaptureCleanupTimer: NodeJS.Timeout | undefined;
 let shuttingDown = false;
 
 const dispatcher = databaseUrl
   ? await createDispatcher(databaseUrl)
   : undefined;
+const eventRetentionService =
+  pool && process.env.EVENT_RETENTION_ENABLED !== "false"
+    ? new EventOperationsService(
+        new PostgresEventOperationsRepository(pool),
+        undefined,
+        { clock: new SystemClock(), ids: new RandomIdGenerator() },
+        {
+          inboxRetentionMs: positiveInteger(process.env.INBOX_RETENTION_MS, 90 * 86_400_000),
+          maximumPruneBatch: positiveInteger(process.env.EVENT_RETENTION_BATCH_SIZE, 1_000),
+          outboxRetentionMs: positiveInteger(process.env.OUTBOX_RETENTION_MS, 2_555 * 86_400_000),
+        },
+      )
+    : undefined;
 const vaultScanService = pool
   ? createVaultMalwareScanService(pool)
   : undefined;
@@ -106,9 +134,30 @@ const vaultFormatValidationService = pool
 const vaultPublicationService = pool
   ? createVaultPublicationService(pool)
   : undefined;
-const caseCaptureService = pool
-  ? createCaseCaptureService(pool)
+const caseCaptureObjectStore = createCaseCaptureObjectStore();
+const caseCaptureService = pool && caseCaptureObjectStore
+  ? createCaseCaptureService(pool, caseCaptureObjectStore)
   : undefined;
+const caseCaptureCleanupService =
+  pool && caseCaptureObjectStore &&
+  process.env.CASE_CAPTURE_ORPHAN_CLEANUP_ENABLED !== "false"
+    ? new CaseCaptureOperationsService(
+        new PostgresCaseCaptureRepository(pool),
+        caseCaptureObjectStore,
+        undefined,
+        { clock: new SystemClock(), ids: new RandomIdGenerator() },
+        {
+          cleanupBatchSize: positiveInteger(
+            process.env.CASE_CAPTURE_ORPHAN_CLEANUP_BATCH_SIZE,
+            1_000,
+          ),
+          cleanupGraceMs: positiveInteger(
+            process.env.CASE_CAPTURE_ORPHAN_GRACE_MS,
+            86_400_000,
+          ),
+        },
+      )
+    : undefined;
 const caseEvidenceMalwareScanService = pool
   ? createCaseEvidenceMalwareScanService(pool)
   : undefined;
@@ -119,6 +168,15 @@ const monitoringExecutionService =
   createMonitoringExecutionService(pool);
 const notificationEmailDeliveryService = pool
   ? createNotificationEmailDeliveryService(pool)
+  : undefined;
+const detectionNotificationService = pool
+  ? new DetectionNotificationService(
+      new PostgresNotificationRepository(pool),
+      new PostgresDetectionRepository(pool),
+      new PostgresWorkRepository(pool),
+      new PostgresWorkspaceRepository(pool),
+      { clock: new SystemClock(), ids: new RandomIdGenerator() },
+    )
   : undefined;
 runtime.register(
   "monitor.work.requested",
@@ -137,6 +195,25 @@ runtime.register(
         );
       },
 );
+runtime.register<VaultProcessingPayload>(
+  "vault.file.processing.requested",
+  async (job) => {
+    const { fileId, stage } = job.payload;
+    if (stage === "malware_scan") {
+      if (!vaultScanService) throw new Error("Vault 악성 검사기가 구성되지 않았습니다.");
+      await vaultScanService.scan(job.workspaceId, fileId); return;
+    }
+    if (stage === "format_validation") {
+      if (!vaultFormatValidationService) throw new Error("Vault 형식 검사기가 구성되지 않았습니다.");
+      await vaultFormatValidationService.validate(job.workspaceId, fileId); return;
+    }
+    if (stage === "publication") {
+      if (!vaultPublicationService) throw new Error("Vault 공개 파생본 처리기가 구성되지 않았습니다.");
+      await vaultPublicationService.publish(job.workspaceId, fileId); return;
+    }
+    throw new Error("지원하지 않는 Vault 처리 단계입니다.");
+  },
+);
 const integrationEventHandler = createIntegrationEventHandler({
   log: (entry) => {
     process.stdout.write(`${JSON.stringify(entry)}\n`);
@@ -147,6 +224,9 @@ const integrationEventHandler = createIntegrationEventHandler({
     : {}),
   ...(caseEvidenceFormatValidationService
     ? { caseEvidenceFormatValidationService }
+    : {}),
+  ...(detectionNotificationService
+    ? { detectionNotificationService }
     : {}),
   ...(vaultFormatValidationService
     ? { vaultFormatValidationService }
@@ -197,6 +277,7 @@ const vaultPublicationBackfill =
 process.stdout.write(
   `${JSON.stringify({
     caseCaptureEnabled: Boolean(caseCaptureService),
+    caseCaptureOrphanCleanupEnabled: Boolean(caseCaptureCleanupService),
     browserSandbox: process.env.BROWSER_SANDBOX_SERVICE_URL?.trim()
       ? "container"
       : "disabled",
@@ -209,6 +290,7 @@ process.stdout.write(
     event: "worker_ready",
     handlers: ["monitor.work.requested"],
     inboxEnabled: Boolean(inboxConsumer),
+    eventRetentionEnabled: Boolean(eventRetentionService),
     jobQueueEnabled: Boolean(jobConsumer),
     imageSandbox: vaultPublicationService
       ? process.env.IMAGE_SANDBOX_SERVICE_URL?.trim()
@@ -222,6 +304,9 @@ process.stdout.write(
       monitoringExecutionService?.providerId ?? "disabled",
     notificationEmailEnabled: Boolean(
       notificationEmailDeliveryService,
+    ),
+    detectionNotificationsEnabled: Boolean(
+      detectionNotificationService,
     ),
     vaultFormatBackfillEnabled: Boolean(vaultFormatBackfill),
     vaultScanEnabled: Boolean(vaultScanService),
@@ -267,6 +352,14 @@ if (vaultPublicationBackfill) {
   );
 }
 
+if (eventRetentionService) {
+  scheduleEventRetention(eventRetentionService, positiveInteger(process.env.EVENT_RETENTION_INTERVAL_MS, 86_400_000));
+}
+
+if (caseCaptureCleanupService) {
+  scheduleCaseCaptureCleanup(caseCaptureCleanupService, 0);
+}
+
 heartbeat = setInterval(() => {
   process.stdout.write(
     `${JSON.stringify({ event: "worker_heartbeat", timestamp: new Date().toISOString() })}\n`,
@@ -283,7 +376,17 @@ async function createDispatcher(
     connectionString,
     maxConnections: 2,
   });
-  await runPostgresMigrations(pool);
+  await preparePostgresRuntime(pool, runPostgresMigrations, {
+    ...(process.env.DATABASE_EXPECTED_RUNTIME_ROLE?.trim()
+      ? { expectedRole: process.env.DATABASE_EXPECTED_RUNTIME_ROLE }
+      : {}),
+    ...(process.env.NODE_ENV ? { nodeEnv: process.env.NODE_ENV } : {}),
+    runMigrations:
+      process.env.RUN_DATABASE_MIGRATIONS === "true" ||
+      process.env.NODE_ENV !== "production",
+    verifyRole:
+      process.env.VERIFY_DATABASE_RUNTIME_ROLE === "true",
+  });
 
   return new OutboxDispatcher(
     new PostgresOutboxRepository(pool),
@@ -514,12 +617,8 @@ function createVaultMalwareScanService(
 
 function createCaseCaptureService(
   databasePool: ReturnType<typeof createPostgresPool>,
-): CaseCaptureService | undefined {
-  const bucket = process.env.CASE_CAPTURE_BUCKET?.trim();
-
-  if (!bucket) {
-    return undefined;
-  }
+  objectStore: CaseCaptureMaintenanceObjectStore,
+): CaseCaptureService {
 
   const snapshotProvider = new PublicHttpWebCaptureProvider({
     maxBytes: positiveInteger(
@@ -537,6 +636,15 @@ function createCaseCaptureService(
   });
   const browserSandboxUrl =
     process.env.BROWSER_SANDBOX_SERVICE_URL?.trim();
+  const liveCaptureServiceUrl =
+    process.env.LIVE_PAGE_CAPTURE_SERVICE_URL?.trim();
+  const liveCaptureSessionSecretPrefix =
+    process.env.LIVE_PAGE_CAPTURE_SESSION_SECRET_PREFIX?.trim();
+  if (Boolean(liveCaptureServiceUrl) !== Boolean(liveCaptureSessionSecretPrefix)) {
+    throw new Error(
+      "live-page capture service URL과 session secret prefix는 함께 구성해야 합니다.",
+    );
+  }
   if (
     browserSandboxUrl &&
     process.env.NODE_ENV === "production" &&
@@ -555,26 +663,7 @@ function createCaseCaptureService(
       ids: new RandomIdGenerator(),
     },
     {
-      objectStore: new S3CaseCaptureObjectStore(bucket, {
-        ...(process.env.AWS_REGION
-          ? { region: process.env.AWS_REGION }
-          : {}),
-        ...(process.env.CASE_CAPTURE_EXPECTED_BUCKET_OWNER
-          ? {
-              expectedBucketOwner:
-                process.env.CASE_CAPTURE_EXPECTED_BUCKET_OWNER,
-            }
-          : {}),
-        ...(process.env.CASE_CAPTURE_S3_ENDPOINT
-          ? { endpoint: process.env.CASE_CAPTURE_S3_ENDPOINT }
-          : {}),
-        ...(process.env.CASE_CAPTURE_S3_FORCE_PATH_STYLE === "true"
-          ? { forcePathStyle: true }
-          : {}),
-        ...(process.env.CASE_CAPTURE_KMS_KEY_ID
-          ? { kmsKeyId: process.env.CASE_CAPTURE_KMS_KEY_ID }
-          : {}),
-      }),
+      objectStore,
       ...(browserSandboxUrl
         ? {
             browserScreenshotProvider:
@@ -602,9 +691,71 @@ function createCaseCaptureService(
               ),
           }
         : {}),
+      ...(liveCaptureServiceUrl && liveCaptureSessionSecretPrefix
+        ? {
+            approvedLivePageProvider:
+              new HttpApprovedLivePageCaptureProvider(
+                liveCaptureServiceUrl,
+                new EnvironmentAndAwsRuntimeSecretResolver({
+                  ...(process.env.AWS_REGION
+                    ? { region: process.env.AWS_REGION }
+                    : {}),
+                }),
+                {
+                  allowInsecureHttp: process.env.NODE_ENV !== "production",
+                  ...(process.env.LIVE_PAGE_CAPTURE_SERVICE_AUTH_TOKEN
+                    ? {
+                        authToken:
+                          process.env.LIVE_PAGE_CAPTURE_SERVICE_AUTH_TOKEN,
+                      }
+                    : {}),
+                  maxResponseBytes: positiveInteger(
+                    process.env.LIVE_PAGE_CAPTURE_MAX_OUTPUT_BYTES,
+                    80 * 1024 * 1024,
+                  ),
+                  timeoutMs: positiveInteger(
+                    process.env.LIVE_PAGE_CAPTURE_SERVICE_TIMEOUT_MS,
+                    60_000,
+                  ),
+                },
+              ),
+          }
+        : {}),
       provider: snapshotProvider,
     },
+    undefined,
+    liveCaptureSessionSecretPrefix
+      ? {
+          liveCaptureSecretReferencePrefix: liveCaptureSessionSecretPrefix,
+          maximumLiveCaptureApprovalTtlMs: positiveInteger(
+            process.env.LIVE_PAGE_CAPTURE_MAX_APPROVAL_TTL_MS,
+            15 * 60_000,
+          ),
+        }
+      : {},
   );
+}
+
+function createCaseCaptureObjectStore():
+  | CaseCaptureMaintenanceObjectStore
+  | undefined {
+  const bucket = process.env.CASE_CAPTURE_BUCKET?.trim();
+  if (!bucket) return undefined;
+  return new S3CaseCaptureObjectStore(bucket, {
+    ...(process.env.AWS_REGION ? { region: process.env.AWS_REGION } : {}),
+    ...(process.env.CASE_CAPTURE_EXPECTED_BUCKET_OWNER
+      ? { expectedBucketOwner: process.env.CASE_CAPTURE_EXPECTED_BUCKET_OWNER }
+      : {}),
+    ...(process.env.CASE_CAPTURE_S3_ENDPOINT
+      ? { endpoint: process.env.CASE_CAPTURE_S3_ENDPOINT }
+      : {}),
+    ...(process.env.CASE_CAPTURE_S3_FORCE_PATH_STYLE === "true"
+      ? { forcePathStyle: true }
+      : {}),
+    ...(process.env.CASE_CAPTURE_KMS_KEY_ID
+      ? { kmsKeyId: process.env.CASE_CAPTURE_KMS_KEY_ID }
+      : {}),
+  });
 }
 
 function createCaseEvidenceMalwareScanService(
@@ -1226,6 +1377,56 @@ function scheduleVaultPublicationBackfillPoll(
   );
 }
 
+function scheduleEventRetention(service: EventOperationsService, delayMs: number): void {
+  eventRetentionTimer = setTimeout(() => void runEventRetention(service), delayMs);
+}
+
+async function runEventRetention(service: EventOperationsService): Promise<void> {
+  const intervalMs = positiveInteger(process.env.EVENT_RETENTION_INTERVAL_MS, 86_400_000);
+  try {
+    const result = await service.runRetention();
+    process.stdout.write(`${JSON.stringify({ event: "event_retention_completed", ...result })}\n`);
+  } catch (error) {
+    process.stderr.write(`${JSON.stringify({ error: error instanceof Error ? error.message : String(error), event: "event_retention_failed" })}\n`);
+  } finally {
+    if (!shuttingDown) scheduleEventRetention(service, intervalMs);
+  }
+}
+
+function scheduleCaseCaptureCleanup(
+  service: CaseCaptureOperationsService,
+  delayMs: number,
+): void {
+  caseCaptureCleanupTimer = setTimeout(
+    () => void runCaseCaptureCleanup(service),
+    delayMs,
+  );
+}
+
+async function runCaseCaptureCleanup(
+  service: CaseCaptureOperationsService,
+): Promise<void> {
+  const intervalMs = positiveInteger(
+    process.env.CASE_CAPTURE_ORPHAN_CLEANUP_INTERVAL_MS,
+    86_400_000,
+  );
+  try {
+    const result = await service.runOrphanCleanup();
+    process.stdout.write(
+      `${JSON.stringify({ event: "case_capture_orphan_cleanup_completed", ...result })}\n`,
+    );
+  } catch (error) {
+    process.stderr.write(
+      `${JSON.stringify({
+        errorType: error instanceof Error ? error.name : "UnknownError",
+        event: "case_capture_orphan_cleanup_failed",
+      })}\n`,
+    );
+  } finally {
+    if (!shuttingDown) scheduleCaseCaptureCleanup(service, intervalMs);
+  }
+}
+
 async function pollInbox(
   consumer: SqsOutboxConsumer,
 ): Promise<void> {
@@ -1432,6 +1633,14 @@ async function shutdown(signal: string): Promise<void> {
 
   if (heartbeat) {
     clearInterval(heartbeat);
+  }
+
+  if (eventRetentionTimer) {
+    clearTimeout(eventRetentionTimer);
+  }
+
+  if (caseCaptureCleanupTimer) {
+    clearTimeout(caseCaptureCleanupTimer);
   }
 
   inboxConsumer?.close();

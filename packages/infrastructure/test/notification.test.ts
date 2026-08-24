@@ -6,6 +6,7 @@ import {
 
 import {
   DomainValidationError,
+  DetectionNotificationService,
   LicenseExpirationNotificationSchedulerService,
   NotificationEmailDeliveryService,
   NotificationService,
@@ -29,6 +30,8 @@ describe("license expiration notifications", () => {
     await expect(
       notifications.getPreference("workspace-1", "artist-1"),
     ).resolves.toEqual({
+      detectionCreatedEmail: false,
+      detectionCreatedInApp: true,
       licenseExpiryEmail: false,
       licenseExpiryInApp: true,
       licenseExpiryLeadDays: 14,
@@ -115,6 +118,110 @@ describe("license expiration notifications", () => {
         "artist-1",
       ),
     ).resolves.toEqual(read);
+  });
+
+  it("creates one idempotent new-detection alert per enabled workspace member", async () => {
+    let sequence = 0;
+    const dependencies = {
+      clock: { now: () => new Date("2026-08-20T01:00:00.000Z") },
+      ids: { next: () => `detection-notification-${++sequence}` },
+    };
+    const repository = new InMemoryNotificationRepository();
+    const notificationService = new NotificationService(
+      repository,
+      dependencies,
+      new InMemoryLicenseRepository(),
+    );
+    await notificationService.updatePreference("workspace-1", "editor-1", {
+      detectionCreatedEmail: true,
+      detectionCreatedInApp: false,
+      email: "EDITOR@EXAMPLE.COM",
+    });
+    await notificationService.updatePreference("workspace-1", "viewer-1", {
+      detectionCreatedEmail: false,
+      detectionCreatedInApp: false,
+    });
+    const service = new DetectionNotificationService(
+      repository,
+      {
+        findById: async () => ({
+          createdAt: "2026-08-20T00:00:00.000Z",
+          detectedAt: "2026-08-20T00:00:00.000Z",
+          domain: "copies.example",
+          firstSeenAt: "2026-08-20T00:00:00.000Z",
+          id: "detection-1",
+          lastSeenAt: "2026-08-20T00:00:00.000Z",
+          matchType: "similar",
+          occurrenceCount: 1,
+          provider: "provider-1",
+          reviewStatus: "pending",
+          sourceUrl: "https://copies.example/private/source?id=secret",
+          updatedAt: "2026-08-20T00:00:00.000Z",
+          workId: "work-1",
+          workspaceId: "workspace-1",
+        }),
+      },
+      {
+        findById: async () => ({
+          createdAt: "2026-08-01T00:00:00.000Z",
+          createdBySubject: "owner-1",
+          currentRevisionNumber: 1,
+          id: "work-1",
+          publicationUrls: [],
+          revisions: [],
+          status: "active",
+          title: "대표 작품",
+          updatedAt: "2026-08-01T00:00:00.000Z",
+          workspaceId: "workspace-1",
+        }),
+      },
+      {
+        listMemberships: async () =>
+          ["owner-1", "editor-1", "viewer-1"].map((subject, index) => ({
+            createdAt: `2026-08-01T00:00:0${index}.000Z`,
+            role: index === 0 ? ("owner" as const) : ("editor" as const),
+            subject,
+            updatedAt: `2026-08-01T00:00:0${index}.000Z`,
+            workspaceId: "workspace-1",
+          })),
+      },
+      dependencies,
+    );
+
+    await expect(service.notify("workspace-1", "detection-1")).resolves.toEqual({
+      created: 2,
+      recipients: 3,
+      skipped: 1,
+    });
+    await expect(service.notify("workspace-1", "detection-1")).resolves.toEqual({
+      created: 0,
+      recipients: 3,
+      skipped: 3,
+    });
+    const [ownerAlert] = await notificationService.list(
+      "workspace-1",
+      "owner-1",
+    );
+    const [editorAlert] = await notificationService.list(
+      "workspace-1",
+      "editor-1",
+    );
+    expect(ownerAlert).toMatchObject({
+      detectionId: "detection-1",
+      deliveries: [expect.objectContaining({ channel: "in_app" })],
+      type: "detection_created",
+      workId: "work-1",
+    });
+    expect(ownerAlert?.body).not.toContain("private/source");
+    expect(editorAlert?.deliveries).toEqual([
+      expect.objectContaining({
+        channel: "email",
+        recipientAddress: "editor@example.com",
+      }),
+    ]);
+    await expect(
+      notificationService.list("workspace-1", "viewer-1"),
+    ).resolves.toEqual([]);
   });
 
   it("leases email delivery and retries a failed provider call", async () => {

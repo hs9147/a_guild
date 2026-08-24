@@ -74,4 +74,81 @@ describe("RightsCase", () => {
       rightsCase.transitionTo("sent", undefined, dependencies),
     ).toThrow(DomainConflictError);
   });
+
+  it("records normalized counterparty details and an immutable terminal resolution", () => {
+    const dependencies = createDependencies();
+    const rightsCase = RightsCase.create(
+      {
+        counterparty: {
+          email: "RIGHTS@PLATFORM.EXAMPLE",
+          platform: "Example Market",
+        },
+        detectionId: "detection-1",
+        subjectUrl: "https://example.com/use",
+        title: "사건",
+        workId: "work-1",
+        workspaceId: "workspace-1",
+      },
+      dependencies,
+    );
+
+    rightsCase.updateDetails(
+      {
+        counterparty: {
+          contactUrl: "https://platform.example/contact",
+          email: "rights@platform.example",
+          name: "권리 담당자",
+          platform: "Example Market",
+        },
+      },
+      "case-owner",
+      dependencies,
+    );
+    expect(() =>
+      rightsCase.updateDetails(
+        { resolution: { outcome: "삭제 완료", reason: "권리 침해 확인" } },
+        "case-owner",
+        dependencies,
+      ),
+    ).toThrow(DomainConflictError);
+    rightsCase.transitionTo("reviewing", undefined, dependencies);
+    rightsCase.transitionTo("resolved", undefined, dependencies);
+    rightsCase.updateDetails(
+      { resolution: { outcome: "삭제 완료", reason: "권리 침해 확인" } },
+      "case-owner",
+      dependencies,
+    );
+
+    expect(rightsCase.snapshot()).toMatchObject({
+      counterparty: {
+        contactUrl: "https://platform.example/contact",
+        email: "rights@platform.example",
+        name: "권리 담당자",
+        platform: "Example Market",
+      },
+      resolution: {
+        outcome: "삭제 완료",
+        reason: "권리 침해 확인",
+        recordedBySubject: "case-owner",
+      },
+      status: "resolved",
+      timeline: expect.arrayContaining([
+        expect.objectContaining({
+          note: "상대방 연락처 변경",
+          type: "details_updated",
+        }),
+        expect.objectContaining({
+          note: "종료 사유와 결과 확정",
+          type: "details_updated",
+        }),
+      ]),
+    });
+    expect(() =>
+      rightsCase.updateDetails(
+        { resolution: { outcome: "합의", reason: "다른 사유" } },
+        "case-owner",
+        dependencies,
+      ),
+    ).toThrow(DomainConflictError);
+  });
 });

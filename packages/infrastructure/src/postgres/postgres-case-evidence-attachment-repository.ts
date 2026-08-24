@@ -33,10 +33,12 @@ interface AttachmentRow extends QueryResultRow {
   format_validation_completed_at: Date | string | null;
   format_validator: null | string;
   id: string;
+  inbound_response_id: null | string;
   malware_scan_completed_at: Date | string | null;
   malware_scanner: null | string;
   malware_threat_name: null | string;
   note: null | string;
+  origin: "provider_inbound" | "user_submitted";
   received_at: Date | string | null;
   sha256: null | string;
   status: CaseEvidenceAttachmentStatus;
@@ -48,6 +50,7 @@ interface AttachmentRow extends QueryResultRow {
 
 const COLUMNS = `
   id, workspace_id, case_id, version_number, file_name, note,
+  origin, inbound_response_id,
   content_type, detected_content_type, expected_size_bytes,
   actual_size_bytes, client_sha256, sha256, upload_object_key,
   evidence_object_key, status, failure_code, created_by_subject,
@@ -87,17 +90,20 @@ export class PostgresCaseEvidenceAttachmentRepository
           versionNumber: version.rows[0]?.next_version ?? 1,
         });
         const item = attachment.snapshot();
-        await client.query(
+        const inserted = await client.query<AttachmentRow>(
           `
             INSERT INTO case_evidence_attachments (
               id, workspace_id, case_id, version_number, file_name,
-              note, content_type, expected_size_bytes, client_sha256,
+              note, origin, inbound_response_id, content_type,
+              expected_size_bytes, client_sha256,
               upload_object_key, status, created_by_subject, expires_at,
               created_at, updated_at
             ) VALUES (
               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
-              $11, $12, $13, $14, $15
+              $11, $12, $13, $14, $15, $16, $17
             )
+            ON CONFLICT (id) DO NOTHING
+            RETURNING ${COLUMNS}
           `,
           [
             item.id,
@@ -106,6 +112,8 @@ export class PostgresCaseEvidenceAttachmentRepository
             item.versionNumber,
             item.fileName,
             item.note ?? null,
+            item.origin,
+            item.inboundResponseId ?? null,
             item.contentType,
             item.expectedSizeBytes,
             item.clientSha256,
@@ -117,8 +125,18 @@ export class PostgresCaseEvidenceAttachmentRepository
             item.updatedAt,
           ],
         );
-        await insertOutboxEvents(client, events);
-        return item;
+        if (inserted.rows[0]) {
+          await insertOutboxEvents(client, events);
+          return mapAttachment(inserted.rows[0]);
+        }
+        const existing = await client.query<AttachmentRow>(
+          `SELECT ${COLUMNS} FROM case_evidence_attachments WHERE id = $1`,
+          [item.id],
+        );
+        if (!existing.rows[0]) {
+          throw new Error("사건 증거 첨부 멱등 레코드를 찾을 수 없습니다.");
+        }
+        return mapAttachment(existing.rows[0]);
       },
     );
   }
@@ -234,7 +252,10 @@ function mapAttachment(row: AttachmentRow): CaseEvidenceAttachmentSnapshot {
     expiresAt: toIsoString(row.expires_at),
     fileName: row.file_name,
     id: row.id,
-    origin: "user_submitted",
+    ...(row.inbound_response_id
+      ? { inboundResponseId: row.inbound_response_id }
+      : {}),
+    origin: row.origin,
     status: row.status,
     updatedAt: toIsoString(row.updated_at),
     uploadObjectKey: row.upload_object_key,

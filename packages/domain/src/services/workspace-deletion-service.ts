@@ -96,24 +96,46 @@ export class WorkspaceDeletionService {
   async cancel(workspaceId: string, requestId: string, subject: string) {
     await this.requireOwner(workspaceId, subject);
     const request = await this.required(workspaceId, requestId);
+    const expectedUpdatedAt = request.snapshot().updatedAt;
     request.cancel(this.dependencies.clock.now());
     await this.requests.save(
       request,
       event(request, "workspace.deletion.cancelled", this.dependencies),
+      expectedUpdatedAt,
     );
     return request.response();
   }
 
   async execute(workspaceId: string, requestId: string, subject: string) {
     await this.requireOwner(workspaceId, subject);
+    return this.executeRequest(workspaceId, requestId, false);
+  }
+
+  async executeSystem(workspaceId: string, requestId: string) {
+    return this.executeRequest(workspaceId, requestId, true);
+  }
+
+  private async executeRequest(
+    workspaceId: string,
+    requestId: string,
+    allowResume: boolean,
+  ) {
     const request = await this.required(workspaceId, requestId);
-    request.start(this.dependencies.clock.now());
-    await this.requests.save(
-      request,
-      event(request, "workspace.deletion.started", this.dependencies, {
-        attempt: request.snapshot().attempts,
-      }),
-    );
+    if (request.snapshot().status === "executing") {
+      if (!allowResume) {
+        throw new DomainConflictError("이미 실행 중인 삭제 요청입니다.");
+      }
+    } else {
+      const expectedUpdatedAt = request.snapshot().updatedAt;
+      request.start(this.dependencies.clock.now());
+      await this.requests.save(
+        request,
+        event(request, "workspace.deletion.started", this.dependencies, {
+          attempt: request.snapshot().attempts,
+        }),
+        expectedUpdatedAt,
+      );
+    }
 
     try {
       const objects = await this.requests.listObjects(workspaceId, requestId);
@@ -155,6 +177,7 @@ export class WorkspaceDeletionService {
         }
       }
 
+      const expectedUpdatedAt = request.snapshot().updatedAt;
       request.complete(this.dependencies.clock.now());
       await this.requests.complete(
         request,
@@ -163,15 +186,18 @@ export class WorkspaceDeletionService {
           retainedObjects: request.snapshot().inventory.retainedObjects,
           retainedWorks: request.snapshot().inventory.retainedWorks,
         }),
+        expectedUpdatedAt,
       );
       return request.response();
     } catch (error) {
+      const expectedUpdatedAt = request.snapshot().updatedAt;
       request.fail(errorMessage(error), this.dependencies.clock.now());
       await this.requests.save(
         request,
         event(request, "workspace.deletion.failed", this.dependencies, {
           attempt: request.snapshot().attempts,
         }),
+        expectedUpdatedAt,
       );
       throw new DomainConflictError(
         "작업공간 삭제 실행에 실패했습니다. 실패 원장을 확인한 뒤 재시도할 수 있습니다.",

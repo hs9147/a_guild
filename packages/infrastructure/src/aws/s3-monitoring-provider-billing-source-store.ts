@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto";
 
 import {
-  DeleteObjectCommand,
   PutObjectCommand,
   S3Client,
 } from "@aws-sdk/client-s3";
@@ -11,6 +10,7 @@ import type {
 } from "@artist-guild/domain";
 
 import { monitoringProviderBillingSourceObjectKey } from "../monitoring/monitoring-provider-billing-source-object-key.js";
+import { deleteS3ObjectVersions } from "./s3-versioned-object-deletion.js";
 
 export interface S3MonitoringProviderBillingSourceStoreOptions {
   client?: S3Client;
@@ -87,14 +87,13 @@ export class S3MonitoringProviderBillingSourceStore
   }
 
   async deleteObject(objectKey: string): Promise<void> {
-    await this.client.send(
-      new DeleteObjectCommand({
-        Bucket: this.bucket,
-        Key: objectKey,
-        ...(this.expectedBucketOwner
-          ? { ExpectedBucketOwner: this.expectedBucketOwner }
-          : {}),
-      }),
-    );
+    await deleteS3ObjectVersions({
+      bucket: this.bucket,
+      client: this.client,
+      ...(this.expectedBucketOwner
+        ? { expectedBucketOwner: this.expectedBucketOwner }
+        : {}),
+      objectKey,
+    });
   }
 }

@@ -5,7 +5,10 @@ import type {
   WorkspaceRole,
   WorkspaceStatus,
 } from "@artist-guild/contracts";
-import type { WorkspaceRepository } from "@artist-guild/domain";
+import {
+  DomainConflictError,
+  type WorkspaceRepository,
+} from "@artist-guild/domain";
 import type { Pool } from "pg";
 
 interface WorkspaceRow {
@@ -122,6 +125,15 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
     return result.rows[0] ? mapMembership(result.rows[0]) : null;
   }
 
+  async deleteMembership(workspaceId: string, subject: string): Promise<boolean> {
+    const result = await this.pool.query(
+      `DELETE FROM workspace_memberships
+       WHERE workspace_id = $1 AND subject = $2 AND role <> 'owner'`,
+      [workspaceId, subject],
+    );
+    return result.rowCount === 1;
+  }
+
   async listBySubject(
     subject: string,
   ): Promise<WorkspaceMembershipView[]> {
@@ -202,6 +214,66 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
         membership.updatedAt,
       ],
     );
+  }
+
+  async transferOwnership(input: {
+    at: string;
+    currentOwnerSubject: string;
+    newOwnerSubject: string;
+    workspaceId: string;
+  }): Promise<{
+    newOwner: WorkspaceMembershipResponse;
+    previousOwner: WorkspaceMembershipResponse;
+  }> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+        [`workspace-owner:${input.workspaceId}`],
+      );
+      const locked = await client.query<MembershipRow>(
+        `SELECT workspace_id, subject, role, created_at, updated_at
+         FROM workspace_memberships
+         WHERE workspace_id = $1 AND subject = ANY($2::text[])
+         ORDER BY subject FOR UPDATE`,
+        [input.workspaceId, [input.currentOwnerSubject, input.newOwnerSubject]],
+      );
+      const current = locked.rows.find(
+        (row) => row.subject === input.currentOwnerSubject,
+      );
+      const next = locked.rows.find(
+        (row) => row.subject === input.newOwnerSubject,
+      );
+      if (!current || current.role !== "owner" || !next || next.role === "owner") {
+        throw new DomainConflictError("소유권 이전 중 멤버십 상태가 변경되었습니다.");
+      }
+      const previousResult = await client.query<MembershipRow>(
+        `UPDATE workspace_memberships SET role = 'admin', updated_at = $4
+         WHERE workspace_id = $1 AND subject = $2 AND role = $3
+         RETURNING workspace_id, subject, role, created_at, updated_at`,
+        [input.workspaceId, input.currentOwnerSubject, "owner", input.at],
+      );
+      const nextResult = await client.query<MembershipRow>(
+        `UPDATE workspace_memberships SET role = 'owner', updated_at = $3
+         WHERE workspace_id = $1 AND subject = $2 AND role <> 'owner'
+         RETURNING workspace_id, subject, role, created_at, updated_at`,
+        [input.workspaceId, input.newOwnerSubject, input.at],
+      );
+      if (previousResult.rowCount !== 1 || nextResult.rowCount !== 1) {
+        throw new DomainConflictError("소유권 이전 중 멤버십 상태가 변경되었습니다.");
+      }
+      await client.query("COMMIT");
+      return {
+        newOwner: mapMembership(nextResult.rows[0]!),
+        previousOwner: mapMembership(previousResult.rows[0]!),
+      };
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   async setDeletionLifecycle(

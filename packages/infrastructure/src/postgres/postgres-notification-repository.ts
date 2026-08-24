@@ -29,6 +29,8 @@ interface WorkspaceRow extends QueryResultRow {
 
 interface PreferenceRow extends QueryResultRow {
   created_at: Date | string;
+  detection_created_email: boolean;
+  detection_created_in_app: boolean;
   email: null | string;
   license_expiry_email: boolean;
   license_expiry_in_app: boolean;
@@ -42,14 +44,16 @@ interface NotificationRow extends QueryResultRow {
   body: string;
   created_at: Date | string;
   dedupe_key: string;
+  detection_id: null | string;
   id: string;
-  license_id: string;
+  license_id: null | string;
   occurred_at: Date | string;
   read_at: Date | null | string;
   recipient_subject: string;
   title: string;
   type: NotificationType;
-  valid_until: Date | string;
+  valid_until: Date | null | string;
+  work_id: null | string;
   workspace_id: string;
 }
 
@@ -71,6 +75,8 @@ interface DeliveryRow extends QueryResultRow {
 
 interface CandidateRow extends QueryResultRow {
   buyer_name: string;
+  detection_created_email: boolean;
+  detection_created_in_app: boolean;
   email: null | string;
   license_expiry_email: boolean;
   license_expiry_in_app: boolean;
@@ -108,12 +114,15 @@ export class PostgresNotificationRepository
       async (client) => {
         await client.query(
           `INSERT INTO notification_preferences (
-             workspace_id, subject, email, license_expiry_in_app,
+             workspace_id, subject, email, detection_created_in_app,
+             detection_created_email, license_expiry_in_app,
              license_expiry_email, license_expiry_lead_days,
              created_at, updated_at
-           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
            ON CONFLICT (workspace_id, subject) DO UPDATE SET
              email = EXCLUDED.email,
+             detection_created_in_app = EXCLUDED.detection_created_in_app,
+             detection_created_email = EXCLUDED.detection_created_email,
              license_expiry_in_app = EXCLUDED.license_expiry_in_app,
              license_expiry_email = EXCLUDED.license_expiry_email,
              license_expiry_lead_days = EXCLUDED.license_expiry_lead_days,
@@ -122,6 +131,8 @@ export class PostgresNotificationRepository
             preference.workspaceId,
             preference.subject,
             preference.email ?? null,
+            preference.detectionCreatedInApp,
+            preference.detectionCreatedEmail,
             preference.licenseExpiryInApp,
             preference.licenseExpiryEmail,
             preference.licenseExpiryLeadDays,
@@ -142,9 +153,12 @@ export class PostgresNotificationRepository
       const inserted = await client.query<NotificationRow>(
         `INSERT INTO notifications (
            id, workspace_id, recipient_subject, type, license_id,
-           title, body, dedupe_key, valid_until, occurred_at,
-           read_at, created_at
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+           detection_id, work_id, title, body, dedupe_key, valid_until,
+           occurred_at, read_at, created_at
+         ) VALUES (
+           $1, $2, $3, $4, $5, $6, $7,
+           $8, $9, $10, $11, $12, $13, $14
+         )
          ON CONFLICT (workspace_id, dedupe_key) DO NOTHING
          RETURNING *`,
         notificationValues(item),
@@ -268,6 +282,10 @@ export class PostgresNotificationRepository
                  AS license_expiry_email,
                COALESCE(preference.license_expiry_lead_days, 14)
                  AS license_expiry_lead_days,
+               COALESCE(preference.detection_created_in_app, true)
+                 AS detection_created_in_app,
+               COALESCE(preference.detection_created_email, false)
+                 AS detection_created_email,
                preference.email
              FROM licenses AS license
              INNER JOIN works AS work
@@ -438,11 +456,13 @@ function notificationValues(item: NotificationResponse): unknown[] {
     item.workspaceId,
     item.recipientSubject,
     item.type,
-    item.licenseId,
+    item.licenseId ?? null,
+    item.detectionId ?? null,
+    item.workId ?? null,
     item.title,
     item.body,
     item.dedupeKey,
-    item.validUntil,
+    item.validUntil ?? null,
     item.occurredAt,
     item.readAt ?? null,
     item.createdAt,
@@ -504,6 +524,8 @@ async function hydrate(
 function mapPreference(row: PreferenceRow): NotificationPreferenceSnapshot {
   return {
     createdAt: toIsoString(row.created_at),
+    detectionCreatedEmail: row.detection_created_email,
+    detectionCreatedInApp: row.detection_created_in_app,
     licenseExpiryEmail: row.license_expiry_email,
     licenseExpiryInApp: row.license_expiry_in_app,
     licenseExpiryLeadDays: row.license_expiry_lead_days,
@@ -520,6 +542,8 @@ function mapCandidate(row: CandidateRow): LicenseExpirationNotificationCandidate
     licenseId: row.license_id,
     licenseRevisionNumber: row.license_revision_number,
     preference: {
+      detectionCreatedEmail: row.detection_created_email,
+      detectionCreatedInApp: row.detection_created_in_app,
       licenseExpiryEmail: row.license_expiry_email,
       licenseExpiryInApp: row.license_expiry_in_app,
       licenseExpiryLeadDays: row.license_expiry_lead_days,
@@ -544,14 +568,16 @@ function mapNotification(
     dedupeKey: row.dedupe_key,
     deliveries,
     id: row.id,
-    licenseId: row.license_id,
     occurredAt: toIsoString(row.occurred_at),
     recipientSubject: row.recipient_subject,
     title: row.title,
     type: row.type,
-    validUntil: toIsoString(row.valid_until),
     workspaceId: row.workspace_id,
+    ...(row.detection_id ? { detectionId: row.detection_id } : {}),
+    ...(row.license_id ? { licenseId: row.license_id } : {}),
     ...(row.read_at ? { readAt: toIsoString(row.read_at) } : {}),
+    ...(row.valid_until ? { validUntil: toIsoString(row.valid_until) } : {}),
+    ...(row.work_id ? { workId: row.work_id } : {}),
   };
 }
 

@@ -15,11 +15,21 @@ export interface WorkspaceRepository {
     workspaceId: string,
     subject: string,
   ): Promise<WorkspaceMembershipResponse | null>;
+  deleteMembership(workspaceId: string, subject: string): Promise<boolean>;
   listBySubject(subject: string): Promise<WorkspaceMembershipView[]>;
   listMemberships(
     workspaceId: string,
   ): Promise<WorkspaceMembershipResponse[]>;
   saveMembership(membership: WorkspaceMembershipResponse): Promise<void>;
+  transferOwnership(input: {
+    at: string;
+    currentOwnerSubject: string;
+    newOwnerSubject: string;
+    workspaceId: string;
+  }): Promise<{
+    newOwner: WorkspaceMembershipResponse;
+    previousOwner: WorkspaceMembershipResponse;
+  }>;
   setDeletionLifecycle(
     workspaceId: string,
     status: WorkspaceStatus,

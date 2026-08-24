@@ -18,6 +18,7 @@ import {
 } from "../model/case-evidence-attachment.js";
 import type { RightsCaseDependencies } from "../model/rights-case.js";
 import type { CaseEvidenceAttachmentRepository } from "../ports/case-evidence-attachment-repository.js";
+import type { ParsedCaseResponseInboundAttachment } from "../ports/case-response-inbound-email-parser.js";
 import type { CaseRepository } from "../ports/case-repository.js";
 import {
   VaultDownloadAuthorizationError,
@@ -36,6 +37,14 @@ export interface CaseEvidenceAttachmentServiceOptions {
 export interface OpenCaseEvidenceAttachmentDownload {
   attachment: CaseEvidenceAttachmentResponse;
   body: AsyncIterable<Uint8Array>;
+}
+
+export interface IngestCaseResponseInboundAttachmentInput
+  extends ParsedCaseResponseInboundAttachment {
+  attachmentId: string;
+  caseId: string;
+  inboundResponseId: string;
+  provider: string;
 }
 
 type AvailableCaseEvidenceAttachmentSnapshot =
@@ -212,6 +221,113 @@ export class CaseEvidenceAttachmentService {
     );
     await this.saveInspectionResult(attachment);
     return attachment.response();
+  }
+
+  async ingestInboundAttachment(
+    workspaceId: string,
+    input: IngestCaseResponseInboundAttachmentInput,
+  ): Promise<CaseEvidenceAttachmentResponse> {
+    const existing = await this.attachments.findById(
+      workspaceId,
+      input.attachmentId,
+    );
+    if (existing) {
+      if (
+        existing.origin !== "provider_inbound" ||
+        existing.inboundResponseId !== input.inboundResponseId ||
+        existing.clientSha256 !== input.sha256 ||
+        existing.expectedSizeBytes !== input.sizeBytes
+      ) {
+        throw new DomainConflictError(
+          "수신 메일 첨부의 멱등 식별자가 다른 파일과 충돌합니다.",
+        );
+      }
+      return existing.status === "pending_upload"
+        ? this.completeUpload(workspaceId, existing.id)
+        : CaseEvidenceAttachment.restore(existing).response();
+    }
+
+    const rightsCase = await this.cases.findById(workspaceId, input.caseId);
+    if (!rightsCase) {
+      throw new DomainNotFoundError("사건을 찾을 수 없습니다.");
+    }
+    if (
+      !Number.isSafeInteger(input.sizeBytes) ||
+      input.sizeBytes < 1 ||
+      input.sizeBytes > this.maxFileSizeBytes ||
+      input.body.byteLength !== input.sizeBytes
+    ) {
+      throw new DomainValidationError(
+        `수신 메일 첨부 크기는 1~${this.maxFileSizeBytes}바이트여야 합니다.`,
+      );
+    }
+    if (!this.objects.storeObject) {
+      throw new DomainConflictError(
+        "수신 메일 첨부를 격리 저장할 수 없는 저장소입니다.",
+      );
+    }
+    const contentType = input.contentType
+      .split(";", 1)[0]
+      ?.trim()
+      .toLowerCase() || "application/octet-stream";
+    const createdAt = this.dependencies.clock.now().toISOString();
+    const expiresAt = new Date(
+      new Date(createdAt).getTime() + this.uploadTtlMs,
+    ).toISOString();
+    const uploadObjectKey = [
+      "case-evidence-quarantine",
+      encodeURIComponent(workspaceId),
+      encodeURIComponent(input.caseId),
+      encodeURIComponent(input.attachmentId),
+    ].join("/");
+    const stored = await this.objects.storeObject({
+      body: input.body,
+      contentType,
+      metadata: {
+        "inbound-response-id": input.inboundResponseId,
+        "provider-id": input.provider,
+      },
+      objectKey: uploadObjectKey,
+    });
+    if (stored.sha256 !== input.sha256 || stored.sizeBytes !== input.sizeBytes) {
+      throw new DomainConflictError(
+        "수신 메일 첨부 격리 저장 결과가 parser 무결성 정보와 일치하지 않습니다.",
+      );
+    }
+    const event = createOutboxEvent(
+      {
+        aggregateId: input.attachmentId,
+        aggregateType: "case_evidence_attachment",
+        occurredAt: createdAt,
+        payload: {
+          caseId: input.caseId,
+          inboundResponseId: input.inboundResponseId,
+        },
+        type: "case.evidence.attachment.created",
+        workspaceId,
+      },
+      this.dependencies,
+    );
+    await this.attachments.createPending(
+      {
+        caseId: input.caseId,
+        clientSha256: input.sha256,
+        contentType,
+        createdAt,
+        createdBySubject: `case-response-provider:${input.provider}`,
+        expectedSizeBytes: input.sizeBytes,
+        expiresAt,
+        fileName: input.fileName,
+        id: input.attachmentId,
+        inboundResponseId: input.inboundResponseId,
+        note: "수신 메일 첨부",
+        origin: "provider_inbound",
+        uploadObjectKey,
+        workspaceId,
+      },
+      [event],
+    );
+    return this.completeUpload(workspaceId, input.attachmentId);
   }
 
   async list(

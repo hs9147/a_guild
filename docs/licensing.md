@@ -115,6 +115,7 @@ stateDiagram-v2
 - 수락 세션 생성·취소·만료와 구매자 수락 증적을 전용 Outbox 이벤트로 감사하고, 완료 시 라이선스 상태와 원자 저장
 - 루트·직전 계약·리비전·작품 연결은 외래 키, 유일 제약과 insert/update trigger로 보호
 - 문서 생성은 `license.document.created`, 검증된 다운로드는 `license.document.downloaded` 감사 이벤트 저장
+- 전자서명 원본·완료 PDF·완료 인증서는 인증된 `read` 요청에서 Object Lock·metadata·전체 SHA-256을 재검증한 뒤 전달하고 `license.signature.artifact.downloaded` 감사 이벤트 저장
 - 조건·기간·도메인은 최초 INSERT 뒤 상태 저장 경로에서 갱신하지 않음
 - 문서 행은 UPDATE trigger로 전체 변경을 거부하고 라이선스 리비전별 하나만 허용
 
@@ -130,5 +131,5 @@ stateDiagram-v2
 
 ## 6. 다음 구현
 
-1. 장기 보존용 최초·완료 PDF 바이트와 공급자 인증서의 WORM 객체 저장
-2. 전자서명 secret manager·키 회전과 실제 공급자별 계약 테스트
+1. 실제 DocuSign sandbox 계정의 Connect·OAuth·메일/서명 UX·완료 인증서 계약 테스트와 관할별 법적 검토
+2. Owner 승인 보존 정책 변경에 따른 법적 보존 기간 연장 의사결정

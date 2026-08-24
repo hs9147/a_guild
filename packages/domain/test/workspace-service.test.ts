@@ -43,6 +43,16 @@ class TestWorkspaceRepository implements WorkspaceRepository {
     );
   }
 
+  async deleteMembership(workspaceId: string, subject: string): Promise<boolean> {
+    const index = this.memberships.findIndex(
+      (membership) =>
+        membership.workspaceId === workspaceId && membership.subject === subject,
+    );
+    if (index < 0) return false;
+    this.memberships.splice(index, 1);
+    return true;
+  }
+
   async listBySubject(subject: string): Promise<WorkspaceMembershipView[]> {
     return this.memberships
       .filter((membership) => membership.subject === subject)
@@ -77,6 +87,27 @@ class TestWorkspaceRepository implements WorkspaceRepository {
       this.memberships[index] = membership;
     }
   }
+
+  async transferOwnership(input: {
+    at: string;
+    currentOwnerSubject: string;
+    newOwnerSubject: string;
+    workspaceId: string;
+  }) {
+    const current = await this.findMembership(
+      input.workspaceId,
+      input.currentOwnerSubject,
+    );
+    const next = await this.findMembership(input.workspaceId, input.newOwnerSubject);
+    if (!current || !next) throw new Error("membership missing");
+    const previousOwner = { ...current, role: "admin" as const, updatedAt: input.at };
+    const newOwner = { ...next, role: "owner" as const, updatedAt: input.at };
+    await this.saveMembership(previousOwner);
+    await this.saveMembership(newOwner);
+    return { newOwner, previousOwner };
+  }
+
+  async setDeletionLifecycle(): Promise<void> {}
 }
 
 const dependencies = {
@@ -177,5 +208,51 @@ describe("WorkspaceService", () => {
         "editor",
       ),
     ).rejects.toBeInstanceOf(DomainForbiddenError);
+  });
+
+  it("transfers the sole owner role and deletes only non-owner memberships", async () => {
+    const repository = new TestWorkspaceRepository();
+    const service = new WorkspaceService(repository, dependencies);
+    const workspace = await service.create({
+      name: "소유권 이전",
+      subject: "owner-subject",
+    });
+    await service.upsertMembership(
+      workspace.id,
+      "owner-subject",
+      "next-owner",
+      "editor",
+    );
+    await expect(service.upsertMembership(
+      workspace.id,
+      "owner-subject",
+      "next-owner",
+      "owner",
+    )).rejects.toBeInstanceOf(DomainForbiddenError);
+
+    const transferred = await service.transferOwnership(
+      workspace.id,
+      "owner-subject",
+      "next-owner",
+      workspace.id,
+    );
+    expect(transferred).toMatchObject({
+      newOwner: { role: "owner", subject: "next-owner" },
+      previousOwner: { role: "admin", subject: "owner-subject" },
+    });
+    await expect(service.removeMembership(
+      workspace.id,
+      "owner-subject",
+      "next-owner",
+    )).rejects.toBeInstanceOf(DomainForbiddenError);
+    await service.removeMembership(
+      workspace.id,
+      "next-owner",
+      "owner-subject",
+    );
+    await expect(repository.findMembership(
+      workspace.id,
+      "owner-subject",
+    )).resolves.toBeNull();
   });
 });

@@ -3,9 +3,13 @@ import type {
   EvidenceManifestIntegrity,
   EvidencePackageResponse,
   EvidencePackageSummaryResponse,
+  EvidenceTimestampProof,
+  EvidenceTimestampCertificateStatusProof,
 } from "@artist-guild/contracts";
+import { createHash } from "node:crypto";
 
 import { DomainValidationError } from "../errors.js";
+import { evidenceTimestampCommitmentSha256 } from "../ports/evidence-timestamp-authority.js";
 
 export type EvidencePackageSnapshot = EvidencePackageResponse;
 
@@ -16,6 +20,7 @@ export interface CreateEvidencePackageSnapshot {
   id: string;
   integrity: EvidenceManifestIntegrity;
   manifest: EvidenceManifest;
+  timestamp?: EvidenceTimestampProof;
   workId: string;
   workspaceId: string;
 }
@@ -99,6 +104,9 @@ export class EvidencePackage {
     const deliveryIds = new Set(
       (input.manifest.deliveries ?? []).map((delivery) => delivery.id),
     );
+    const inboundResponseIds = new Set(
+      (input.manifest.inboundResponses ?? []).map((inbound) => inbound.id),
+    );
     if (
       (input.manifest.inboundResponses ?? []).some(
         (inbound) =>
@@ -108,6 +116,18 @@ export class EvidencePackage {
     ) {
       throw new DomainValidationError(
         "증거 manifest의 수신 응답 연결 정보가 일치하지 않습니다.",
+      );
+    }
+    if (
+      input.manifest.attachments.some(
+        (attachment) =>
+          attachment.origin === "provider_inbound" &&
+          (!attachment.inboundResponseId ||
+            !inboundResponseIds.has(attachment.inboundResponseId)),
+      )
+    ) {
+      throw new DomainValidationError(
+        "증거 manifest의 공급자 수신 첨부 연결 정보가 일치하지 않습니다.",
       );
     }
 
@@ -120,11 +140,7 @@ export class EvidencePackage {
       );
     }
 
-    if (
-      input.integrity.algorithm !== "hmac-sha256" ||
-      !input.integrity.keyId.trim() ||
-      input.integrity.keyId.length > 200
-    ) {
+    if (!input.integrity.keyId.trim() || input.integrity.keyId.length > 200) {
       throw new DomainValidationError(
         "증거 manifest 서명 정보가 올바르지 않습니다.",
       );
@@ -136,10 +152,20 @@ export class EvidencePackage {
       );
     }
 
-    if (!/^[a-f0-9]{64}$/u.test(input.integrity.signature)) {
+    const validSignature =
+      input.integrity.algorithm === "hmac-sha256"
+        ? /^[a-f0-9]{64}$/u.test(input.integrity.signature)
+        : (input.integrity.algorithm === "ed25519" ||
+            input.integrity.algorithm === "ed25519-sha256") &&
+          /^[A-Za-z0-9_-]{86}$/u.test(input.integrity.signature);
+    if (!validSignature) {
       throw new DomainValidationError(
         "증거 manifest 서명이 올바르지 않습니다.",
       );
+    }
+
+    if (input.timestamp) {
+      requireEvidenceTimestampProof(input.integrity, input.timestamp);
     }
 
     return new EvidencePackage(structuredClone(input));
@@ -152,6 +178,152 @@ export class EvidencePackage {
   snapshot(): EvidencePackageSnapshot {
     return structuredClone(this.state);
   }
+}
+
+export function requireEvidenceTimestampProof(
+  integrity: EvidenceManifestIntegrity,
+  proof: EvidenceTimestampProof,
+): void {
+  const request = decodeTimestampBytes(proof.requestBase64, 64 * 1024);
+  const response = decodeTimestampBytes(proof.responseBase64, 1024 * 1024);
+  const valid =
+    request.byteLength > 0 &&
+    request.byteLength <= 64 * 1024 &&
+    response.byteLength > 0 &&
+    response.byteLength <= 1024 * 1024 &&
+    proof.hashAlgorithm === "sha256" &&
+    proof.commitmentSha256 ===
+      evidenceTimestampCommitmentSha256(integrity) &&
+    /^[a-f0-9]{64}$/u.test(proof.requestSha256) &&
+    /^[a-f0-9]{64}$/u.test(proof.responseSha256) &&
+    createHash("sha256").update(request).digest("hex") ===
+      proof.requestSha256 &&
+    createHash("sha256").update(response).digest("hex") ===
+      proof.responseSha256 &&
+    proof.authority.trim().length > 0 &&
+    proof.authority.length <= 100 &&
+    /^\d+(?:\.\d+)+$/u.test(proof.policyOid) &&
+    proof.policyOid.length <= 200 &&
+    /^(?:0x)?[A-Fa-f0-9]{1,40}$/u.test(proof.serialNumber) &&
+    validTimestamp(proof.generatedAt) &&
+    validTimestamp(proof.verifiedAt) &&
+    proof.verifiedAt >= proof.generatedAt;
+  if (!valid) {
+    throw new DomainValidationError(
+      "증거 manifest 독립 타임스탬프 증명이 올바르지 않습니다.",
+    );
+  }
+  if (proof.certificateStatus) {
+    requireTimestampCertificateStatusProof(
+      proof.generatedAt,
+      proof.certificateStatus,
+    );
+  }
+}
+
+function requireTimestampCertificateStatusProof(
+  timestampGeneratedAt: string,
+  proof: EvidenceTimestampCertificateStatusProof,
+): void {
+  const signer = decodeTimestampBytes(
+    proof.signerCertificateBase64,
+    64 * 1024,
+  );
+  const issuer = decodeTimestampBytes(
+    proof.issuerCertificateBase64,
+    64 * 1024,
+  );
+  const commonValid =
+    proof.status === "good" &&
+    validTimestamp(proof.checkedAt) &&
+    Date.parse(proof.checkedAt) + 5 * 60_000 >=
+      Date.parse(timestampGeneratedAt) &&
+    signer.byteLength > 0 &&
+    signer.byteLength <= 64 * 1024 &&
+    issuer.byteLength > 0 &&
+    issuer.byteLength <= 64 * 1024 &&
+    /^[a-f0-9]{64}$/u.test(proof.signerCertificateSha256) &&
+    /^[a-f0-9]{64}$/u.test(proof.issuerCertificateSha256) &&
+    createHash("sha256").update(signer).digest("hex") ===
+      proof.signerCertificateSha256 &&
+    createHash("sha256").update(issuer).digest("hex") ===
+      proof.issuerCertificateSha256;
+  if (!commonValid) return invalidTimestampCertificateStatus();
+
+  if (proof.method === "crl") {
+    let totalBytes = 0;
+    if (proof.crls.length < 1 || proof.crls.length > 20) {
+      return invalidTimestampCertificateStatus();
+    }
+    for (const crl of proof.crls) {
+      const bytes = decodeTimestampBytes(crl.contentBase64, 1024 * 1024);
+      totalBytes += bytes.byteLength;
+      if (
+        bytes.byteLength < 1 ||
+        bytes.byteLength > 1024 * 1024 ||
+        !/^[a-f0-9]{64}$/u.test(crl.sha256) ||
+        createHash("sha256").update(bytes).digest("hex") !== crl.sha256 ||
+        !validTimestamp(crl.thisUpdate) ||
+        !validTimestamp(crl.nextUpdate) ||
+        crl.thisUpdate > proof.checkedAt ||
+        crl.nextUpdate < proof.checkedAt
+      ) {
+        return invalidTimestampCertificateStatus();
+      }
+    }
+    if (totalBytes > 4 * 1024 * 1024) {
+      return invalidTimestampCertificateStatus();
+    }
+    return;
+  }
+
+  const request = decodeTimestampBytes(proof.requestBase64, 64 * 1024);
+  const response = decodeTimestampBytes(proof.responseBase64, 1024 * 1024);
+  const ocspValid =
+    request.byteLength > 0 &&
+    request.byteLength <= 64 * 1024 &&
+    response.byteLength > 0 &&
+    response.byteLength <= 1024 * 1024 &&
+    /^[a-f0-9]{64}$/u.test(proof.requestSha256) &&
+    /^[a-f0-9]{64}$/u.test(proof.responseSha256) &&
+    createHash("sha256").update(request).digest("hex") ===
+      proof.requestSha256 &&
+    createHash("sha256").update(response).digest("hex") ===
+      proof.responseSha256 &&
+    validTimestamp(proof.producedAt) &&
+    Date.parse(proof.producedAt) <= Date.parse(proof.checkedAt) + 5 * 60_000 &&
+    validTimestamp(proof.thisUpdate) &&
+    proof.thisUpdate <= proof.checkedAt &&
+    (!proof.nextUpdate ||
+      (validTimestamp(proof.nextUpdate) &&
+        proof.nextUpdate >= proof.checkedAt)) &&
+    (!proof.archiveCutoff ||
+      (validTimestamp(proof.archiveCutoff) &&
+        proof.archiveCutoff <= proof.producedAt));
+  if (!ocspValid) invalidTimestampCertificateStatus();
+}
+
+function invalidTimestampCertificateStatus(): never {
+  throw new DomainValidationError(
+    "증거 TSA 인증서 상태 증명이 올바르지 않습니다.",
+  );
+}
+
+function decodeTimestampBytes(value: string, maxBytes: number): Uint8Array {
+  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u.test(value)) {
+    return new Uint8Array(maxBytes + 1);
+  }
+  const bytes = Buffer.from(value, "base64");
+  return bytes.byteLength > 0 && bytes.byteLength <= maxBytes
+    ? bytes
+    : new Uint8Array(maxBytes + 1);
+}
+
+function validTimestamp(value: string): boolean {
+  return (
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value) &&
+    !Number.isNaN(Date.parse(value))
+  );
 }
 
 export function summarizeEvidencePackage(

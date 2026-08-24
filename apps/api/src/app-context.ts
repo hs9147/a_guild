@@ -1,19 +1,36 @@
 import {
+  AuditExportService,
+  type AuditExportRepository,
+  type CaseCaptureProcessor,
+  type CaseCaptureRepository,
+  CaseCaptureOperationsService,
+  type CaseCaptureOperationsServiceOptions,
+  type CaseCaptureServiceOptions,
   CaseCaptureService,
   CaseEvidenceAttachmentService,
   CaseResponseService,
   CaseResponseDeliveryService,
   type CaseResponseDeliveryProvider,
+  type CaseResponseDeliveryWebhookVerifier,
+  type CaseResponseInboundEmailParser,
   type CaseEvidenceAttachmentServiceOptions,
   CaseService,
+  CryptographicOperationsService,
+  type CryptographicOperationsQuery,
   EvidencePackageService,
+  EventOperationsService,
+  type EventOperationsServiceOptions,
+  type EventOperationsRepository,
   type EvidenceManifestIntegrityService,
+  type EvidenceTimestampAuthority,
+  type EvidenceArchiveRenderer,
   type EvidencePdfRenderer,
   LicenseDocumentService,
   LicenseAcceptanceService,
   type LicenseAcceptanceSecurity,
   LicenseSignatureEnvelopeService,
   type LicenseSignatureProvider,
+  type LicenseSignatureArtifactStore,
   type LicenseSignatureWebhookVerifier,
   LicenseDetectionReclassificationService,
   type LicensePdfRenderer,
@@ -28,6 +45,10 @@ import {
   MonitoringProviderBillingFetchConfigurationService,
   MonitoringRunQueryService,
   MonitoringService,
+  SubscriptionService,
+  SubjectActivityDisclosureService,
+  type SubjectActivityDisclosureServiceOptions,
+  type SubscriptionProviderWebhookVerifier,
   WorkService,
   WorkspaceService,
   VaultService,
@@ -39,24 +60,35 @@ import {
   type VaultObjectStore,
   type VaultServiceOptions,
   WorkspaceDeletionService,
+  WorkspaceDataExportService,
+  WorkspaceEmailInvitationService,
+  type WorkspaceEmailInvitationProvider,
+  WorkspaceSupportAccessService,
+  WorkspaceRetentionPolicyService,
+  VaultProcessingRequestService,
+  type JobQueue,
   type WorkspaceDeletionServiceOptions,
+  type WorkspaceDataExportRepository,
   type ObjectDeletionStore,
   type WorkspaceDeletionObjectStoreKind,
 } from "@artist-guild/domain";
 import {
   type RepositorySet,
   InMemoryCaseCaptureRepository,
+  InMemoryAuditExportRepository,
   InMemoryCaseEvidenceAttachmentRepository,
   InMemoryCaseResponseRepository,
   InMemoryCaseResponseDeliveryRepository,
   InMemoryCaseRepository,
   InMemoryDetectionRepository,
   InMemoryEvidencePackageRepository,
+  InMemoryEventOperationsRepository,
   InMemoryLicenseRepository,
   InMemoryLicenseAcceptanceSessionRepository,
   InMemoryLicenseTemplateRepository,
   InMemoryLicenseDocumentRepository,
   InMemoryLicenseSignatureEnvelopeRepository,
+  InMemoryLicenseSignatureArtifactStore,
   InMemoryMonitoringAllowlistRepository,
   InMemoryMonitoringProviderBillingRepository,
   InMemoryMonitoringProviderBillingImportRepository,
@@ -65,9 +97,17 @@ import {
   InMemoryMonitoringProviderCallRepository,
   InMemoryMonitoringRunQueryRepository,
   InMemoryNotificationRepository,
+  InMemorySubscriptionRepository,
+  InMemorySubjectActivityDisclosureRepository,
   InMemoryWorkRepository,
   InMemoryWorkspaceRepository,
   InMemoryWorkspaceDeletionRepository,
+  InMemoryWorkspaceDataExportRepository,
+  InMemoryWorkspaceEmailInvitationRepository,
+  InMemoryWorkspaceSupportAccessRepository,
+  InMemoryWorkspaceRetentionPolicyRepository,
+  InMemoryJobQueue,
+  InMemoryCryptographicOperations,
   InMemoryVaultFileRepository,
   InMemoryVaultObjectStore,
   HmacEvidenceManifestIntegrity,
@@ -77,20 +117,32 @@ import {
   RandomIdGenerator,
   SystemClock,
   DisabledCaseResponseDeliveryProvider,
+  DisabledCaseResponseDeliveryWebhookVerifier,
   DisabledLicenseSignatureProvider,
   DisabledLicenseSignatureWebhookVerifier,
+  DisabledSubscriptionWebhookVerifier,
+  StreamingZipEvidenceArchiveRenderer,
+  BoundedRfc822InboundEmailParser,
 } from "@artist-guild/infrastructure";
 
 import type { RequestAuthenticator } from "./auth/oidc-authenticator.js";
 import { WorkspaceAccess } from "./auth/workspace-access.js";
+import { CursorPagination } from "./pagination.js";
+import type { CursorSigningKey } from "./pagination.js";
 
 export interface AppContext {
+  auditExportService: AuditExportService;
   caseCaptureService: CaseCaptureService;
   caseEvidenceAttachmentService: CaseEvidenceAttachmentService;
   caseResponseService: CaseResponseService;
   caseResponseDeliveryService: CaseResponseDeliveryService;
+  caseResponseDeliveryWebhookVerifier: CaseResponseDeliveryWebhookVerifier;
   caseService: CaseService;
+  cursorPagination: CursorPagination;
+  cryptographicOperationsService: CryptographicOperationsService;
   evidencePackageService: EvidencePackageService;
+  eventOperationsService: EventOperationsService;
+  caseCaptureOperationsService: CaseCaptureOperationsService;
   licenseDocumentService: LicenseDocumentService;
   licenseAcceptanceService: LicenseAcceptanceService;
   licenseSignatureEnvelopeService: LicenseSignatureEnvelopeService;
@@ -99,6 +151,9 @@ export interface AppContext {
   licenseService: LicenseService;
   licenseTemplateService: LicenseTemplateService;
   notificationService: NotificationService;
+  subscriptionService: SubscriptionService;
+  subscriptionWebhookVerifier: SubscriptionProviderWebhookVerifier;
+  subjectActivityDisclosureService: SubjectActivityDisclosureService;
   monitoringAllowlistReclassificationService: MonitoringAllowlistReclassificationService;
   monitoringAllowlistService: MonitoringAllowlistService;
   monitoringProviderBillingService: MonitoringProviderBillingService;
@@ -108,21 +163,46 @@ export interface AppContext {
   monitoringService: MonitoringService;
   workspaceAccess: WorkspaceAccess;
   workspaceDeletionService: WorkspaceDeletionService;
+  workspaceDataExportService: WorkspaceDataExportService;
+  workspaceEmailInvitationService: WorkspaceEmailInvitationService;
+  workspaceSupportAccessService: WorkspaceSupportAccessService;
+  workspaceRetentionPolicyService: WorkspaceRetentionPolicyService;
   workspaceService: WorkspaceService;
   workService: WorkService;
   vaultService: VaultService;
+  vaultProcessingRequestService: VaultProcessingRequestService;
 }
 
 export interface AppContextOptions {
+  auditExportRepository?: AuditExportRepository;
   authenticator?: RequestAuthenticator;
   caseEvidenceObjectStore?: VaultObjectStore;
   caseEvidenceOptions?: CaseEvidenceAttachmentServiceOptions;
+  caseCaptureDownloadObjectStore?: VaultObjectStore;
+  caseCaptureDownloadTtlMs?: number;
+  caseCaptureProcessor?: CaseCaptureProcessor;
+  caseCaptureRepository?: CaseCaptureRepository;
+  caseCaptureServiceOptions?: CaseCaptureServiceOptions;
+  caseCaptureOperationsOptions?: CaseCaptureOperationsServiceOptions;
   caseResponseDeliveryProvider?: CaseResponseDeliveryProvider;
+  caseResponseDeliveryWebhookVerifier?: CaseResponseDeliveryWebhookVerifier;
+  caseResponseInboundEmailParser?: CaseResponseInboundEmailParser;
+  cursorSigningSecret?: string;
+  cursorSigningKeys?: CursorSigningKey[];
+  cursorMaximumClockSkewMs?: number;
+  cursorTtlMs?: number;
+  cryptographicOperations?: CryptographicOperationsQuery;
   evidenceIntegrity?: EvidenceManifestIntegrityService;
+  evidenceTimestampAuthority?: EvidenceTimestampAuthority;
+  evidenceArchiveRenderer?: EvidenceArchiveRenderer;
+  jobQueue?: JobQueue;
   evidencePdfRenderer?: EvidencePdfRenderer;
+  eventOperationsRepository?: EventOperationsRepository;
+  eventOperationsOptions?: EventOperationsServiceOptions;
   licensePdfRenderer?: LicensePdfRenderer;
   licenseAcceptanceSecurity?: LicenseAcceptanceSecurity;
   licenseSignatureProvider?: LicenseSignatureProvider;
+  licenseSignatureArtifactStore?: LicenseSignatureArtifactStore;
   licenseSignatureWebhookVerifier?: LicenseSignatureWebhookVerifier;
   monitoringRunQueryRepository?: MonitoringRunQueryRepository;
   monitoringProviderBillingImportRepository?:
@@ -131,12 +211,18 @@ export interface AppContextOptions {
   monitoringProviderCallRepository?: MonitoringProviderCallRepository;
   notificationRepository?: NotificationRepository;
   repositories?: RepositorySet;
+  subscriptionWebhookVerifier?: SubscriptionProviderWebhookVerifier;
+  subjectActivityDisclosureOptions?: SubjectActivityDisclosureServiceOptions;
   vaultObjectStore?: VaultObjectStore;
+  vaultPublicObjectStore?: VaultObjectStore;
   vaultOptions?: VaultServiceOptions;
   workspaceDeletionObjectStores?: Partial<
     Record<WorkspaceDeletionObjectStoreKind, ObjectDeletionStore>
   >;
   workspaceDeletionOptions?: WorkspaceDeletionServiceOptions;
+  workspaceDataExportRepository?: WorkspaceDataExportRepository;
+  workspaceEmailInvitationAcceptanceBaseUrl?: string;
+  workspaceEmailInvitationProvider?: WorkspaceEmailInvitationProvider;
 }
 
 export function createAppContext(
@@ -144,8 +230,18 @@ export function createAppContext(
 ): AppContext {
   const inMemoryWorkspaces = new InMemoryWorkspaceRepository();
   const inMemoryLicenses = new InMemoryLicenseRepository();
+  const inMemoryWorks = new InMemoryWorkRepository();
+  const inMemoryVaultFiles = new InMemoryVaultFileRepository();
+  const inMemoryMonitoringRuns = new InMemoryMonitoringRunQueryRepository();
+  const inMemoryLicenseAcceptances =
+    new InMemoryLicenseAcceptanceSessionRepository(inMemoryLicenses);
+  const inMemoryLicenseSignatures =
+    new InMemoryLicenseSignatureEnvelopeRepository(inMemoryLicenses);
   const repositories = options.repositories ?? {
-    caseCaptures: new InMemoryCaseCaptureRepository(),
+    auditExports:
+      options.auditExportRepository ?? new InMemoryAuditExportRepository(),
+    caseCaptures:
+      options.caseCaptureRepository ?? new InMemoryCaseCaptureRepository(),
     caseEvidenceAttachments:
       new InMemoryCaseEvidenceAttachmentRepository(),
     caseResponses: new InMemoryCaseResponseRepository(),
@@ -154,12 +250,13 @@ export function createAppContext(
     cases: new InMemoryCaseRepository(),
     detections: new InMemoryDetectionRepository(),
     evidencePackages: new InMemoryEvidencePackageRepository(),
-    licenseAcceptanceSessions:
-      new InMemoryLicenseAcceptanceSessionRepository(inMemoryLicenses),
+    eventOperations:
+      options.eventOperationsRepository ??
+      new InMemoryEventOperationsRepository(),
+    licenseAcceptanceSessions: inMemoryLicenseAcceptances,
     licenseDocuments: new InMemoryLicenseDocumentRepository(),
     licenses: inMemoryLicenses,
-    licenseSignatureEnvelopes:
-      new InMemoryLicenseSignatureEnvelopeRepository(inMemoryLicenses),
+    licenseSignatureEnvelopes: inMemoryLicenseSignatures,
     licenseTemplates: new InMemoryLicenseTemplateRepository(),
     monitoringAllowlist:
       new InMemoryMonitoringAllowlistRepository(),
@@ -176,14 +273,34 @@ export function createAppContext(
     monitoringProviderCalls:
       options.monitoringProviderCallRepository ??
       new InMemoryMonitoringProviderCallRepository(),
-    monitoringRuns: new InMemoryMonitoringRunQueryRepository(),
+    monitoringRuns: inMemoryMonitoringRuns,
     notifications: new InMemoryNotificationRepository(),
-    works: new InMemoryWorkRepository(),
+    works: inMemoryWorks,
     workspaces: inMemoryWorkspaces,
     workspaceDeletions: new InMemoryWorkspaceDeletionRepository(
       inMemoryWorkspaces,
     ),
-    vaultFiles: new InMemoryVaultFileRepository(),
+    workspaceDataExports:
+      options.workspaceDataExportRepository ??
+      new InMemoryWorkspaceDataExportRepository(),
+    workspaceEmailInvitations: new InMemoryWorkspaceEmailInvitationRepository(
+      inMemoryWorkspaces,
+    ),
+    workspaceSupportAccess: new InMemoryWorkspaceSupportAccessRepository(),
+    workspaceRetentionPolicies: new InMemoryWorkspaceRetentionPolicyRepository(),
+    vaultFiles: inMemoryVaultFiles,
+    subscriptions: new InMemorySubscriptionRepository(
+      inMemoryWorks,
+      inMemoryVaultFiles,
+      inMemoryMonitoringRuns,
+    ),
+    subjectActivityDisclosures:
+      new InMemorySubjectActivityDisclosureRepository(
+        inMemoryWorks,
+        inMemoryLicenses,
+        inMemoryLicenseAcceptances,
+        inMemoryLicenseSignatures,
+      ),
   };
   const dependencies = {
     clock: new SystemClock(),
@@ -194,6 +311,74 @@ export function createAppContext(
     repositories.workspaces,
     dependencies,
   );
+  const subscriptionService = new SubscriptionService(
+    repositories.subscriptions,
+    dependencies,
+  );
+  const subjectActivityDisclosureService =
+    new SubjectActivityDisclosureService(
+      repositories.subjectActivityDisclosures,
+      workspaceService,
+      dependencies,
+      options.subjectActivityDisclosureOptions,
+    );
+
+  const auditExportService = new AuditExportService(
+    repositories.auditExports,
+    workspaceService,
+    dependencies,
+  );
+  const workspaceDataExportService = new WorkspaceDataExportService(
+    repositories.workspaceDataExports,
+    workspaceService,
+    dependencies,
+  );
+  const workspaceEmailInvitationService = new WorkspaceEmailInvitationService(
+    repositories.workspaceEmailInvitations,
+    repositories.workspaces,
+    workspaceService,
+    dependencies,
+    {
+      ...(options.workspaceEmailInvitationAcceptanceBaseUrl
+        ? {
+            acceptanceBaseUrl:
+              options.workspaceEmailInvitationAcceptanceBaseUrl,
+          }
+        : {}),
+      ...(options.workspaceEmailInvitationProvider
+        ? { provider: options.workspaceEmailInvitationProvider }
+        : {}),
+    },
+  );
+  const workspaceSupportAccessService = new WorkspaceSupportAccessService(
+    repositories.workspaceSupportAccess,
+    repositories.workspaces,
+    workspaceService,
+    dependencies,
+  );
+  const workspaceRetentionPolicyService = new WorkspaceRetentionPolicyService(
+    repositories.workspaceRetentionPolicies,
+    workspaceService,
+    dependencies,
+  );
+  const eventOperationsService = new EventOperationsService(
+    repositories.eventOperations,
+    workspaceService,
+    dependencies,
+    options.eventOperationsOptions,
+  );
+  const cryptographicOperationsService = new CryptographicOperationsService(
+    options.cryptographicOperations ??
+      new InMemoryCryptographicOperations(),
+    workspaceService,
+  );
+  const caseCaptureOperationsService = new CaseCaptureOperationsService(
+    repositories.caseCaptures,
+    undefined,
+    workspaceService,
+    dependencies,
+    options.caseCaptureOperationsOptions,
+  );
   const vaultObjectStore =
     options.vaultObjectStore ?? new InMemoryVaultObjectStore();
   const caseEvidenceObjectStore =
@@ -202,6 +387,7 @@ export function createAppContext(
       uploadUrlPrefix: "/v1/case-evidence/uploads",
     });
   const memoryMode = options.repositories === undefined;
+  const jobQueue = options.jobQueue ?? (memoryMode ? new InMemoryJobQueue() : undefined);
   const defaultCaseEvidenceDeletionStore = asDeletionStore(
     caseEvidenceObjectStore,
   );
@@ -255,21 +441,40 @@ export function createAppContext(
   const licenseSignatureProvider =
     options.licenseSignatureProvider ??
     new DisabledLicenseSignatureProvider();
+  const caseEvidenceAttachmentService =
+    new CaseEvidenceAttachmentService(
+      repositories.cases,
+      repositories.caseEvidenceAttachments,
+      caseEvidenceObjectStore,
+      dependencies,
+      options.caseEvidenceOptions,
+    );
 
   return {
+    auditExportService,
+    caseCaptureOperationsService,
+    cryptographicOperationsService,
+    eventOperationsService,
+    workspaceDataExportService,
+    workspaceEmailInvitationService,
+    workspaceSupportAccessService,
+    workspaceRetentionPolicyService,
     caseCaptureService: new CaseCaptureService(
       repositories.cases,
       repositories.caseCaptures,
       dependencies,
+      options.caseCaptureProcessor,
+      options.caseCaptureDownloadObjectStore
+        ? {
+            objects: options.caseCaptureDownloadObjectStore,
+            ...(options.caseCaptureDownloadTtlMs !== undefined
+              ? { downloadTtlMs: options.caseCaptureDownloadTtlMs }
+              : {}),
+          }
+        : undefined,
+      options.caseCaptureServiceOptions,
     ),
-    caseEvidenceAttachmentService:
-      new CaseEvidenceAttachmentService(
-        repositories.cases,
-        repositories.caseEvidenceAttachments,
-        caseEvidenceObjectStore,
-        dependencies,
-        options.caseEvidenceOptions,
-      ),
+    caseEvidenceAttachmentService,
     caseResponseService: new CaseResponseService(
       repositories.cases,
       repositories.caseResponses,
@@ -282,6 +487,29 @@ export function createAppContext(
       options.caseResponseDeliveryProvider ??
         new DisabledCaseResponseDeliveryProvider(),
       dependencies,
+      {
+        attachments: caseEvidenceAttachmentService,
+        emailParser:
+          options.caseResponseInboundEmailParser ??
+          new BoundedRfc822InboundEmailParser({
+            maxDecodedAttachmentBytes:
+              caseEvidenceAttachmentService.maxFileSizeBytes,
+          }),
+        originalMessageObjects: caseEvidenceObjectStore,
+      },
+    ),
+    caseResponseDeliveryWebhookVerifier:
+      options.caseResponseDeliveryWebhookVerifier ??
+      new DisabledCaseResponseDeliveryWebhookVerifier(),
+    cursorPagination: new CursorPagination(
+      options.cursorSigningKeys ?? options.cursorSigningSecret ??
+        "development-only-cursor-signing-secret-change-me",
+      {
+        ...(options.cursorMaximumClockSkewMs !== undefined
+          ? { maximumClockSkewMs: options.cursorMaximumClockSkewMs }
+          : {}),
+        ...(options.cursorTtlMs !== undefined ? { ttlMs: options.cursorTtlMs } : {}),
+      },
     ),
     caseService: new CaseService(
       repositories.works,
@@ -303,6 +531,17 @@ export function createAppContext(
       evidenceIntegrity,
       options.evidencePdfRenderer ?? new PdfLibEvidenceRenderer(),
       dependencies,
+      {
+        archiveRenderer:
+          options.evidenceArchiveRenderer ??
+          new StreamingZipEvidenceArchiveRenderer(),
+        ...(options.caseCaptureDownloadObjectStore
+          ? { caseCaptureObjects: options.caseCaptureDownloadObjectStore }
+          : {}),
+        caseEvidenceObjects: caseEvidenceObjectStore,
+        vaultObjects: vaultObjectStore,
+      },
+      options.evidenceTimestampAuthority,
     ),
     licenseDocumentService,
     licenseAcceptanceService: new LicenseAcceptanceService(
@@ -318,6 +557,8 @@ export function createAppContext(
       repositories.licenses,
       licenseDocumentService,
       licenseSignatureProvider,
+      options.licenseSignatureArtifactStore ??
+        new InMemoryLicenseSignatureArtifactStore(),
       dependencies,
     ),
     licenseSignatureWebhookVerifier:
@@ -375,9 +616,15 @@ export function createAppContext(
       dependencies,
       repositories.licenses,
     ),
+    subscriptionService,
+    subjectActivityDisclosureService,
+    subscriptionWebhookVerifier:
+      options.subscriptionWebhookVerifier ??
+      new DisabledSubscriptionWebhookVerifier(),
     workspaceAccess: new WorkspaceAccess(
       workspaceService,
       options.authenticator,
+      workspaceSupportAccessService,
     ),
     workspaceDeletionService: new WorkspaceDeletionService(
       repositories.workspaces,
@@ -387,13 +634,27 @@ export function createAppContext(
       options.workspaceDeletionOptions,
     ),
     workspaceService,
-    workService: new WorkService(repositories.works, dependencies),
+    workService: new WorkService(
+      repositories.works,
+      dependencies,
+      subscriptionService,
+    ),
     vaultService: new VaultService(
       repositories.works,
       repositories.vaultFiles,
       vaultObjectStore,
       dependencies,
-      options.vaultOptions,
+      {
+        ...options.vaultOptions,
+        ...(options.vaultPublicObjectStore
+          ? { publicDerivativeStore: options.vaultPublicObjectStore }
+          : {}),
+      },
+    ),
+    vaultProcessingRequestService: new VaultProcessingRequestService(
+      repositories.vaultFiles,
+      jobQueue,
+      dependencies,
     ),
   };
 }

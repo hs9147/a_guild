@@ -1,6 +1,8 @@
 import type {
   CreateWorkRequest,
   UpdateWorkMetadataRequest,
+  WorkAiDisclosureInput,
+  WorkAiDisclosureResponse,
   WorkResponse,
   WorkStatus,
 } from "@artist-guild/contracts";
@@ -74,11 +76,24 @@ export class Work {
     const publicationUrls = normalizePublicationUrls(
       command.publicationUrls ?? [],
     );
+    const aiDisclosure = normalizeAiDisclosure(
+      command.aiDisclosure ?? { classification: "not_declared" },
+      createdBySubject,
+      now,
+    );
+    const monitoring = normalizeMonitoringConfiguration(
+      command.monitoring ?? { enabled: true, intervalMinutes: 24 * 60 },
+    );
     const state: WorkResponse = {
+      aiDisclosure,
       createdAt: now,
       createdBySubject,
       currentRevisionNumber: 1,
       id: dependencies.ids.next(),
+      monitoringConfigurationChangedAt: now,
+      monitoringConfigurationChangedBySubject: createdBySubject,
+      monitoringEnabled: monitoring.enabled,
+      monitoringIntervalMinutes: monitoring.intervalMinutes,
       publicationUrls,
       revisions: [],
       status: "draft",
@@ -98,7 +113,23 @@ export class Work {
   }
 
   static restore(snapshot: WorkResponse): Work {
-    return new Work(structuredClone(snapshot));
+    const restored = structuredClone(snapshot);
+    restored.monitoringEnabled ??= true;
+    restored.monitoringIntervalMinutes ??= 24 * 60;
+    restored.monitoringConfigurationChangedAt ??= restored.createdAt;
+    restored.monitoringConfigurationChangedBySubject ??=
+      restored.createdBySubject ?? "legacy-migration";
+    restored.aiDisclosure ??= normalizeAiDisclosure(
+      { classification: "not_declared" },
+      restored.createdBySubject,
+      restored.createdAt,
+    );
+    restored.revisions = restored.revisions.map((revision) => ({
+      ...revision,
+      aiDisclosure:
+        revision.aiDisclosure ?? structuredClone(restored.aiDisclosure),
+    }));
+    return new Work(restored);
   }
 
   activate(clock: Clock): void {
@@ -107,6 +138,31 @@ export class Work {
 
   archive(clock: Clock): void {
     this.transitionTo("archived", clock);
+  }
+
+  configureMonitoring(
+    input: { enabled: boolean; intervalMinutes: number },
+    changedBySubject: string,
+    clock: Clock,
+  ): boolean {
+    const normalized = normalizeMonitoringConfiguration(input);
+    if (
+      this.state.monitoringEnabled === normalized.enabled &&
+      this.state.monitoringIntervalMinutes === normalized.intervalMinutes
+    ) {
+      return false;
+    }
+    const now = clock.now().toISOString();
+    this.state.monitoringEnabled = normalized.enabled;
+    this.state.monitoringIntervalMinutes = normalized.intervalMinutes;
+    this.state.monitoringConfigurationChangedAt = now;
+    this.state.monitoringConfigurationChangedBySubject = requiredText(
+      changedBySubject,
+      "모니터링 설정 변경 주체",
+      500,
+    );
+    this.state.updatedAt = now;
+    return true;
   }
 
   reviseMetadata(
@@ -141,11 +197,19 @@ export class Work {
     if (input.publicationUrls !== undefined) {
       next.publicationUrls = normalizePublicationUrls(input.publicationUrls);
     }
+    if (input.aiDisclosure !== undefined) {
+      next.aiDisclosure = normalizeAiDisclosure(
+        input.aiDisclosure,
+        requiredText(changedBySubject, "작품 변경 주체", 500),
+        now,
+      );
+    }
     validateChronology(next.authoredAt, next.firstPublishedAt);
     if (sameMetadata(this.state, next)) return false;
 
     this.state.title = next.title;
     this.state.publicationUrls = next.publicationUrls;
+    this.state.aiDisclosure = next.aiDisclosure;
     copyOptional(next, this.state, "description");
     copyOptional(next, this.state, "authoredAt");
     copyOptional(next, this.state, "firstPublishedAt");
@@ -193,6 +257,25 @@ function normalizeOptionalText(value: string | undefined): string | undefined {
   return normalized && normalized.length > 0 ? normalized : undefined;
 }
 
+function normalizeMonitoringConfiguration(input: {
+  enabled: boolean;
+  intervalMinutes: number;
+}): { enabled: boolean; intervalMinutes: number } {
+  if (
+    !Number.isSafeInteger(input.intervalMinutes) ||
+    input.intervalMinutes < 60 ||
+    input.intervalMinutes > 30 * 24 * 60
+  ) {
+    throw new DomainValidationError(
+      "모니터링 주기는 60~43200분 정수여야 합니다.",
+    );
+  }
+  return {
+    enabled: input.enabled,
+    intervalMinutes: input.intervalMinutes,
+  };
+}
+
 function metadataRevision(
   work: WorkResponse,
   revisionNumber: number,
@@ -200,6 +283,7 @@ function metadataRevision(
   changedAt: string,
 ): WorkResponse["revisions"][number] {
   return {
+    aiDisclosure: structuredClone(work.aiDisclosure),
     changedAt,
     changedBySubject,
     publicationUrls: [...work.publicationUrls],
@@ -284,6 +368,7 @@ function requiredText(value: string, field: string, maximum: number): string {
 
 function sameMetadata(left: WorkResponse, right: WorkResponse): boolean {
   return (
+    JSON.stringify(left.aiDisclosure) === JSON.stringify(right.aiDisclosure) &&
     left.title === right.title &&
     left.description === right.description &&
     left.authoredAt === right.authoredAt &&
@@ -293,6 +378,41 @@ function sameMetadata(left: WorkResponse, right: WorkResponse): boolean {
       (url, index) => url === right.publicationUrls[index],
     )
   );
+}
+
+function normalizeAiDisclosure(
+  input: WorkAiDisclosureInput,
+  declaredBySubject: string,
+  declaredAt: string,
+): WorkAiDisclosureResponse {
+  const allowed = new Set([
+    "ai_assisted",
+    "ai_generated",
+    "human",
+    "mixed",
+    "not_declared",
+  ]);
+  if (!allowed.has(input.classification)) {
+    throw new DomainValidationError("AI 관련 자기신고 구분이 올바르지 않습니다.");
+  }
+  const tools = (input.tools ?? []).map((value) =>
+    requiredText(value, "AI 사용 도구", 100),
+  );
+  if (tools.length > 20) {
+    throw new DomainValidationError("AI 사용 도구는 최대 20개까지 입력할 수 있습니다.");
+  }
+  const uniqueTools = [...new Set(tools)];
+  const processNote = normalizeOptionalText(input.processNote ?? undefined);
+  if (processNote && processNote.length > 2_000) {
+    throw new DomainValidationError("AI 작업 과정 설명은 2,000자 이하여야 합니다.");
+  }
+  return {
+    classification: input.classification,
+    declaredAt,
+    declaredBySubject,
+    tools: uniqueTools,
+    ...(processNote ? { processNote } : {}),
+  };
 }
 
 function copyOptional(

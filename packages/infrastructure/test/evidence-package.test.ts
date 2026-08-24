@@ -1,5 +1,11 @@
 import { access, mkdir, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import {
+  createPublicKey,
+  generateKeyPairSync,
+  sign as signPayload,
+  verify as verifySignature,
+} from "node:crypto";
 
 import type {
   EvidenceManifest,
@@ -7,9 +13,15 @@ import type {
 } from "@artist-guild/contracts";
 import { PDFDocument } from "pdf-lib";
 import { describe, expect, it } from "vitest";
+import { canonicalizeEvidenceManifest } from "@artist-guild/domain";
 
 import {
+  AwsKmsEd25519EvidenceManifestIntegrity,
+  type AwsKmsEd25519Operations,
+  Ed25519EvidenceManifestIntegrity,
+  EvidenceManifestIntegrityKeyRing,
   HmacEvidenceManifestIntegrity,
+  InMemoryCryptographicOperations,
   PdfLibEvidenceRenderer,
 } from "../src/index.js";
 
@@ -20,13 +32,182 @@ const fontPath = await firstAvailable([
 ]);
 
 describe("evidence package infrastructure", () => {
-  it("seals canonical manifests and detects any changed record", () => {
+  it("seals large manifests with a KMS-held Ed25519 key and a domain-separated digest", async () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const legacyKeyPair = generateKeyPairSync("ed25519");
+    const signedMessages: Uint8Array[] = [];
+    const operations: AwsKmsEd25519Operations = {
+      async getPublicKey() {
+        return {
+          keySpec: "ECC_NIST_EDWARDS25519",
+          keyUsage: "SIGN_VERIFY",
+          publicKey: publicKey.export({ format: "der", type: "spki" }),
+          signingAlgorithms: ["ED25519_SHA_512"],
+        };
+      },
+      async sign(_keyId, message) {
+        signedMessages.push(Uint8Array.from(message));
+        return {
+          signature: signPayload(null, message, privateKey),
+          signingAlgorithm: "ED25519_SHA_512",
+        };
+      },
+    };
+    const observed = new InMemoryCryptographicOperations({
+      configured: { kms: true },
+    });
+    const integrity =
+      await AwsKmsEd25519EvidenceManifestIntegrity.create(
+        "arn:aws:kms:ap-northeast-2:123456789012:key/test",
+        {
+          keyId: "evidence-kms-v1",
+          legacyDirectVerificationPublicKeys: {
+            "legacy-direct-v1": legacyKeyPair.publicKey.export({
+              format: "pem",
+              type: "spki",
+            }),
+          },
+          observer: observed,
+          operations,
+        },
+      );
+    const manifest = evidenceManifest();
+    manifest.work.description = "긴 증거 설명".repeat(2_000);
+    const sealed = await integrity.seal(manifest);
+    const verificationKey = integrity.verificationKey(sealed.keyId);
+
+    expect(canonicalizeEvidenceManifest(manifest).byteLength).toBeGreaterThan(
+      4_096,
+    );
+    expect(signedMessages).toHaveLength(1);
+    expect(signedMessages[0]!.byteLength).toBeLessThan(4_096);
+    expect(new TextDecoder().decode(signedMessages[0])).toBe(
+      `artist-guild:evidence-manifest:v1:sha256:${sealed.manifestSha256}`,
+    );
+    expect(sealed).toMatchObject({
+      algorithm: "ed25519-sha256",
+      keyId: "evidence-kms-v1",
+      signature: expect.stringMatching(/^[A-Za-z0-9_-]{86}$/u),
+    });
+    expect(verificationKey).toMatchObject({
+      algorithm: "ed25519-sha256",
+      keyId: "evidence-kms-v1",
+      publicKeyJwk: { crv: "Ed25519", kty: "OKP" },
+    });
+    expect(integrity.verify(manifest, sealed)).toBe(true);
+    const legacySignature = signPayload(
+      null,
+      canonicalizeEvidenceManifest(manifest),
+      legacyKeyPair.privateKey,
+    ).toString("base64url");
+    expect(
+      integrity.verify(manifest, {
+        algorithm: "ed25519",
+        keyId: "legacy-direct-v1",
+        manifestSha256: sealed.manifestSha256,
+        signature: legacySignature,
+      }),
+    ).toBe(true);
+    expect(integrity.verificationKey("legacy-direct-v1")).toMatchObject({
+      algorithm: "ed25519",
+    });
+    const tampered = structuredClone(manifest);
+    tampered.work.title = "변조됨";
+    expect(integrity.verify(tampered, sealed)).toBe(false);
+    expect(observed.status().services.kms.counts).toEqual({
+      attempted: 2,
+      failed: 0,
+      succeeded: 2,
+    });
+  });
+
+  it("rejects a KMS key that cannot produce standard Ed25519 RAW signatures", async () => {
+    const { publicKey } = generateKeyPairSync("ed25519");
+    await expect(
+      AwsKmsEd25519EvidenceManifestIntegrity.create("wrong-kms-key", {
+        operations: {
+          async getPublicKey() {
+            return {
+              keySpec: "ECC_NIST_P256",
+              keyUsage: "SIGN_VERIFY",
+              publicKey: publicKey.export({ format: "der", type: "spki" }),
+              signingAlgorithms: ["ECDSA_SHA_256"],
+            };
+          },
+          async sign() {
+            throw new Error("호출되면 안 됩니다.");
+          },
+        },
+      }),
+    ).rejects.toThrow(/ECC_NIST_EDWARDS25519/u);
+  });
+
+  it("seals manifests with Ed25519 and exposes an independently usable public JWK", async () => {
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const integrity = new Ed25519EvidenceManifestIntegrity(
+      privateKey.export({ format: "pem", type: "pkcs8" }),
+      { keyId: "evidence-public-v1" },
+    );
+    const manifest = evidenceManifest();
+    const sealed = await integrity.seal(manifest);
+    const verificationKey = integrity.verificationKey(sealed.keyId);
+
+    expect(sealed).toMatchObject({
+      algorithm: "ed25519",
+      keyId: "evidence-public-v1",
+      signature: expect.stringMatching(/^[A-Za-z0-9_-]{86}$/u),
+    });
+    expect(verificationKey).toMatchObject({
+      algorithm: "ed25519",
+      keyId: "evidence-public-v1",
+      publicKeyJwk: { crv: "Ed25519", kty: "OKP" },
+    });
+    const publicKey = createPublicKey({
+      format: "jwk",
+      key: verificationKey!.publicKeyJwk,
+    });
+    expect(
+      verifySignature(
+        null,
+        canonicalizeEvidenceManifest(manifest),
+        publicKey,
+        Buffer.from(sealed.signature, "base64url"),
+      ),
+    ).toBe(true);
+
+    const tampered = structuredClone(manifest);
+    tampered.work.title = "변조됨";
+    expect(integrity.verify(tampered, sealed)).toBe(false);
+  });
+
+  it("keeps legacy HMAC packages verifiable after Ed25519 becomes active", async () => {
+    const hmac = new HmacEvidenceManifestIntegrity("h".repeat(32), {
+      keyId: "legacy-hmac-v1",
+    });
+    const { privateKey } = generateKeyPairSync("ed25519");
+    const ed25519 = new Ed25519EvidenceManifestIntegrity(
+      privateKey.export({ format: "pem", type: "pkcs8" }),
+      { keyId: "active-ed25519-v1" },
+    );
+    const keyRing = new EvidenceManifestIntegrityKeyRing(ed25519, [hmac]);
+    const manifest = evidenceManifest();
+    const legacy = await hmac.seal(manifest);
+    const current = await keyRing.seal(manifest);
+
+    expect(keyRing.verify(manifest, legacy)).toBe(true);
+    expect(keyRing.verify(manifest, current)).toBe(true);
+    expect(current.algorithm).toBe("ed25519");
+    expect(keyRing.verificationKey("legacy-hmac-v1")).toBeNull();
+    expect(keyRing.verificationKey("active-ed25519-v1")).not.toBeNull();
+  });
+
+  it("seals canonical manifests and detects any changed record", async () => {
     const integrity = new HmacEvidenceManifestIntegrity(
       "0123456789abcdef0123456789abcdef",
       { keyId: "test-key-v1" },
     );
     const manifest = evidenceManifest();
-    const sealed = integrity.seal(manifest);
+    const sealed = await integrity.seal(manifest);
     const reordered = {
       ...structuredClone(manifest),
       work: {
@@ -47,7 +228,7 @@ describe("evidence package infrastructure", () => {
     expect(
       integrity.verify(manifest, { ...sealed, keyId: "old-key" }),
     ).toBe(false);
-    const oldIntegrity = new HmacEvidenceManifestIntegrity(
+    const oldIntegrity = await new HmacEvidenceManifestIntegrity(
       "old-key-0123456789abcdef0123456789abcdef",
       { keyId: "old-key" },
     ).seal(manifest);
@@ -64,12 +245,12 @@ describe("evidence package infrastructure", () => {
     expect(rotated.verify(manifest, oldIntegrity)).toBe(true);
   });
 
-  it("keeps signatures stable when JSON storage omits undefined object fields", () => {
+  it("keeps signatures stable when JSON storage omits undefined object fields", async () => {
     const integrity = new HmacEvidenceManifestIntegrity("s".repeat(32));
     const manifest = evidenceManifest();
     manifest.work.description = undefined;
 
-    const sealed = integrity.seal(manifest);
+    const sealed = await integrity.seal(manifest);
     const stored = JSON.parse(JSON.stringify(manifest)) as EvidenceManifest;
 
     expect(integrity.verify(stored, sealed)).toBe(true);
@@ -97,7 +278,7 @@ describe("evidence package infrastructure", () => {
         type: index === 0 ? "created" : "status_changed",
         ...(index > 0 ? { fromStatus: "new" as const } : {}),
       }));
-      const integrity = new HmacEvidenceManifestIntegrity(
+      const integrity = await new HmacEvidenceManifestIntegrity(
         "0123456789abcdef0123456789abcdef",
       ).seal(manifest);
       const evidencePackage: EvidencePackageResponse = {

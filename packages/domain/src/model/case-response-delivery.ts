@@ -1,6 +1,7 @@
 import type {
   CaseResponseDeliveryResponse,
   CaseResponseInboundResponse,
+  CaseResponseInboundProviderProof,
   CaseResponseResponse,
   CreateCaseResponseInboundRequest,
 } from "@artist-guild/contracts";
@@ -140,9 +141,28 @@ export function createInboundResponse(
   recordedBySubject: string,
   input: CreateCaseResponseInboundRequest,
   now: Date,
+  source: {
+    attachmentIds?: string[];
+    providerProof?: CaseResponseInboundProviderProof;
+    type: "provider_webhook" | "user_recorded";
+  } = { type: "user_recorded" },
 ): CaseResponseInboundResponse {
   const createdAt = now.toISOString();
+  const attachmentIds = [...new Set(source.attachmentIds ?? [])].map((id) =>
+    required(id, "수신 첨부 식별자", 200),
+  );
+  if (attachmentIds.length !== (source.attachmentIds ?? []).length) {
+    throw new DomainValidationError("수신 첨부 식별자는 중복될 수 없습니다.");
+  }
+  if (
+    (source.type === "provider_webhook") !== Boolean(source.providerProof)
+  ) {
+    throw new DomainValidationError(
+      "공급자 수신 응답에는 원본 이벤트 증명이 필요합니다.",
+    );
+  }
   const response: CaseResponseInboundResponse = {
+    attachmentIds,
     body: required(input.body, "수신 응답 본문", 20_000),
     channel: responseChannel(input.channel),
     createdAt,
@@ -154,11 +174,46 @@ export function createInboundResponse(
       : createdAt,
     recordedBySubject: required(recordedBySubject, "기록 주체", 500),
     senderAddress: required(input.senderAddress, "발신 주소", 500),
+    source: source.type,
     workspaceId: required(workspaceId, "작업공간 식별자", 200),
   };
   if (input.senderName?.trim()) response.senderName = required(input.senderName, "발신자 이름", 300);
   if (input.subject?.trim()) response.subject = required(input.subject, "수신 제목", 300);
+  if (source.providerProof) {
+    response.providerProof = providerProof(source.providerProof);
+  }
   return response;
+}
+
+function providerProof(
+  input: CaseResponseInboundProviderProof,
+): CaseResponseInboundProviderProof {
+  if (
+    !/^[a-f0-9]{64}$/u.test(input.payloadSha256) ||
+    !/^[a-f0-9]{64}$/u.test(input.originalMessageSha256) ||
+    !Number.isSafeInteger(input.originalMessageSizeBytes) ||
+    input.originalMessageSizeBytes < 1 ||
+    input.originalMessageContentType !== "message/rfc822" ||
+    !["empty", "html_sanitized", "text_plain"].includes(input.bodySource)
+  ) {
+    throw new DomainValidationError(
+      "수신 메일 공급자 원본 이벤트 증명이 올바르지 않습니다.",
+    );
+  }
+  return {
+    bodySource: input.bodySource,
+    bodyTruncated: input.bodyTruncated,
+    eventId: required(input.eventId, "공급자 수신 이벤트 식별자", 500),
+    originalMessageContentType: "message/rfc822",
+    originalMessageSha256: input.originalMessageSha256,
+    originalMessageSizeBytes: input.originalMessageSizeBytes,
+    originalMessageStoredAt: timestamp(
+      input.originalMessageStoredAt,
+      "수신 메일 원본 저장 시각",
+    ),
+    payloadSha256: input.payloadSha256,
+    provider: required(input.provider, "수신 메일 공급자", 100),
+  };
 }
 
 function required(value: string, field: string, maximum: number) {

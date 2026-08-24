@@ -33,6 +33,17 @@ export interface LicenseExpirationNotificationCandidate {
 export interface CreateLicenseExpirationNotificationCommand
   extends LicenseExpirationNotificationCandidate {}
 
+export interface CreateDetectionNotificationCommand {
+  detectionId: string;
+  domain: string;
+  occurredAt: string;
+  preference: NotificationPreferenceResponse;
+  recipientSubject: string;
+  workId: string;
+  workTitle: string;
+  workspaceId: string;
+}
+
 export type NotificationSnapshot = NotificationResponse;
 
 export class Notification {
@@ -122,6 +133,86 @@ export class Notification {
     });
   }
 
+  static createDetection(
+    command: CreateDetectionNotificationCommand,
+    dependencies: WorkDependencies,
+  ): Notification {
+    const now = dependencies.clock.now().toISOString();
+    const workspaceId = required(
+      command.workspaceId,
+      "작업공간 식별자",
+      200,
+    );
+    const detectionId = required(
+      command.detectionId,
+      "탐지 식별자",
+      200,
+    );
+    const workId = required(command.workId, "작품 식별자", 200);
+    const recipientSubject = required(
+      command.recipientSubject,
+      "알림 수신 주체",
+      500,
+    );
+    const notificationId = dependencies.ids.next();
+    const deliveries: NotificationDeliveryResponse[] = [];
+
+    if (command.preference.detectionCreatedInApp) {
+      deliveries.push({
+        attempts: 1,
+        channel: "in_app",
+        createdAt: now,
+        id: dependencies.ids.next(),
+        notificationId,
+        provider: "artist-guild",
+        sentAt: now,
+        status: "sent",
+        updatedAt: now,
+        workspaceId,
+      });
+    }
+    if (command.preference.detectionCreatedEmail) {
+      const email = normalizeEmail(command.preference.email);
+      if (!email) {
+        throw new DomainValidationError(
+          "이메일 알림을 사용하려면 수신 이메일이 필요합니다.",
+        );
+      }
+      deliveries.push({
+        attempts: 0,
+        channel: "email",
+        createdAt: now,
+        id: dependencies.ids.next(),
+        notificationId,
+        recipientAddress: email,
+        status: "pending",
+        updatedAt: now,
+        workspaceId,
+      });
+    }
+    if (deliveries.length === 0) {
+      throw new DomainConflictError("활성화된 탐지 알림 채널이 없습니다.");
+    }
+    deliveries.sort((left, right) => left.channel.localeCompare(right.channel));
+
+    const workTitle = required(command.workTitle, "작품 제목", 200);
+    const domain = required(command.domain, "탐지 도메인", 253).toLowerCase();
+    return new Notification({
+      body: `'${workTitle}' 작품과 유사한 이미지가 ${domain}에서 새로 탐지되었습니다. 탐지 결과를 검토해 주세요.`,
+      createdAt: now,
+      dedupeKey: detectionCreatedDedupeKey(detectionId, recipientSubject),
+      deliveries,
+      detectionId,
+      id: notificationId,
+      occurredAt: timestamp(command.occurredAt, "탐지 발생 시각"),
+      recipientSubject,
+      title: "새 이미지 탐지 결과",
+      type: "detection_created",
+      workId,
+      workspaceId,
+    });
+  }
+
   static restore(snapshot: NotificationSnapshot): Notification {
     return new Notification(structuredClone(snapshot));
   }
@@ -148,6 +239,8 @@ export function defaultNotificationPreference(
   subject: string,
 ): NotificationPreferenceResponse {
   return {
+    detectionCreatedEmail: false,
+    detectionCreatedInApp: true,
     licenseExpiryEmail: false,
     licenseExpiryInApp: true,
     licenseExpiryLeadDays: DEFAULT_LICENSE_EXPIRY_LEAD_DAYS,
@@ -168,7 +261,9 @@ export function updateNotificationPreference(
       : normalizeEmail(input.email ?? undefined);
   const licenseExpiryEmail =
     input.licenseExpiryEmail ?? current.licenseExpiryEmail;
-  if (licenseExpiryEmail && !email) {
+  const detectionCreatedEmail =
+    input.detectionCreatedEmail ?? current.detectionCreatedEmail;
+  if ((licenseExpiryEmail || detectionCreatedEmail) && !email) {
     throw new DomainValidationError(
       "이메일 알림을 사용하려면 수신 이메일이 필요합니다.",
     );
@@ -183,6 +278,9 @@ export function updateNotificationPreference(
   const now = at.toISOString();
   return {
     createdAt: createdAt ?? now,
+    detectionCreatedEmail,
+    detectionCreatedInApp:
+      input.detectionCreatedInApp ?? current.detectionCreatedInApp,
     licenseExpiryEmail,
     licenseExpiryInApp:
       input.licenseExpiryInApp ?? current.licenseExpiryInApp,
@@ -211,6 +309,13 @@ export function licenseExpirationDedupeKey(
     throw new DomainValidationError("라이선스 리비전이 올바르지 않습니다.");
   }
   return `license-expiry:${required(licenseId, "라이선스 식별자", 200)}:r${revisionNumber}:${timestamp(validUntil, "라이선스 종료 시각")}`;
+}
+
+export function detectionCreatedDedupeKey(
+  detectionId: string,
+  recipientSubject: string,
+): string {
+  return `detection-created:${required(detectionId, "탐지 식별자", 200)}:${required(recipientSubject, "알림 수신 주체", 500)}`;
 }
 
 function normalizeEmail(value: string | undefined): string | undefined {

@@ -9,6 +9,12 @@ export interface VaultFileRepository {
     workspaceId: string,
     workId: string,
   ): Promise<VaultFileSnapshot[]>;
+  findPageByWork(input: {
+    after?: { id: string; versionNumber: number };
+    limit: number;
+    workspaceId: string;
+    workId: string;
+  }): Promise<VaultFileSnapshot[]>;
   findById(
     workspaceId: string,
     fileId: string,

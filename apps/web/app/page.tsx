@@ -1,5 +1,8 @@
 import { getDashboardData } from "../lib/api";
 import { WorkForm } from "./work-form";
+import { OperationsConsole } from "./operations-console";
+import { SubscriptionPanel } from "./subscription-panel";
+import { VaultUploadPanel } from "./vault-upload-panel";
 
 const workspaceId =
   process.env.DEFAULT_WORKSPACE_ID ??
@@ -9,7 +12,7 @@ export default async function HomePage() {
   const data = await getDashboardData(workspaceId);
   const activeCapabilities =
     data.capabilities?.capabilities.filter(
-      (capability) => capability.status === "skeleton",
+      (capability) => capability.status === "implemented",
     ).length ?? 0;
   const pendingDetections = data.detections.items.filter(
     (detection) =>
@@ -21,6 +24,10 @@ export default async function HomePage() {
       rightsCase.status !== "resolved" &&
       rightsCase.status !== "closed_no_action",
   );
+  const workLimit = data.subscription?.limits.maxWorks;
+  const workLimitReached =
+    workLimit !== undefined &&
+    (data.subscription?.usage.workCount ?? 0) >= workLimit;
 
   return (
     <main>
@@ -68,6 +75,8 @@ export default async function HomePage() {
         </article>
       </section>
 
+      <SubscriptionPanel subscription={data.subscription} />
+
       <div className="content-grid">
         <section className="panel">
           <div className="section-heading">
@@ -77,7 +86,15 @@ export default async function HomePage() {
             </div>
             <span>Draft로 시작</span>
           </div>
-          <WorkForm disabled={!data.reachable} workspaceId={workspaceId} />
+          <WorkForm
+            disabled={!data.reachable}
+            minimumMonitoringIntervalMinutes={
+              data.subscription?.limits.minimumMonitoringIntervalMinutes ??
+              1_440
+            }
+            workLimitReached={workLimitReached}
+            workspaceId={workspaceId}
+          />
         </section>
 
         <section className="panel">
@@ -111,6 +128,13 @@ export default async function HomePage() {
           )}
         </section>
       </div>
+
+      <VaultUploadPanel
+        disabled={!data.reachable}
+        files={data.vaultFiles}
+        works={data.works.items}
+        workspaceId={workspaceId}
+      />
 
       <div className="content-grid rights-grid">
         <section className="panel">
@@ -173,6 +197,25 @@ export default async function HomePage() {
           )}
         </section>
       </div>
+
+      <section className="operations-heading">
+        <p className="eyebrow">Operations Console</p>
+        <h2>권리 운영 작업대</h2>
+        <p>판정과 사건 전환, 계약 상태, 알림, 감사·데이터 이동을 같은 작업공간에서 처리합니다.</p>
+      </section>
+      <OperationsConsole
+        cases={openCases}
+        captureOperations={data.captureOperations}
+        cryptographicOperations={data.cryptographicOperations}
+        detections={pendingDetections}
+        eventOperations={data.eventOperations}
+        licenses={data.licenses.items}
+        notifications={data.notifications.items}
+        preference={data.notificationPreference}
+        retentionPolicies={data.retentionPolicies.items}
+        reachable={data.reachable}
+        workspaceId={workspaceId}
+      />
 
       <section className="roadmap">
         <div className="section-heading">

@@ -3,6 +3,7 @@ import {
   DomainForbiddenError,
   DomainNotFoundError,
   DomainValidationError,
+  LicenseSignatureArtifactStoreError,
   LicenseSignatureProviderError,
 } from "@artist-guild/domain";
 import Fastify, { type FastifyInstance } from "fastify";
@@ -11,6 +12,8 @@ import { ZodError } from "zod";
 import { createAppContext, type AppContext } from "./app-context.js";
 import { HttpRequestError, toApiError } from "./http-errors.js";
 import { registerCaseRoutes } from "./modules/cases/routes.js";
+import { registerAuditRoutes } from "./modules/audit/routes.js";
+import { registerActivityDisclosureRoutes } from "./modules/activity-disclosures/routes.js";
 import { registerCaptureRoutes } from "./modules/captures/routes.js";
 import { registerCaseEvidenceRoutes } from "./modules/case-evidence/routes.js";
 import { registerCaseResponseRoutes } from "./modules/case-responses/routes.js";
@@ -20,7 +23,9 @@ import { registerIdentityRoutes } from "./modules/identity/routes.js";
 import { registerLicenseRoutes } from "./modules/licenses/routes.js";
 import { registerMonitoringRoutes } from "./modules/monitoring/routes.js";
 import { registerNotificationRoutes } from "./modules/notifications/routes.js";
+import { registerOperationsRoutes } from "./modules/operations/routes.js";
 import { registerVaultRoutes } from "./modules/vault/routes.js";
+import { registerSubscriptionRoutes } from "./modules/subscriptions/routes.js";
 import { registerWorkRoutes } from "./modules/works/routes.js";
 
 export interface ServerOptions {
@@ -36,11 +41,15 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
   const context = options.context ?? createAppContext();
 
   registerHealthRoutes(app);
+  registerActivityDisclosureRoutes(app, context);
+  registerAuditRoutes(app, context);
   registerIdentityRoutes(app, context);
   registerLicenseRoutes(app, context);
   registerWorkRoutes(app, context);
+  registerSubscriptionRoutes(app, context);
   registerMonitoringRoutes(app, context);
   registerNotificationRoutes(app, context);
+  registerOperationsRoutes(app, context);
   registerCaseRoutes(app, context);
   registerCaptureRoutes(app, context);
   registerCaseEvidenceRoutes(app, context);
@@ -69,8 +78,17 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
 
     if (error instanceof LicenseSignatureProviderError) {
       const notConfigured =
-        error.code === "signature_provider_not_configured";
+        error.code === "signature_provider_not_configured" ||
+        error.code === "signature_provider_auth_unavailable";
       return reply.code(notConfigured ? 503 : 502).send({
+        code: error.code,
+        message: error.message,
+        requestId: request.id,
+      });
+    }
+
+    if (error instanceof LicenseSignatureArtifactStoreError) {
+      return reply.code(503).send({
         code: error.code,
         message: error.message,
         requestId: request.id,

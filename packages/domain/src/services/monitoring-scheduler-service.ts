@@ -72,6 +72,7 @@ export class MonitoringSchedulerService {
         now.getTime() - this.intervalMs,
       ).toISOString(),
       limit: this.batchSize,
+      now: timestamp,
       provider: this.provider,
       reclaimBefore: new Date(
         now.getTime() - this.runningLeaseMs,
@@ -80,13 +81,16 @@ export class MonitoringSchedulerService {
         now.getTime() - this.failureRetryDelayMs,
       ).toISOString(),
     });
-    const idempotencyKey = `scheduled:${Math.floor(
-      now.getTime() / this.intervalMs,
-    )}`;
     let failed = 0;
     let published = 0;
 
     for (const candidate of candidates) {
+      const candidateIntervalMs = candidate.monitoringIntervalMinutes
+        ? candidate.monitoringIntervalMinutes * 60_000
+        : this.intervalMs;
+      const idempotencyKey = `scheduled:${Math.floor(
+        now.getTime() / candidateIntervalMs,
+      )}`;
       const id = this.dependencies.ids.next();
       const job: JobEnvelope<MonitorWorkPayload> = {
         id,

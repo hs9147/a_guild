@@ -1,4 +1,5 @@
 import type {
+  WorkAiClassification,
   WorkMetadataRevisionResponse,
   WorkResponse,
   WorkStatus,
@@ -15,6 +16,11 @@ import { toIsoString } from "./rows.js";
 import { withWorkspaceTransaction } from "./workspace-transaction.js";
 
 interface WorkRow extends QueryResultRow {
+  ai_classification: WorkAiClassification;
+  ai_declared_at: Date | string;
+  ai_declared_by_subject: string;
+  ai_process_note: null | string;
+  ai_tools: string[];
   authored_at: Date | string | null;
   created_at: Date | string;
   created_by_subject: string;
@@ -22,6 +28,10 @@ interface WorkRow extends QueryResultRow {
   description: null | string;
   first_published_at: Date | string | null;
   id: string;
+  monitoring_configuration_changed_at: Date | string;
+  monitoring_configuration_changed_by_subject: string;
+  monitoring_enabled: boolean;
+  monitoring_interval_minutes: number;
   publication_urls: string[];
   status: WorkStatus;
   title: string;
@@ -30,6 +40,11 @@ interface WorkRow extends QueryResultRow {
 }
 
 interface RevisionRow extends QueryResultRow {
+  ai_classification: WorkAiClassification;
+  ai_declared_at: Date | string;
+  ai_declared_by_subject: string;
+  ai_process_note: null | string;
+  ai_tools: string[];
   authored_at: Date | string | null;
   changed_at: Date | string;
   changed_by_subject: string;
@@ -54,6 +69,18 @@ export class PostgresWorkRepository implements WorkRepository {
           ORDER BY updated_at DESC, id DESC
         `,
         [workspaceId],
+      );
+      return hydrateWorks(client, result.rows);
+    });
+  }
+
+  findPageByWorkspace(input: { after?: { id: string; updatedAt: string }; limit: number; workspaceId: string }): Promise<WorkResponse[]> {
+    return withWorkspaceTransaction(this.pool, input.workspaceId, async (client) => {
+      const result = await client.query<WorkRow>(
+        `SELECT * FROM works WHERE workspace_id = $1
+         AND ($2::timestamptz IS NULL OR (updated_at, id) < ($2::timestamptz, $3::text))
+         ORDER BY updated_at DESC, id DESC LIMIT $4`,
+        [input.workspaceId, input.after?.updatedAt ?? null, input.after?.id ?? null, input.limit],
       );
       return hydrateWorks(client, result.rows);
     });
@@ -100,9 +127,16 @@ export class PostgresWorkRepository implements WorkRepository {
               id, workspace_id, title, description, status,
               created_by_subject, current_revision_number,
               authored_at, first_published_at, publication_urls,
+              ai_classification, ai_tools, ai_process_note,
+              ai_declared_by_subject, ai_declared_at,
+              monitoring_enabled, monitoring_interval_minutes,
+              monitoring_configuration_changed_at,
+              monitoring_configuration_changed_by_subject,
               created_at, updated_at
             ) VALUES (
-              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12
+              $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb,
+              $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19,
+              $20, $21
             )
           `,
           workValues(item),
@@ -129,7 +163,20 @@ export class PostgresWorkRepository implements WorkRepository {
               authored_at = $7,
               first_published_at = $8,
               publication_urls = $9::jsonb,
-              updated_at = $10
+              ai_classification = $10,
+              ai_tools = $11::jsonb,
+              ai_process_note = $12,
+              ai_declared_by_subject = $13,
+              ai_declared_at = $14,
+              monitoring_enabled = CASE WHEN $20::boolean
+                THEN $15 ELSE works.monitoring_enabled END,
+              monitoring_interval_minutes = CASE WHEN $20::boolean
+                THEN $16 ELSE works.monitoring_interval_minutes END,
+              monitoring_configuration_changed_at = CASE WHEN $20::boolean
+                THEN $17 ELSE works.monitoring_configuration_changed_at END,
+              monitoring_configuration_changed_by_subject = CASE WHEN $20::boolean
+                THEN $18 ELSE works.monitoring_configuration_changed_by_subject END,
+              updated_at = GREATEST(works.updated_at, $19)
             WHERE workspace_id = $1 AND id = $2
             RETURNING id
           `,
@@ -143,7 +190,19 @@ export class PostgresWorkRepository implements WorkRepository {
             item.authoredAt ?? null,
             item.firstPublishedAt ?? null,
             JSON.stringify(item.publicationUrls),
+            item.aiDisclosure.classification,
+            JSON.stringify(item.aiDisclosure.tools),
+            item.aiDisclosure.processNote ?? null,
+            item.aiDisclosure.declaredBySubject,
+            item.aiDisclosure.declaredAt,
+            item.monitoringEnabled,
+            item.monitoringIntervalMinutes,
+            item.monitoringConfigurationChangedAt,
+            item.monitoringConfigurationChangedBySubject,
             item.updatedAt,
+            events.some(
+              (event) => event.type === "work.monitoring.configured",
+            ),
           ],
         );
         if (updated.rowCount !== 1) {
@@ -167,6 +226,15 @@ function workValues(item: WorkResponse): unknown[] {
     item.authoredAt ?? null,
     item.firstPublishedAt ?? null,
     JSON.stringify(item.publicationUrls),
+    item.aiDisclosure.classification,
+    JSON.stringify(item.aiDisclosure.tools),
+    item.aiDisclosure.processNote ?? null,
+    item.aiDisclosure.declaredBySubject,
+    item.aiDisclosure.declaredAt,
+    item.monitoringEnabled,
+    item.monitoringIntervalMinutes,
+    item.monitoringConfigurationChangedAt,
+    item.monitoringConfigurationChangedBySubject,
     item.createdAt,
     item.updatedAt,
   ];
@@ -184,8 +252,13 @@ async function insertRevision(
       INSERT INTO work_metadata_revisions (
         workspace_id, work_id, revision_number, title, description,
         authored_at, first_published_at, publication_urls,
+        ai_classification, ai_tools, ai_process_note,
+        ai_declared_by_subject, ai_declared_at,
         changed_by_subject, changed_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
+      ) VALUES (
+        $1, $2, $3, $4, $5, $6, $7, $8::jsonb,
+        $9, $10::jsonb, $11, $12, $13, $14, $15
+      )
     `,
     [
       workspaceId,
@@ -196,6 +269,11 @@ async function insertRevision(
       revision.authoredAt ?? null,
       revision.firstPublishedAt ?? null,
       JSON.stringify(revision.publicationUrls),
+      revision.aiDisclosure.classification,
+      JSON.stringify(revision.aiDisclosure.tools),
+      revision.aiDisclosure.processNote ?? null,
+      revision.aiDisclosure.declaredBySubject,
+      revision.aiDisclosure.declaredAt,
       revision.changedBySubject,
       revision.changedAt,
     ],
@@ -238,10 +316,24 @@ function mapWork(
   revisions: WorkMetadataRevisionResponse[],
 ): WorkResponse {
   const work: WorkResponse = {
+    aiDisclosure: {
+      classification: row.ai_classification,
+      declaredAt: toIsoString(row.ai_declared_at),
+      declaredBySubject: row.ai_declared_by_subject,
+      tools: [...row.ai_tools],
+      ...(row.ai_process_note ? { processNote: row.ai_process_note } : {}),
+    },
     createdAt: toIsoString(row.created_at),
     createdBySubject: row.created_by_subject,
     currentRevisionNumber: row.current_revision_number,
     id: row.id,
+    monitoringConfigurationChangedAt: toIsoString(
+      row.monitoring_configuration_changed_at,
+    ),
+    monitoringConfigurationChangedBySubject:
+      row.monitoring_configuration_changed_by_subject,
+    monitoringEnabled: row.monitoring_enabled,
+    monitoringIntervalMinutes: row.monitoring_interval_minutes,
     publicationUrls: [...row.publication_urls],
     revisions,
     status: row.status,
@@ -259,6 +351,13 @@ function mapWork(
 
 function mapRevision(row: RevisionRow): WorkMetadataRevisionResponse {
   const revision: WorkMetadataRevisionResponse = {
+    aiDisclosure: {
+      classification: row.ai_classification,
+      declaredAt: toIsoString(row.ai_declared_at),
+      declaredBySubject: row.ai_declared_by_subject,
+      tools: [...row.ai_tools],
+      ...(row.ai_process_note ? { processNote: row.ai_process_note } : {}),
+    },
     changedAt: toIsoString(row.changed_at),
     changedBySubject: row.changed_by_subject,
     publicationUrls: [...row.publication_urls],

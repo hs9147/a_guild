@@ -13,6 +13,7 @@ import type {
 export type WorkspaceDeletionObjectStoreKind =
   | "case_capture"
   | "case_evidence"
+  | "license_signature_artifact"
   | "monitoring_billing_source"
   | "vault_public"
   | "vault_source";
@@ -35,11 +36,28 @@ export interface WorkspaceDeletionPlan {
   retentionExceptions: WorkspaceDeletionRetentionException[];
 }
 
+export interface ClaimDueWorkspaceDeletionsInput {
+  claimedUntil: string;
+  failedBefore: string;
+  limit: number;
+  now: string;
+  workerId: string;
+}
+
+export interface ClaimedWorkspaceDeletion {
+  requestId: string;
+  workspaceId: string;
+}
+
 export interface WorkspaceDeletionRepository {
+  claimDue(
+    input: ClaimDueWorkspaceDeletionsInput,
+  ): Promise<ClaimedWorkspaceDeletion[]>;
   complete(
     request: WorkspaceDeletionRequest,
     heldWorkIds: string[],
     event: OutboxEvent,
+    expectedUpdatedAt: string,
   ): Promise<void>;
   create(
     request: WorkspaceDeletionRequest,
@@ -74,7 +92,11 @@ export interface WorkspaceDeletionRepository {
     error: string,
     at: string,
   ): Promise<void>;
-  save(request: WorkspaceDeletionRequest, event: OutboxEvent): Promise<void>;
+  save(
+    request: WorkspaceDeletionRequest,
+    event: OutboxEvent,
+    expectedUpdatedAt: string,
+  ): Promise<void>;
 }
 
 export interface ObjectDeletionStore {

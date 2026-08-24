@@ -1,9 +1,13 @@
 import type {
+  ClaimDueWorkspaceDeletionsInput,
+  ClaimDueWorkspaceDeletionBackupProofsInput,
   OutboxEvent,
   WorkspaceDeletionObject,
   WorkspaceDeletionObjectStoreKind,
   WorkspaceDeletionPlan,
   WorkspaceDeletionRepository,
+  WorkspaceDeletionBackupProofRepository,
+  RecordWorkspaceDeletionBackupCheckInput,
   WorkspaceDeletionRequest,
   WorkspaceDeletionSnapshot,
   WorkspaceRepository,
@@ -15,10 +19,20 @@ export type InMemoryWorkspaceDeletionPlanFactory = (
 ) => WorkspaceDeletionPlan;
 
 export class InMemoryWorkspaceDeletionRepository
-  implements WorkspaceDeletionRepository
+  implements
+    WorkspaceDeletionRepository,
+    WorkspaceDeletionBackupProofRepository
 {
   private readonly requests = new Map<string, WorkspaceDeletionSnapshot>();
   private readonly objects = new Map<string, WorkspaceDeletionObject[]>();
+  private readonly claims = new Map<
+    string,
+    { claimedUntil: string; workerId: string }
+  >();
+  private readonly backupProofClaims = new Map<
+    string,
+    { claimedUntil: string; workerId: string }
+  >();
 
   constructor(
     private readonly workspaces: WorkspaceRepository,
@@ -42,6 +56,95 @@ export class InMemoryWorkspaceDeletionRepository
     return structuredClone(this.planFactory(workspaceId, at));
   }
 
+  async claimDue(input: ClaimDueWorkspaceDeletionsInput) {
+    const candidates = [...this.requests.values()]
+      .filter((request) => {
+        const claim = this.claims.get(request.id);
+        if (claim && claim.claimedUntil > input.now) return false;
+        if (request.scheduledFor > input.now) return false;
+        if (request.status === "scheduled") return true;
+        if (request.status === "failed") {
+          return request.updatedAt <= input.failedBefore;
+        }
+        return request.status === "executing";
+      })
+      .sort(
+        (left, right) =>
+          left.scheduledFor.localeCompare(right.scheduledFor) ||
+          left.id.localeCompare(right.id),
+      )
+      .slice(0, input.limit);
+    for (const request of candidates) {
+      this.claims.set(request.id, {
+        claimedUntil: input.claimedUntil,
+        workerId: input.workerId,
+      });
+    }
+    return candidates.map((request) => ({
+      requestId: request.id,
+      workspaceId: request.workspaceId,
+    }));
+  }
+
+  async claimDueBackupProofs(
+    input: ClaimDueWorkspaceDeletionBackupProofsInput,
+  ) {
+    const candidates = [...this.requests.values()]
+      .filter((request) => {
+        const proof = request.backupDeletionProof;
+        if (!proof || proof.status === "verified") return false;
+        if (proof.checkedAt && proof.checkedAt > input.retryBefore) return false;
+        const claim = this.backupProofClaims.get(request.id);
+        return !claim || claim.claimedUntil <= input.now;
+      })
+      .sort((left, right) =>
+        (left.backupDeletionProof?.checkedAt ?? "").localeCompare(
+          right.backupDeletionProof?.checkedAt ?? "",
+        ) || left.id.localeCompare(right.id),
+      )
+      .slice(0, input.limit);
+    for (const request of candidates) {
+      this.backupProofClaims.set(request.id, {
+        claimedUntil: input.claimedUntil,
+        workerId: input.workerId,
+      });
+    }
+    return candidates.map((request) => ({
+      boundaryAt: request.backupDeletionProof!.boundaryAt,
+      claimOwner: input.workerId,
+      requestId: request.id,
+      workspaceId: request.workspaceId,
+    }));
+  }
+
+  async recordBackupCheck(
+    input: RecordWorkspaceDeletionBackupCheckInput,
+    _event?: OutboxEvent,
+  ) {
+    const snapshot = this.requests.get(input.requestId);
+    const claim = this.backupProofClaims.get(input.requestId);
+    if (
+      !snapshot?.backupDeletionProof ||
+      snapshot.workspaceId !== input.workspaceId ||
+      snapshot.backupDeletionProof.status === "verified" ||
+      claim?.workerId !== input.claimOwner
+    ) {
+      throw new Error("백업 증명 claim을 잃었거나 이미 검증되었습니다.");
+    }
+    const proof = snapshot.backupDeletionProof;
+    proof.attempts += 1;
+    proof.blockingRecoveryPointCount = input.blockingRecoveryPointCount;
+    proof.checkedAt = input.checkedAt;
+    proof.status = input.status;
+    if (input.evidenceSha256) proof.evidenceSha256 = input.evidenceSha256;
+    else delete proof.evidenceSha256;
+    if (input.lastError) proof.lastError = input.lastError;
+    else delete proof.lastError;
+    if (input.status === "verified") proof.verifiedAt = input.checkedAt;
+    else delete proof.verifiedAt;
+    this.backupProofClaims.delete(input.requestId);
+  }
+
   async create(
     request: WorkspaceDeletionRequest,
     objects: WorkspaceDeletionObject[],
@@ -58,9 +161,17 @@ export class InMemoryWorkspaceDeletionRepository
     );
   }
 
-  async save(request: WorkspaceDeletionRequest, _event: OutboxEvent) {
+  async save(
+    request: WorkspaceDeletionRequest,
+    _event: OutboxEvent,
+    expectedUpdatedAt: string,
+  ) {
     const snapshot = request.snapshot();
+    if (this.requests.get(snapshot.id)?.updatedAt !== expectedUpdatedAt) {
+      throw new Error("삭제 요청이 동시에 변경되었습니다.");
+    }
     this.requests.set(snapshot.id, snapshot);
+    if (snapshot.status !== "executing") this.claims.delete(snapshot.id);
     if (snapshot.status === "cancelled") {
       await this.workspaces.setDeletionLifecycle(
         snapshot.workspaceId,
@@ -75,9 +186,14 @@ export class InMemoryWorkspaceDeletionRepository
     request: WorkspaceDeletionRequest,
     _heldWorkIds: string[],
     _event: OutboxEvent,
+    expectedUpdatedAt: string,
   ) {
     const snapshot = request.snapshot();
+    if (this.requests.get(snapshot.id)?.updatedAt !== expectedUpdatedAt) {
+      throw new Error("삭제 요청이 동시에 변경되었습니다.");
+    }
     this.requests.set(snapshot.id, snapshot);
+    this.claims.delete(snapshot.id);
     await this.workspaces.setDeletionLifecycle(
       snapshot.workspaceId,
       "deleted",

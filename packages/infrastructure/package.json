@@ -38,7 +38,10 @@
   "dependencies": {
     "@artist-guild/contracts": "workspace:*",
     "@artist-guild/domain": "workspace:*",
+    "@aws-sdk/client-backup": "3.1095.0",
+    "@aws-sdk/client-kms": "3.1095.0",
     "@aws-sdk/client-s3": "^3.1095.0",
+    "@aws-sdk/client-secrets-manager": "3.1095.0",
     "@aws-sdk/client-sqs": "^3.1095.0",
     "@aws-sdk/s3-request-presigner": "^3.1095.0",
     "@napi-rs/canvas": "1.0.2",

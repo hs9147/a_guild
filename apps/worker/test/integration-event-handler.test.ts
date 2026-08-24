@@ -59,8 +59,55 @@ const attachmentVerifiedEvent: OutboxEvent = {
   id: "event-attachment-2",
   type: "case.evidence.attachment.verified",
 };
+const detectionCreatedEvent: OutboxEvent = {
+  aggregateId: "detection-1",
+  aggregateType: "detection",
+  id: "event-detection-1",
+  occurredAt: "2026-08-20T00:00:00.000Z",
+  payload: { workId: "work-1" },
+  type: "detection.created",
+  version: 1,
+  workspaceId: "workspace-1",
+};
 
 describe("createIntegrationEventHandler", () => {
+  it("routes new detections to member notification generation", async () => {
+    const notify = vi.fn(async () => ({
+      created: 2,
+      recipients: 3,
+      skipped: 1,
+    }));
+    const log = vi.fn();
+    const handler = createIntegrationEventHandler({
+      detectionNotificationService: { notify },
+      log,
+    });
+
+    await handler(detectionCreatedEvent);
+
+    expect(notify).toHaveBeenCalledWith("workspace-1", "detection-1");
+    expect(log).toHaveBeenCalledWith({
+      created: 2,
+      detectionId: "detection-1",
+      event: "detection_notifications_created",
+      recipients: 3,
+      skipped: 1,
+      workspaceId: "workspace-1",
+    });
+  });
+
+  it("rejects malformed or unconfigured new-detection notifications", async () => {
+    await expect(
+      createIntegrationEventHandler()(detectionCreatedEvent),
+    ).rejects.toThrow("알림 처리기가 구성되지 않았습니다.");
+    await expect(
+      createIntegrationEventHandler({
+        detectionNotificationService: {
+          notify: async () => ({ created: 0, recipients: 0, skipped: 0 }),
+        },
+      })({ ...detectionCreatedEvent, aggregateType: "work" }),
+    ).rejects.toThrow("aggregateType");
+  });
   it("routes capture requests to the URL capture service", async () => {
     const execute = vi.fn(async () => ({
       caseId: "case-1",

@@ -1,16 +1,16 @@
-# 사건 사용자 제출 증거 첨부
+# 사건 증거 첨부
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.1 |
-| 기준일 | 2026-08-09 |
-| 구현 상태 | 업로드·실바이트 검증·악성/형식 검사·불변 저장·승인 다운로드·manifest 연결 완료 |
+| 문서 버전 | v1.2 |
+| 기준일 | 2026-08-24 |
+| 구현 상태 | 사용자 업로드와 공급자 수신 첨부의 격리·실바이트 검증·악성/형식 검사·불변 저장·manifest 연결 완료 |
 | 허용 형식 | PDF, JPEG, PNG, WebP |
 | 기본 상한 | 파일당 25 MiB |
 
 ## 1. 목적
 
-사용자가 사건 검토에 필요한 화면 이미지, PDF 등 보조 자료를 제출하고 이후 생성되는 증거 패키지에 검증된 메타데이터를 포함한다. 첨부는 작품 원본 Vault와 별도 bucket·key 공간에서 격리하며, 사용자 선언만 신뢰하지 않고 저장된 실제 바이트의 크기·SHA-256·Content-Type·magic bytes를 다시 확인한다.
+사용자가 제출하거나 공급자 수신 메일에서 추출된 화면 이미지·PDF 등 보조 자료를 검증하고 이후 생성되는 증거 패키지에 포함한다. 첨부는 작품 원본 Vault와 별도 bucket·key 공간에서 격리하며, 선언이나 MIME header만 신뢰하지 않고 실제 바이트의 크기·SHA-256·Content-Type·magic bytes를 다시 확인한다.
 
 원본 첨부 바이트와 내부 S3 key는 기본 API·manifest·JSON·CSV·PDF에 노출하지 않는다. 패키지에는 `available` 상태의 파일명·형식·크기·버전·제출자·메모·SHA-256·증거 저장 시각만 고정한다. 원본이 필요한 읽기 권한 사용자는 무결성을 다시 확인한 뒤 기본 5분 동안만 유효한 승인 URL을 발급받는다.
 
@@ -31,6 +31,7 @@ stateDiagram-v2
 
 1. API가 사건 존재와 `write` 권한, 허용 MIME, 크기, 클라이언트 SHA-256을 검증한다.
 2. 사건 단위 advisory lock으로 증가하는 `versionNumber`를 할당하고 quarantine PUT target을 발급한다.
+   공급자 수신 첨부는 webhook parser가 계산한 SHA-256과 결정적 ID로 서버가 quarantine 객체를 저장하고 같은 `quarantined` 단계에 합류한다.
 3. 완료 요청에서 객체 전체를 스트리밍해 실제 크기와 SHA-256을 계산하고 앞부분 signature로 MIME을 판별한다.
 4. `case.evidence.attachment.quarantined` 이벤트를 Worker가 받아 ClamAV 검사를 수행한다.
 5. clean 결과의 `verified` 이벤트를 형식 검사기가 받아 PDF·JPEG·PNG·WebP 제한 구조를 검사한다.
@@ -54,7 +55,7 @@ stateDiagram-v2
 
 ## 4. PostgreSQL과 보안
 
-`025_case_evidence_attachments`는 `case_evidence_attachments` 테이블, 사건 복합 외래 키, 사건별 버전 유일성, 상태별 필드 완전성 CHECK, RLS와 전이 trigger를 추가한다.
+`025_case_evidence_attachments`는 기본 테이블과 전이 정책을, `074_case_response_inbound_email`은 `origin`, `inbound_response_id`, 공급자 수신 응답 FK와 연결 인덱스를 추가한다.
 
 - 요청 메타데이터와 업로드 key는 생성 뒤 불변이다.
 - 실바이트 검사 결과는 `pending_upload`를 벗어난 뒤 불변이다.
@@ -86,6 +87,6 @@ stateDiagram-v2
 
 ## 6. 증거 패키지 연결
 
-패키지 생성 시점에 해당 사건의 `available` 첨부만 `manifest.attachments`에 포함한다. `pending_upload`, `quarantined`, `verified`, `rejected`는 제외한다. origin은 `user_submitted`로 기록되며 CSV의 `attachment` 행과 PDF의 “사용자 제출 증거” 섹션에도 같은 스냅샷이 들어간다.
+패키지 생성 시점에 해당 사건의 `available` 첨부만 `manifest.attachments`에 포함한다. `pending_upload`, `quarantined`, `verified`, `rejected`는 제외한다. 사용자 제출은 `user_submitted`, 수신 메일 첨부는 `provider_inbound`와 연결된 inbound response ID로 기록되며 CSV와 PDF에도 같은 출처가 들어간다.
 
-향후 과제는 보존·파기 작업, 첨부 원본 포함 확장 패키지와 제출 자료의 사용자 삭제 정책이다. 시스템 browser screenshot은 별도 URL 캡처 버전으로 manifest에 연결한다.
+검증 완료 첨부는 사용자가 선택한 확장 증거 ZIP에 현재 객체 SHA-256·크기·Content-Type을 다시 확인한 뒤 포함된다. 향후 과제는 제출 자료의 개별 사용자 삭제 정책이다. 시스템 browser screenshot은 별도 URL 캡처 버전으로 manifest에 연결한다.

@@ -1,14 +1,22 @@
 import type {
+  WorkspaceDeletionBackupProofResponse,
+  WorkspaceRetentionExpirationSummaryResponse,
   WorkspaceDeletionInventorySummary,
   WorkspaceDeletionRetentionException,
   WorkspaceDeletionRetentionReason,
 } from "@artist-guild/contracts";
 import type {
+  ClaimDueWorkspaceDeletionsInput,
+  ClaimDueWorkspaceDeletionBackupProofsInput,
+  ClaimedWorkspaceDeletionBackupProof,
+  ClaimedWorkspaceDeletion,
   OutboxEvent,
   WorkspaceDeletionObject,
   WorkspaceDeletionObjectStoreKind,
   WorkspaceDeletionPlan,
   WorkspaceDeletionRepository,
+  WorkspaceDeletionBackupProofRepository,
+  RecordWorkspaceDeletionBackupCheckInput,
   WorkspaceDeletionRequest,
   WorkspaceDeletionSnapshot,
 } from "@artist-guild/domain";
@@ -33,6 +41,17 @@ interface DeletionRequestRow extends QueryResultRow {
   started_at: Date | string | null;
   status: WorkspaceDeletionSnapshot["status"];
   updated_at: Date | string;
+  workspace_id: string;
+  backup_deletion_proof: WorkspaceDeletionBackupProofResponse | null;
+  retention_expiration: WorkspaceRetentionExpirationSummaryResponse | null;
+}
+
+interface WorkspaceRow extends QueryResultRow {
+  id: string;
+}
+
+interface ClaimedDeletionRow extends QueryResultRow {
+  id: string;
   workspace_id: string;
 }
 
@@ -68,13 +87,240 @@ interface DeletionObjectRow extends QueryResultRow {
 const REQUEST_COLUMNS = `
   id, workspace_id, status, policy_version, requested_by_subject_hash,
   inventory, retention_exceptions, scheduled_for, attempts, started_at,
-  completed_at, cancelled_at, last_error, created_at, updated_at
+  completed_at, cancelled_at, last_error, created_at, updated_at,
+  (
+    SELECT jsonb_strip_nulls(jsonb_build_object(
+      'attempts', proof.attempts,
+      'boundaryAt', proof.boundary_at,
+      'blockingRecoveryPointCount', proof.blocking_recovery_point_count,
+      'checkedAt', proof.last_checked_at,
+      'evidenceSha256', proof.evidence_sha256,
+      'lastError', proof.last_error,
+      'status', proof.status,
+      'verifiedAt', proof.verified_at
+    ))
+    FROM workspace_deletion_backup_proofs proof
+    WHERE proof.workspace_id = workspace_deletion_requests.workspace_id
+      AND proof.request_id = workspace_deletion_requests.id
+  ) AS backup_deletion_proof
+  ,(
+    SELECT jsonb_strip_nulls(jsonb_build_object(
+      'completedWorks', count(*) FILTER (WHERE expiration.status = 'completed'),
+      'executingWorks', count(*) FILTER (WHERE expiration.status = 'executing'),
+      'failedWorks', count(*) FILTER (WHERE expiration.status = 'failed'),
+      'nextRetainedUntil', min(expiration.retained_until)
+        FILTER (WHERE expiration.status <> 'completed'),
+      'pendingWorks', count(*) FILTER (WHERE expiration.status = 'pending'),
+      'totalWorks', count(*)
+    ))
+    FROM workspace_retention_expirations expiration
+    WHERE expiration.workspace_id = workspace_deletion_requests.workspace_id
+      AND expiration.request_id = workspace_deletion_requests.id
+    HAVING count(*) > 0
+  ) AS retention_expiration
 `;
 
 export class PostgresWorkspaceDeletionRepository
-  implements WorkspaceDeletionRepository
+  implements
+    WorkspaceDeletionRepository,
+    WorkspaceDeletionBackupProofRepository
 {
   constructor(private readonly pool: Pool) {}
+
+  async claimDue(
+    input: ClaimDueWorkspaceDeletionsInput,
+  ): Promise<ClaimedWorkspaceDeletion[]> {
+    if (!Number.isSafeInteger(input.limit) || input.limit < 1) {
+      throw new Error("삭제 claim limit이 올바르지 않습니다.");
+    }
+    const workspaces = await this.pool.query<WorkspaceRow>(
+      `SELECT id FROM workspaces
+       WHERE status = 'pending_deletion'
+       ORDER BY id`,
+    );
+    const claimed: ClaimedWorkspaceDeletion[] = [];
+    for (const workspace of workspaces.rows) {
+      const remaining = input.limit - claimed.length;
+      if (remaining <= 0) break;
+      const result = await withWorkspaceTransaction(
+        this.pool,
+        workspace.id,
+        (client) =>
+          client.query<ClaimedDeletionRow>(
+            `WITH candidates AS (
+               SELECT id
+               FROM workspace_deletion_requests
+               WHERE workspace_id = $1
+                 AND scheduled_for <= $2
+                 AND (
+                   (
+                     status = 'scheduled' AND
+                     (claimed_until IS NULL OR claimed_until <= $2)
+                   ) OR (
+                     status = 'failed' AND updated_at <= $3 AND
+                     (claimed_until IS NULL OR claimed_until <= $2)
+                   ) OR (
+                     status = 'executing' AND claimed_until <= $2
+                   )
+                 )
+               ORDER BY scheduled_for, updated_at, id
+               FOR UPDATE SKIP LOCKED
+               LIMIT $4
+             )
+             UPDATE workspace_deletion_requests AS request SET
+               claimed_by = $5,
+               claimed_until = $6
+             FROM candidates
+             WHERE request.workspace_id = $1
+               AND request.id = candidates.id
+             RETURNING request.id, request.workspace_id`,
+            [
+              workspace.id,
+              input.now,
+              input.failedBefore,
+              remaining,
+              input.workerId,
+              input.claimedUntil,
+            ],
+          ),
+      );
+      claimed.push(
+        ...result.rows.map((row) => ({
+          requestId: row.id,
+          workspaceId: row.workspace_id,
+        })),
+      );
+    }
+    return claimed;
+  }
+
+  async claimDueBackupProofs(
+    input: ClaimDueWorkspaceDeletionBackupProofsInput,
+  ): Promise<ClaimedWorkspaceDeletionBackupProof[]> {
+    if (!Number.isSafeInteger(input.limit) || input.limit < 1) {
+      throw new Error("백업 증명 claim limit이 올바르지 않습니다.");
+    }
+    const workspaces = await this.pool.query<WorkspaceRow>(
+      `SELECT id FROM workspaces WHERE status = 'deleted' ORDER BY id`,
+    );
+    const claimed: ClaimedWorkspaceDeletionBackupProof[] = [];
+    for (const workspace of workspaces.rows) {
+      const remaining = input.limit - claimed.length;
+      if (remaining <= 0) break;
+      const result = await withWorkspaceTransaction(
+        this.pool,
+        workspace.id,
+        (client) => client.query<{
+          boundary_at: Date | string;
+          request_id: string;
+          workspace_id: string;
+        } & QueryResultRow>(
+          `WITH candidates AS (
+             SELECT workspace_id, request_id
+             FROM workspace_deletion_backup_proofs
+             WHERE workspace_id = $1
+               AND status IN ('pending', 'failed')
+               AND (last_checked_at IS NULL OR last_checked_at <= $2)
+               AND (claimed_until IS NULL OR claimed_until <= $3)
+             ORDER BY last_checked_at ASC NULLS FIRST, boundary_at, request_id
+             FOR UPDATE SKIP LOCKED
+             LIMIT $4
+           )
+           UPDATE workspace_deletion_backup_proofs proof SET
+             claimed_by = $5,
+             claimed_until = $6
+           FROM candidates
+           WHERE proof.workspace_id = candidates.workspace_id
+             AND proof.request_id = candidates.request_id
+           RETURNING proof.workspace_id, proof.request_id, proof.boundary_at`,
+          [
+            workspace.id,
+            input.retryBefore,
+            input.now,
+            remaining,
+            input.workerId,
+            input.claimedUntil,
+          ],
+        ),
+      );
+      claimed.push(...result.rows.map((row) => ({
+        boundaryAt: toIsoString(row.boundary_at),
+        claimOwner: input.workerId,
+        requestId: row.request_id,
+        workspaceId: row.workspace_id,
+      })));
+    }
+    return claimed;
+  }
+
+  async recordBackupCheck(
+    input: RecordWorkspaceDeletionBackupCheckInput,
+    event?: OutboxEvent,
+  ): Promise<void> {
+    await withWorkspaceTransaction(this.pool, input.workspaceId, async (client) => {
+      const locked = await client.query<{ attempts: number } & QueryResultRow>(
+        `SELECT attempts
+         FROM workspace_deletion_backup_proofs
+         WHERE workspace_id = $1 AND request_id = $2
+           AND status IN ('pending', 'failed') AND claimed_by = $3
+         FOR UPDATE`,
+        [input.workspaceId, input.requestId, input.claimOwner],
+      );
+      const current = locked.rows[0];
+      if (!current) {
+        throw new Error("백업 증명 claim을 잃었거나 이미 검증되었습니다.");
+      }
+      const attempt = current.attempts + 1;
+      await client.query(
+        `INSERT INTO workspace_deletion_backup_checks (
+           workspace_id, request_id, attempt, provider_id, status, checked_at,
+           blocking_recovery_point_count,
+           latest_blocking_recovery_point_created_at,
+           evidence, evidence_sha256, error
+         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, $10, $11)`,
+        [
+          input.workspaceId,
+          input.requestId,
+          attempt,
+          input.providerId,
+          input.status,
+          input.checkedAt,
+          input.blockingRecoveryPointCount,
+          input.latestBlockingRecoveryPointCreatedAt ?? null,
+          input.evidence ? JSON.stringify(input.evidence) : null,
+          input.evidenceSha256 ?? null,
+          input.lastError ?? null,
+        ],
+      );
+      const updated = await client.query(
+        `UPDATE workspace_deletion_backup_proofs SET
+           status = $4, provider_id = $5, attempts = $6,
+           blocking_recovery_point_count = $7,
+           latest_blocking_recovery_point_created_at = $8,
+           evidence_sha256 = $9, last_checked_at = $10,
+           verified_at = CASE WHEN $4 = 'verified' THEN $10::timestamptz ELSE NULL END,
+           last_error = $11, claimed_by = NULL, claimed_until = NULL
+         WHERE workspace_id = $1 AND request_id = $2 AND claimed_by = $3`,
+        [
+          input.workspaceId,
+          input.requestId,
+          input.claimOwner,
+          input.status,
+          input.providerId,
+          attempt,
+          input.blockingRecoveryPointCount,
+          input.latestBlockingRecoveryPointCreatedAt ?? null,
+          input.evidenceSha256 ?? null,
+          input.checkedAt,
+          input.lastError ?? null,
+        ],
+      );
+      if (updated.rowCount !== 1) {
+        throw new Error("백업 증명 상태가 동시에 변경되었습니다.");
+      }
+      if (event) await insertOutboxEvents(client, [event]);
+    });
+  }
 
   async inventory(workspaceId: string, at: string): Promise<WorkspaceDeletionPlan> {
     return withWorkspaceTransaction(this.pool, workspaceId, async (client) => {
@@ -119,11 +365,14 @@ export class PostgresWorkspaceDeletionRepository
           WHERE workspace_id = $1 AND derivative_object_key IS NOT NULL
           UNION ALL
           SELECT rc.work_id, 'case_capture'::text AS store_kind,
-            cc.object_key, false AS force_delete
-          FROM case_captures cc
+            artifact.object_key, false AS force_delete
+          FROM case_capture_artifacts artifact
+          INNER JOIN case_captures cc
+            ON cc.workspace_id = artifact.workspace_id
+           AND cc.id = artifact.capture_id
           INNER JOIN rights_cases rc
             ON rc.workspace_id = cc.workspace_id AND rc.id = cc.case_id
-          WHERE cc.workspace_id = $1 AND cc.object_key IS NOT NULL
+          WHERE artifact.workspace_id = $1
           UNION ALL
           SELECT rc.work_id, 'case_evidence'::text AS store_kind,
             cea.upload_object_key AS object_key, true AS force_delete
@@ -138,6 +387,33 @@ export class PostgresWorkspaceDeletionRepository
           INNER JOIN rights_cases rc
             ON rc.workspace_id = cea.workspace_id AND rc.id = cea.case_id
           WHERE cea.workspace_id = $1 AND cea.evidence_object_key IS NOT NULL
+          UNION ALL
+          SELECT rc.work_id, 'case_evidence'::text AS store_kind,
+            inbound.original_message_object_key AS object_key,
+            false AS force_delete
+          FROM case_response_inbound_responses inbound
+          INNER JOIN case_response_deliveries delivery
+            ON delivery.workspace_id = inbound.workspace_id
+           AND delivery.id = inbound.delivery_id
+          INNER JOIN rights_cases rc
+            ON rc.workspace_id = delivery.workspace_id
+           AND rc.id = delivery.case_id
+          WHERE inbound.workspace_id = $1
+            AND inbound.original_message_object_key IS NOT NULL
+          UNION ALL
+          SELECT ld.work_id, 'license_signature_artifact'::text AS store_kind,
+            artifact.object_key, false AS force_delete
+          FROM license_signature_envelopes envelope
+          INNER JOIN license_documents ld
+            ON ld.workspace_id = envelope.workspace_id
+           AND ld.id = envelope.license_document_id
+          CROSS JOIN LATERAL (
+            VALUES
+              (envelope.source_document_object_key),
+              (envelope.completed_document_object_key),
+              (envelope.completion_certificate_object_key)
+          ) AS artifact(object_key)
+          WHERE envelope.workspace_id = $1 AND artifact.object_key IS NOT NULL
         `,
         [workspaceId],
       );
@@ -252,10 +528,14 @@ export class PostgresWorkspaceDeletionRepository
     });
   }
 
-  async save(request: WorkspaceDeletionRequest, event: OutboxEvent): Promise<void> {
+  async save(
+    request: WorkspaceDeletionRequest,
+    event: OutboxEvent,
+    expectedUpdatedAt: string,
+  ): Promise<void> {
     const snapshot = request.snapshot();
     await withWorkspaceTransaction(this.pool, snapshot.workspaceId, async (client) => {
-      await updateRequest(client, snapshot);
+      await updateRequest(client, snapshot, expectedUpdatedAt);
       if (snapshot.status === "cancelled") {
         await client.query(
           `
@@ -275,6 +555,7 @@ export class PostgresWorkspaceDeletionRepository
     request: WorkspaceDeletionRequest,
     heldWorkIds: string[],
     event: OutboxEvent,
+    expectedUpdatedAt: string,
   ): Promise<void> {
     const snapshot = request.snapshot();
     await withWorkspaceTransaction(this.pool, snapshot.workspaceId, async (client) => {
@@ -355,7 +636,18 @@ export class PostgresWorkspaceDeletionRepository
         `,
         [snapshot.workspaceId, snapshot.id, snapshot.completedAt],
       );
-      await updateRequest(client, snapshot);
+      await updateRequest(client, snapshot, expectedUpdatedAt);
+      const backupProof = snapshot.backupDeletionProof;
+      if (!backupProof) {
+        throw new Error("완료된 삭제 요청의 백업 증명 경계가 없습니다.");
+      }
+      await client.query(
+        `INSERT INTO workspace_deletion_backup_proofs (
+           workspace_id, request_id, boundary_at
+         ) VALUES ($1, $2, $3)
+         ON CONFLICT (workspace_id, request_id) DO NOTHING`,
+        [snapshot.workspaceId, snapshot.id, backupProof.boundaryAt],
+      );
       await insertOutboxEvents(client, [event]);
     });
   }
@@ -494,19 +786,28 @@ async function insertRequest(client: import("pg").PoolClient, snapshot: Workspac
   );
 }
 
-async function updateRequest(client: import("pg").PoolClient, snapshot: WorkspaceDeletionSnapshot) {
-  await client.query(
+async function updateRequest(
+  client: import("pg").PoolClient,
+  snapshot: WorkspaceDeletionSnapshot,
+  expectedUpdatedAt: string,
+) {
+  const result = await client.query(
     `
       UPDATE workspace_deletion_requests SET
         status = $3, policy_version = $4, requested_by_subject_hash = $5,
         inventory = $6::jsonb, retention_exceptions = $7::jsonb,
         scheduled_for = $8, attempts = $9, started_at = $10,
         completed_at = $11, cancelled_at = $12, last_error = $13,
-        created_at = $14, updated_at = $15
-      WHERE id = $1 AND workspace_id = $2
+        created_at = $14, updated_at = $15,
+        claimed_by = CASE WHEN $3 = 'executing' THEN claimed_by ELSE NULL END,
+        claimed_until = CASE WHEN $3 = 'executing' THEN claimed_until ELSE NULL END
+      WHERE id = $1 AND workspace_id = $2 AND updated_at = $16
     `,
-    requestValues(snapshot),
+    [...requestValues(snapshot), expectedUpdatedAt],
   );
+  if (result.rowCount !== 1) {
+    throw new Error("삭제 요청이 동시에 변경되었습니다.");
+  }
 }
 
 function requestValues(snapshot: WorkspaceDeletionSnapshot) {
@@ -547,7 +848,45 @@ function mapRequest(row: DeletionRequestRow): WorkspaceDeletionSnapshot {
   optionalDate(snapshot, "completedAt", row.completed_at);
   optionalDate(snapshot, "cancelledAt", row.cancelled_at);
   if (row.last_error) snapshot.lastError = row.last_error;
+  if (row.backup_deletion_proof) {
+    snapshot.backupDeletionProof = mapBackupProof(row.backup_deletion_proof);
+  }
+  if (row.retention_expiration) {
+    snapshot.retentionExpiration = mapRetentionExpiration(
+      row.retention_expiration,
+    );
+  }
   return snapshot;
+}
+
+function mapRetentionExpiration(
+  value: WorkspaceRetentionExpirationSummaryResponse,
+): WorkspaceRetentionExpirationSummaryResponse {
+  return {
+    completedWorks: Number(value.completedWorks),
+    executingWorks: Number(value.executingWorks),
+    failedWorks: Number(value.failedWorks),
+    pendingWorks: Number(value.pendingWorks),
+    totalWorks: Number(value.totalWorks),
+    ...(value.nextRetainedUntil
+      ? { nextRetainedUntil: toIsoString(value.nextRetainedUntil) }
+      : {}),
+  };
+}
+
+function mapBackupProof(
+  value: WorkspaceDeletionBackupProofResponse,
+): WorkspaceDeletionBackupProofResponse {
+  return {
+    attempts: value.attempts,
+    boundaryAt: toIsoString(value.boundaryAt),
+    blockingRecoveryPointCount: value.blockingRecoveryPointCount,
+    status: value.status,
+    ...(value.checkedAt ? { checkedAt: toIsoString(value.checkedAt) } : {}),
+    ...(value.evidenceSha256 ? { evidenceSha256: value.evidenceSha256 } : {}),
+    ...(value.lastError ? { lastError: value.lastError } : {}),
+    ...(value.verifiedAt ? { verifiedAt: toIsoString(value.verifiedAt) } : {}),
+  };
 }
 
 function mapObject(row: DeletionObjectRow): WorkspaceDeletionObject {

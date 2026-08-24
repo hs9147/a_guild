@@ -2,6 +2,7 @@ import type {
   CaseCaptureService,
   CaseEvidenceFormatValidationService,
   CaseEvidenceMalwareScanService,
+  DetectionNotificationService,
   OutboxEvent,
   OutboxEventHandler,
   MonitoringExecutionService,
@@ -19,6 +20,10 @@ export interface IntegrationEventHandlerOptions {
   caseEvidenceMalwareScanService?: Pick<
     CaseEvidenceMalwareScanService,
     "scan"
+  >;
+  detectionNotificationService?: Pick<
+    DetectionNotificationService,
+    "notify"
   >;
   log?: (entry: Record<string, unknown>) => void;
   vaultFormatValidationService?: Pick<
@@ -42,6 +47,30 @@ export function createIntegrationEventHandler(
   const log = options.log ?? (() => undefined);
 
   return async (event: OutboxEvent): Promise<void> => {
+    if (event.type === "detection.created") {
+      if (event.aggregateType !== "detection") {
+        throw new Error(
+          "신규 탐지 알림 이벤트의 aggregateType이 올바르지 않습니다.",
+        );
+      }
+      if (!options.detectionNotificationService) {
+        throw new Error("신규 탐지 알림 처리기가 구성되지 않았습니다.");
+      }
+      const result = await options.detectionNotificationService.notify(
+        event.workspaceId,
+        event.aggregateId,
+      );
+      log({
+        created: result.created,
+        detectionId: event.aggregateId,
+        event: "detection_notifications_created",
+        recipients: result.recipients,
+        skipped: result.skipped,
+        workspaceId: event.workspaceId,
+      });
+      return;
+    }
+
     if (event.type === "case.capture.requested") {
       if (event.aggregateType !== "case_capture") {
         throw new Error(

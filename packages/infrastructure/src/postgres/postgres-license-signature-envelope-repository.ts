@@ -11,6 +11,7 @@ import {
   type LicenseSignatureEnvelopeRepository,
   type LicenseSignatureEnvelopeSnapshot,
   type OutboxEvent,
+  type StoredLicenseSignatureArtifact,
 } from "@artist-guild/domain";
 import type { Pool, QueryResultRow } from "pg";
 
@@ -20,10 +21,18 @@ import { withWorkspaceTransaction } from "./workspace-transaction.js";
 
 interface LicenseSignatureEnvelopeRow extends QueryResultRow {
   completed_at: Date | null | string;
+  completed_document_archived_at: Date | null | string;
+  completed_document_object_key: null | string;
   completed_document_sha256: null | string;
+  completed_document_size_bytes: null | number | string;
   completed_signer_email: null | string;
   completed_signer_name: null | string;
   completion_proof_id: null | string;
+  completion_certificate_archived_at: Date | null | string;
+  completion_certificate_content_type: null | string;
+  completion_certificate_object_key: null | string;
+  completion_certificate_sha256: null | string;
+  completion_certificate_size_bytes: null | number | string;
   created_at: Date | string;
   created_by_subject: string;
   declined_at: Date | null | string;
@@ -41,6 +50,10 @@ interface LicenseSignatureEnvelopeRow extends QueryResultRow {
   sent_at: Date | null | string;
   signer_email: string;
   signer_name: string;
+  source_document_archived_at: Date | null | string;
+  source_document_object_key: null | string;
+  source_document_sha256: null | string;
+  source_document_size_bytes: null | number | string;
   status: LicenseSignatureEnvelopeStatus;
   updated_at: Date | string;
   voided_at: Date | null | string;
@@ -61,13 +74,25 @@ const ENVELOPE_COLUMNS = `
   provider_envelope_id,
   signer_email,
   signer_name,
+  source_document_object_key,
+  source_document_sha256,
+  source_document_size_bytes,
+  source_document_archived_at,
   status,
   sent_at,
   completed_at,
   completed_signer_email,
   completed_signer_name,
   completed_document_sha256,
+  completed_document_object_key,
+  completed_document_size_bytes,
+  completed_document_archived_at,
   completion_proof_id,
+  completion_certificate_object_key,
+  completion_certificate_sha256,
+  completion_certificate_content_type,
+  completion_certificate_size_bytes,
+  completion_certificate_archived_at,
   declined_at,
   decline_reason,
   voided_at,
@@ -87,9 +112,17 @@ export class PostgresLicenseSignatureEnvelopeRepository
 
   async create(
     envelope: LicenseSignatureEnvelope,
+    sourceArtifact: StoredLicenseSignatureArtifact,
     events: readonly OutboxEvent[] = [],
   ): Promise<CreateLicenseSignatureEnvelopeResult> {
     const snapshot = envelope.snapshot();
+    if (
+      snapshot.sourceDocumentArchivedAt !== sourceArtifact.archivedAt ||
+      snapshot.sourceDocumentSha256 !== sourceArtifact.sha256 ||
+      snapshot.sourceDocumentSizeBytes !== sourceArtifact.sizeBytes
+    ) {
+      throw new Error("전자서명 원본 보관 메타데이터가 봉투와 일치하지 않습니다.");
+    }
     try {
       return await withWorkspaceTransaction(
         this.pool,
@@ -100,10 +133,13 @@ export class PostgresLicenseSignatureEnvelopeRepository
               INSERT INTO license_signature_envelopes (
                 id, workspace_id, license_id, license_revision_number,
                 license_document_id, provider, provider_envelope_id,
-                signer_email, signer_name, status, sent_at,
-                created_by_subject, created_at, updated_at
+                signer_email, signer_name,
+                source_document_object_key, source_document_sha256,
+                source_document_size_bytes, source_document_archived_at,
+                status, sent_at, created_by_subject, created_at, updated_at
               ) VALUES (
-                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $13
+                $1, $2, $3, $4, $5, $6, $7, $8, $9,
+                $10, $11, $12, $13, $14, $15, $16, $17, $17
               )
               ON CONFLICT (id) DO NOTHING
               RETURNING ${ENVELOPE_COLUMNS}
@@ -118,6 +154,10 @@ export class PostgresLicenseSignatureEnvelopeRepository
               snapshot.providerEnvelopeId,
               snapshot.signerEmail,
               snapshot.signerName,
+              sourceArtifact.objectKey,
+              sourceArtifact.sha256,
+              sourceArtifact.sizeBytes,
+              sourceArtifact.archivedAt,
               snapshot.status,
               snapshot.sentAt ?? null,
               snapshot.createdBySubject,
@@ -206,6 +246,27 @@ export class PostgresLicenseSignatureEnvelopeRepository
     input: ApplyLicenseSignatureEnvelopeEventInput,
   ): Promise<ApplyLicenseSignatureEnvelopeEventResult> {
     const snapshot = input.envelope.snapshot();
+    if (
+      input.event.applied &&
+      snapshot.status === "completed" &&
+      (!input.artifacts ||
+        snapshot.completedDocumentArchivedAt !==
+          input.artifacts.completedDocument.archivedAt ||
+        snapshot.completedDocumentSha256 !==
+          input.artifacts.completedDocument.sha256 ||
+        snapshot.completedDocumentSizeBytes !==
+          input.artifacts.completedDocument.sizeBytes ||
+        snapshot.completionCertificateArchivedAt !==
+          input.artifacts.certificate.archivedAt ||
+        snapshot.completionCertificateContentType !==
+          input.artifacts.certificate.contentType ||
+        snapshot.completionCertificateSha256 !==
+          input.artifacts.certificate.sha256 ||
+        snapshot.completionCertificateSizeBytes !==
+          input.artifacts.certificate.sizeBytes)
+    ) {
+      throw new Error("전자서명 완료 보관 메타데이터가 봉투와 일치하지 않습니다.");
+    }
     return withWorkspaceTransaction(
       this.pool,
       snapshot.workspaceId,
@@ -271,16 +332,24 @@ export class PostgresLicenseSignatureEnvelopeRepository
                   completed_signer_email = $6,
                   completed_signer_name = $7,
                   completed_document_sha256 = $8,
-                  completion_proof_id = $9,
-                  declined_at = $10,
-                  decline_reason = $11,
-                  voided_at = $12,
-                  failed_at = $13,
-                  failure_code = $14,
-                  last_provider_event_id = $15,
-                  last_provider_event_at = $16,
-                  updated_at = $17
-              WHERE workspace_id = $1 AND id = $2 AND updated_at = $18
+                  completed_document_object_key = $9,
+                  completed_document_size_bytes = $10,
+                  completed_document_archived_at = $11,
+                  completion_proof_id = $12,
+                  completion_certificate_object_key = $13,
+                  completion_certificate_sha256 = $14,
+                  completion_certificate_content_type = $15,
+                  completion_certificate_size_bytes = $16,
+                  completion_certificate_archived_at = $17,
+                  declined_at = $18,
+                  decline_reason = $19,
+                  voided_at = $20,
+                  failed_at = $21,
+                  failure_code = $22,
+                  last_provider_event_id = $23,
+                  last_provider_event_at = $24,
+                  updated_at = $25
+              WHERE workspace_id = $1 AND id = $2 AND updated_at = $26
               RETURNING ${ENVELOPE_COLUMNS}
             `,
             [
@@ -292,7 +361,15 @@ export class PostgresLicenseSignatureEnvelopeRepository
               snapshot.completedSignerEmail ?? null,
               snapshot.completedSignerName ?? null,
               snapshot.completedDocumentSha256 ?? null,
+              input.artifacts?.completedDocument.objectKey ?? null,
+              snapshot.completedDocumentSizeBytes ?? null,
+              snapshot.completedDocumentArchivedAt ?? null,
               snapshot.completionProofId ?? null,
+              input.artifacts?.certificate.objectKey ?? null,
+              snapshot.completionCertificateSha256 ?? null,
+              snapshot.completionCertificateContentType ?? null,
+              snapshot.completionCertificateSizeBytes ?? null,
+              snapshot.completionCertificateArchivedAt ?? null,
               snapshot.declinedAt ?? null,
               snapshot.declineReason ?? null,
               snapshot.voidedAt ?? null,
@@ -342,6 +419,15 @@ export class PostgresLicenseSignatureEnvelopeRepository
       },
     );
   }
+
+  async recordEvents(
+    workspaceId: string,
+    events: readonly OutboxEvent[],
+  ): Promise<void> {
+    await withWorkspaceTransaction(this.pool, workspaceId, async (client) => {
+      await insertOutboxEvents(client, events);
+    });
+  }
 }
 
 function mapEnvelope(
@@ -374,8 +460,41 @@ function mapEnvelope(
     ...(row.completed_document_sha256
       ? { completedDocumentSha256: row.completed_document_sha256 }
       : {}),
+    ...(row.completed_document_archived_at
+      ? {
+          completedDocumentArchivedAt: toIsoString(
+            row.completed_document_archived_at,
+          ),
+        }
+      : {}),
+    ...(row.completed_document_size_bytes !== null
+      ? { completedDocumentSizeBytes: Number(row.completed_document_size_bytes) }
+      : {}),
     ...(row.completion_proof_id
       ? { completionProofId: row.completion_proof_id }
+      : {}),
+    ...(row.completion_certificate_archived_at
+      ? {
+          completionCertificateArchivedAt: toIsoString(
+            row.completion_certificate_archived_at,
+          ),
+        }
+      : {}),
+    ...(row.completion_certificate_content_type
+      ? {
+          completionCertificateContentType:
+            row.completion_certificate_content_type,
+        }
+      : {}),
+    ...(row.completion_certificate_sha256
+      ? { completionCertificateSha256: row.completion_certificate_sha256 }
+      : {}),
+    ...(row.completion_certificate_size_bytes !== null
+      ? {
+          completionCertificateSizeBytes: Number(
+            row.completion_certificate_size_bytes,
+          ),
+        }
       : {}),
     ...(row.declined_at
       ? { declinedAt: toIsoString(row.declined_at) }
@@ -389,6 +508,15 @@ function mapEnvelope(
       : {}),
     ...(row.last_provider_event_at
       ? { lastProviderEventAt: toIsoString(row.last_provider_event_at) }
+      : {}),
+    ...(row.source_document_archived_at
+      ? { sourceDocumentArchivedAt: toIsoString(row.source_document_archived_at) }
+      : {}),
+    ...(row.source_document_sha256
+      ? { sourceDocumentSha256: row.source_document_sha256 }
+      : {}),
+    ...(row.source_document_size_bytes !== null
+      ? { sourceDocumentSizeBytes: Number(row.source_document_size_bytes) }
       : {}),
   };
 }

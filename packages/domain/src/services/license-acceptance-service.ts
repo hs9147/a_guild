@@ -196,6 +196,17 @@ export class LicenseAcceptanceService {
       licenseSnapshot.status !== "issued" ||
       licenseSnapshot.revisionNumber !== stored.licenseRevisionNumber
     ) {
+      // Another identical request can commit the license and session between
+      // the initial session read and this license read. The repository commits
+      // both rows atomically, so re-reading the session distinguishes that
+      // successful replay from a genuine license/session conflict.
+      const replayed = await this.sessions.findById(
+        command.workspaceId,
+        command.sessionId,
+      );
+      if (replayed?.status === "accepted") {
+        return this.publicView(replayed);
+      }
       throw new DomainConflictError(
         "라이선스 상태 또는 리비전이 수락 세션과 일치하지 않습니다.",
       );

@@ -5,6 +5,8 @@ import {
 } from "jose";
 
 export interface AuthenticatedPrincipal {
+  authenticatedAt?: string;
+  authenticationMethods?: string[];
   email?: string;
   issuer?: string;
   subject: string;
@@ -63,6 +65,17 @@ export class OidcAuthenticator implements RequestAuthenticator {
       }
 
       return {
+        ...(typeof result.payload.auth_time === "number"
+          ? {
+              authenticatedAt: new Date(
+                result.payload.auth_time * 1_000,
+              ).toISOString(),
+            }
+          : {}),
+        ...(Array.isArray(result.payload.amr) &&
+        result.payload.amr.every((value) => typeof value === "string")
+          ? { authenticationMethods: [...result.payload.amr] as string[] }
+          : {}),
         ...(typeof result.payload.email === "string"
           ? { email: result.payload.email }
           : {}),

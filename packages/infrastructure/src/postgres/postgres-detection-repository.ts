@@ -5,6 +5,7 @@ import type {
 } from "@artist-guild/contracts";
 import {
   detectionDedupeKey,
+  mergeDetectionOccurrence,
   type Detection,
   type DetectionRepository,
   type OutboxEvent,
@@ -116,7 +117,7 @@ export class PostgresDetectionRepository implements DetectionRepository {
                 SELECT ${DETECTION_COLUMNS}
                 FROM detections
                 WHERE workspace_id = $1 AND work_id = $2
-                ORDER BY last_seen_at DESC
+                ORDER BY last_seen_at DESC, id DESC
               `,
               [workspaceId, workId],
             )
@@ -125,10 +126,47 @@ export class PostgresDetectionRepository implements DetectionRepository {
                 SELECT ${DETECTION_COLUMNS}
                 FROM detections
                 WHERE workspace_id = $1
-                ORDER BY last_seen_at DESC
+                ORDER BY last_seen_at DESC, id DESC
               `,
               [workspaceId],
             );
+
+        return result.rows.map(mapDetection);
+      },
+    );
+  }
+
+  async findPageByWorkspace(input: {
+    after?: { id: string; lastSeenAt: string };
+    limit: number;
+    workspaceId: string;
+    workId?: string;
+  }): Promise<DetectionResponse[]> {
+    return withWorkspaceTransaction(
+      this.pool,
+      input.workspaceId,
+      async (client) => {
+        const result = await client.query<DetectionRow>(
+          `
+            SELECT ${DETECTION_COLUMNS}
+            FROM detections
+            WHERE workspace_id = $1
+              AND ($2::text IS NULL OR work_id = $2)
+              AND (
+                $3::timestamptz IS NULL OR
+                (last_seen_at, id) < ($3::timestamptz, $4::text)
+              )
+            ORDER BY last_seen_at DESC, id DESC
+            LIMIT $5
+          `,
+          [
+            input.workspaceId,
+            input.workId ?? null,
+            input.after?.lastSeenAt ?? null,
+            input.after?.id ?? null,
+            input.limit,
+          ],
+        );
 
         return result.rows.map(mapDetection);
       },
@@ -177,6 +215,99 @@ export class PostgresDetectionRepository implements DetectionRepository {
         const row = result.rows[0];
 
         return row ? mapDetection(row) : null;
+      },
+    );
+  }
+
+  async recordAtomic(
+    detection: Detection,
+    eventFactory: (
+      stored: DetectionResponse,
+      created: boolean,
+    ) => OutboxEvent,
+  ): Promise<{ created: boolean; detection: DetectionResponse }> {
+    const candidate = detection.snapshot();
+    const dedupeKey = detectionDedupeKey(
+      candidate.provider,
+      candidate.workId,
+      candidate.sourceUrl,
+    );
+    return withWorkspaceTransaction(
+      this.pool,
+      candidate.workspaceId,
+      async (client) => {
+        await client.query(
+          "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+          [`${candidate.workspaceId}:${dedupeKey}`],
+        );
+        const existingResult = await client.query<DetectionRow>(
+          `
+            SELECT ${DETECTION_COLUMNS}
+            FROM detections
+            WHERE workspace_id = $1 AND dedupe_key = $2
+            FOR UPDATE
+          `,
+          [candidate.workspaceId, dedupeKey],
+        );
+        const existingRow = existingResult.rows[0];
+        const created = existingRow === undefined;
+        const stored = existingRow
+          ? mergeDetectionOccurrence(mapDetection(existingRow), candidate)
+          : candidate;
+
+        if (created) {
+          await client.query(
+            `
+              INSERT INTO detections (
+                id, workspace_id, work_id, dedupe_key, provider,
+                provider_result_id, provider_score, source_url, image_url,
+                domain, fingerprint, match_type, review_status, review_note,
+                reviewed_at, detected_at, first_seen_at, last_seen_at,
+                occurrence_count, created_at, updated_at
+              ) VALUES (
+                $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                $12, $13, $14, $15, $16, $17, $18, $19, $20, $21
+              )
+            `,
+            detectionValues(stored, dedupeKey),
+          );
+        } else {
+          await client.query(
+            `
+              UPDATE detections SET
+                provider_result_id = $3,
+                provider_score = $4,
+                image_url = $5,
+                fingerprint = $6,
+                match_type = $7,
+                review_status = $8,
+                review_note = $9,
+                reviewed_at = $10,
+                last_seen_at = $11,
+                occurrence_count = $12,
+                updated_at = $13
+              WHERE workspace_id = $1 AND id = $2
+            `,
+            [
+              stored.workspaceId,
+              stored.id,
+              stored.providerResultId ?? null,
+              stored.providerScore ?? null,
+              stored.imageUrl ?? null,
+              stored.fingerprint ?? null,
+              stored.matchType,
+              stored.reviewStatus,
+              stored.reviewNote ?? null,
+              stored.reviewedAt ?? null,
+              stored.lastSeenAt,
+              stored.occurrenceCount,
+              stored.updatedAt,
+            ],
+          );
+        }
+
+        await insertOutboxEvents(client, [eventFactory(stored, created)]);
+        return { created, detection: stored };
       },
     );
   }
@@ -266,6 +397,35 @@ export class PostgresDetectionRepository implements DetectionRepository {
       },
     );
   }
+}
+
+function detectionValues(
+  snapshot: DetectionResponse,
+  dedupeKey: string,
+): unknown[] {
+  return [
+    snapshot.id,
+    snapshot.workspaceId,
+    snapshot.workId,
+    dedupeKey,
+    snapshot.provider,
+    snapshot.providerResultId ?? null,
+    snapshot.providerScore ?? null,
+    snapshot.sourceUrl,
+    snapshot.imageUrl ?? null,
+    snapshot.domain,
+    snapshot.fingerprint ?? null,
+    snapshot.matchType,
+    snapshot.reviewStatus,
+    snapshot.reviewNote ?? null,
+    snapshot.reviewedAt ?? null,
+    snapshot.detectedAt,
+    snapshot.firstSeenAt,
+    snapshot.lastSeenAt,
+    snapshot.occurrenceCount,
+    snapshot.createdAt,
+    snapshot.updatedAt,
+  ];
 }
 
 function mapDetection(row: DetectionRow): DetectionResponse {

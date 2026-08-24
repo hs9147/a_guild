@@ -5,6 +5,7 @@ import type {
 
 export interface CreateVaultDownloadTargetInput {
   contentType: string;
+  downloadPath?: string;
   expiresAt: string;
   fileId: string;
   fileName: string;

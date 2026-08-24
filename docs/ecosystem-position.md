@@ -50,7 +50,7 @@ a_guild는 자문하지 않는다. **길드 네트워크 채널(C4)에서 프로
 
 society가 확인한 a_guild 표면: `/v1/works`, `/v1/workspaces`, `/v1/cases`, `/v1/detections`, `/v1/licenses`, `/v1/monitoring/*`, `/v1/system/capabilities`.
 
-> **단 society Directory와 a_guild 프로필의 경계는 미해결이다.** society I-2에 따르면 Directory는 색인·참조만 갖고 프로필 본문은 a_guild에 남는데, **"어디까지가 색인이고 어디부터가 본문인가"가 정해져 있지 않다.** society 구현 착수 시점의 과제이며, 그때 a_guild의 입력이 필요하다.
+> **2026-08-24 경계 확정·구현:** society Directory는 `name`·`orgRef`·`profileRef` 색인만 소유하고 프로필 본문은 a_guild에 남는다. society는 `profileRef`를 불투명 참조로 취급한다. a_guild는 새 회원 검색이나 신원 발급 표면을 만들지 않으며 OIDC 소비자로 유지한다. 이 계약은 `/v1/system/capabilities`의 `directoryProfileBoundary`로 공개한다.
 
 ---
 
@@ -86,6 +86,6 @@ terra가 `/v1/monitoring/runs/summary`·`/v1/monitoring/runs`를 집계 후보�
 | A2A | **해당 없음** — 자문 에이전트가 아니다 |
 | 신원 | **변경 없음** — OIDC 소비자 설계가 그대로 맞다 |
 | 환경 | A(단독). B의 사양에 영향을 주지 않는다 |
-| 향후 입력이 필요한 것 | Directory ↔ 프로필 경계(§2), terra 집계 제공(§4) |
+| 향후 입력이 필요한 것 | terra 집계 제공(§4) |
 
 **a_guild는 자기 로드맵대로 진행하면 된다.** 생태계 결정이 a_guild의 진행을 막거나 바꾸지 않는다.

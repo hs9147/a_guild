@@ -52,7 +52,9 @@ export class HmacEvidenceManifestIntegrity
     }
   }
 
-  seal(manifest: EvidenceManifest): EvidenceManifestIntegrity {
+  async seal(
+    manifest: EvidenceManifest,
+  ): Promise<EvidenceManifestIntegrity> {
     const canonical = canonicalizeEvidenceManifest(manifest);
 
     return {
@@ -63,6 +65,10 @@ export class HmacEvidenceManifestIntegrity
         .digest("hex"),
       signature: signatureFor(canonical, this.key),
     };
+  }
+
+  verificationKey(): null {
+    return null;
   }
 
   verify(

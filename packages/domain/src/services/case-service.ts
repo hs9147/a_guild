@@ -1,4 +1,5 @@
 import type {
+  CaseCounterparty,
   RightsCaseResponse,
   RightsCaseStatus,
 } from "@artist-guild/contracts";
@@ -28,6 +29,14 @@ export class CaseService {
     return this.cases.findAllByWorkspace(workspaceId);
   }
 
+  listPage(input: {
+    after?: { id: string; updatedAt: string };
+    limit: number;
+    workspaceId: string;
+  }): Promise<RightsCaseResponse[]> {
+    return this.cases.findPageByWorkspace(input);
+  }
+
   async get(
     workspaceId: string,
     caseId: string,
@@ -43,6 +52,7 @@ export class CaseService {
     workspaceId: string,
     detectionId: string,
     note?: string,
+    counterparty?: CaseCounterparty,
   ): Promise<RightsCaseResponse> {
     const existing = await this.cases.findByDetectionId(
       workspaceId,
@@ -76,6 +86,7 @@ export class CaseService {
 
     const rightsCase = RightsCase.create(
       {
+        ...(counterparty ? { counterparty } : {}),
         detectionId,
         ...(note ? { note } : {}),
         subjectUrl: detection.sourceUrl,
@@ -142,6 +153,56 @@ export class CaseService {
               this.dependencies,
             ),
           ];
+
+    await this.cases.save(rightsCase, events);
+    return updated;
+  }
+
+  async updateDetails(
+    workspaceId: string,
+    caseId: string,
+    input: {
+      counterparty?: CaseCounterparty | null;
+      resolution?: { outcome: string; reason: string };
+    },
+    updatedBySubject: string,
+  ): Promise<RightsCaseResponse> {
+    const snapshot = await this.cases.findById(workspaceId, caseId);
+
+    if (!snapshot) {
+      throw new DomainNotFoundError("사건을 찾을 수 없습니다.");
+    }
+
+    const rightsCase = RightsCase.restore(snapshot);
+    const changed = rightsCase.updateDetails(
+      input,
+      updatedBySubject,
+      this.dependencies,
+    );
+    const updated = rightsCase.snapshot();
+    const events = changed
+      ? [
+          createOutboxEvent(
+            {
+              aggregateId: updated.id,
+              aggregateType: "case",
+              occurredAt: updated.updatedAt,
+              payload: {
+                counterpartyUpdated:
+                  JSON.stringify(snapshot.counterparty) !==
+                  JSON.stringify(updated.counterparty),
+                resolutionRecorded:
+                  !snapshot.resolution && Boolean(updated.resolution),
+                status: updated.status,
+                workId: updated.workId,
+              },
+              type: "case.details.updated",
+              workspaceId: updated.workspaceId,
+            },
+            this.dependencies,
+          ),
+        ]
+      : [];
 
     await this.cases.save(rightsCase, events);
     return updated;

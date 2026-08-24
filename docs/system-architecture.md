@@ -589,7 +589,11 @@ DetectionProvider
 - manifest는 서버 서명 키로 서명해 변경 탐지를 가능하게 한다.
 - 서명은 자료 무결성 보조 수단이며 권리 귀속의 법적 보증이 아니다.
 
-현재 구현은 공개 URL의 제한된 HTTP 응답을 URL별 새 버전으로 수집하고 성공 바이트의 SHA-256 또는 실패 결과를 종결 기록으로 남긴다. 선택적 browser screenshot은 동일한 SSRF 방어로 선취한 HTML만 JavaScript·service worker·network가 차단된 no-egress Chromium container에서 제한 PNG로 렌더링하고 capture type·renderer·dimensions를 불변 기록한다. 사용자가 제출한 PDF·JPEG·PNG·WebP는 별도 quarantine에서 실바이트 무결성·ClamAV·제한 형식 검사를 거쳐 content-addressed 불변 증거로 승격한다. 삭제·출처 표시·라이선스 제안 대응 문서는 추가 전용 리비전으로 보존하고 명시적 승인 주체·시각과 승인 리비전을 고정한다. 새 발송은 승인 리비전을 복제한 불변 스냅샷과 멱등 키를 사용하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 별도 원장에 기록한다. 이 기록과 작품·공개 파일 메타데이터·탐지·사건 타임라인·관련 라이선스를 `schemaVersion: 1` manifest로 고정하고 canonical JSON SHA-256과 HMAC-SHA-256으로 봉인한다. PostgreSQL 행은 전이·UPDATE trigger와 RLS로 보호하며 조회와 JSON·CSV·A4 PDF 다운로드 전에 서명을 다시 검증한다. 기본 외부 발송 공급자는 비활성화되어 있고 실제 공급자 어댑터가 다음 단계다.
+현재 구현은 공개 URL의 제한된 HTTP 응답을 URL별 새 버전으로 수집하고 성공 바이트의 SHA-256 또는 실패 결과를 종결 기록으로 남긴다. 선택적 browser screenshot은 동일한 SSRF 방어로 선취한 HTML만 JavaScript·service worker·network가 차단된 no-egress Chromium container에서 제한 PNG로 렌더링하고 capture type·renderer·dimensions를 불변 기록한다. 사용자가 제출한 PDF·JPEG·PNG·WebP는 별도 quarantine에서 실바이트 무결성·ClamAV·제한 형식 검사를 거쳐 content-addressed 불변 증거로 승격한다. 삭제·출처 표시·라이선스 제안 대응 문서는 추가 전용 리비전으로 보존하고 명시적 승인 주체·시각과 승인 리비전을 고정한다. 새 발송은 승인 리비전을 복제한 불변 스냅샷과 멱등 키를 사용하며 공급자 message ID·전달/반송/실패와 외부 수신 응답을 별도 원장에 기록한다. 이 기록과 작품·공개 파일 메타데이터·탐지·사건 타임라인·관련 라이선스를 `schemaVersion: 1` manifest로 고정하고 canonical JSON SHA-256과 AWS KMS/로컬 Ed25519 또는 레거시 HMAC-SHA-256으로 봉인한다. KMS는 4KiB RAW 상한을 넘는 manifest를 위해 도메인 분리 SHA-256 커밋을 서명하고 `ed25519-sha256` 알고리즘으로 직접 manifest 서명과 구분한다. 선택적 RFC 3161 TSA는 nonce가 있는 요청과 응답의 imprint·정책·인증서 체인·서명·신뢰 시각을 검증해 DER 원문과 SHA-256을 서명 envelope에 결합한다. 인증서 상태 모드를 켜면 실제 CMS signer·직계 issuer를 고정하고 서명 CRL의 유효 기간·폐기 여부 또는 nonce OCSP 응답의 서명·responder 권한·`good` 상태를 검증해 인증서와 원문을 같은 불변 증거에 보존한다. Ed25519 공개키는 인증 없는 OKP JWK endpoint로 제공하고 전달된 manifest의 stateless 검증 endpoint도 별도 업무 조회 없이 노출한다. PostgreSQL 행은 전이·UPDATE trigger와 RLS로 보호하며 조회와 JSON·CSV·A4 PDF 다운로드 전에 서명과 TSA 원문 연결을 다시 검증한다. 기본 외부 발송 공급자는 비활성화되어 있으며 운영에서는 HTTPS·Bearer 인증·회전 secret·멱등 키를 강제하는 JSON 어댑터를 명시적으로 활성화한다.
+
+S3에 먼저 저장됐지만 DB 원장 커밋에 실패한 캡처 객체는 기본 24시간 유예 뒤 key 형식과 workspace-scoped 주 원본·artifact 참조를 대조해 정리한다. Worker는 S3 continuation cursor와 분류·삭제 건수, 실패를 추가 전용 원장에 기록하고, `manage_audit` 운영 API는 대기 건수·최근 종결 결과·최장 처리 지연을 임계값 상태로 제공한다.
+
+공급자 수신 메일은 제한 RFC822/MIME parser로 본문과 최대 10개 첨부를 분리한다. event ID·canonical payload SHA-256·원본 SHA-256/크기/저장 시각을 불변 원장에 고정하고 첨부는 사용자 제출과 같은 quarantine·ClamAV·형식 검사 파이프라인에 합류한다. 확장 증거 ZIP은 비공개 원본 `.eml`을 다시 해시한 뒤에만 포함한다.
 
 ### 9.2 외부 연락 안전장치
 
@@ -655,6 +659,21 @@ DetectionProvider
 - 다수 작품을 포함하는 계약
 - 국가·기간·매체별 이용 범위
 
+### 10.4 신청자 활동 사실과 Directory 경계
+
+ANS 심사용 공개는 작업공간 업무 조회 API가 아니다. 신청자가 명시적으로 동의하면 서비스가 신청자의 활성 작업공간을 찾고 각 작업공간에서 별도 FORCE RLS 트랜잭션으로 신청자 자신이 만든 서버 사실만 수집한다. 이후 작품·작업공간 원본 식별자와 사용자 주장 필드를 제거한 동결 스냅샷을 만든다. 지정 심사자는 자신의 OIDC `(issuer, subject)`와 별도 access token을 모두 증명해야 이 스냅샷을 읽을 수 있다.
+
+공개 대상은 변경 불가 작품 생성 주체·서버 등록 시각, 신청자가 남긴 추가 전용 리비전, 라이선스 수락과 외부 전자서명 완료 사실이다. `authoredAt`, `firstPublishedAt`, `publicationUrls`는 사용자 주장이라 내보내지 않는다. 이 공개는 서버 기록 활동을 뜻할 뿐 저작권 등록·저작자성·권리 귀속을 보증하지 않는다.
+
+| 영역 | 소유자 | 계약 |
+| --- | --- | --- |
+| Directory 색인 | society | `name`, `orgRef`, `profileRef`만 보존 |
+| 프로필 본문 | a_guild | society에는 불투명 `profileRef`만 제공 |
+| 사용자 인증 | 독립 OIDC 발급자 | a_guild는 소비자이며 신원 발급을 하지 않음 |
+| 심사 공개 | a_guild 신청자 | 동의·지정 심사자·최소 동결 스냅샷 |
+
+따라서 society용 길드 회원 검색 표면이나 심사자용 RLS 횡단 조회를 추가하지 않는다. 기계 판독 경계는 `/v1/system/capabilities`의 `directoryProfileBoundary`에 있고 상세 계약은 [신청자 활동 사실 공개](./subject-activity-disclosures.md)를 따른다.
+
 ---
 
 ## 11. API 설계
@@ -686,8 +705,11 @@ DetectionProvider
 /v1/licenses
 /v1/documents
 /v1/exports
+/v1/activity-disclosures
 /v1/deletion-requests
 /v1/subscription
+/v1/subscription/revisions
+/v1/webhooks/subscriptions/{provider}
 /v1/admin
 ```
 
@@ -912,9 +934,14 @@ OpenTelemetry 호환 방식으로 로그, 메트릭과 트레이스를 연결한
 - 공급자별 탐지 성공률·지연·비용
 - 신규 결과와 사용자 유효 판정 비율
 - 문서 생성 시간과 실패율
+- KMS 공개키 조회·서명, TSA query 생성·제출·로컬 검증의 성공/실패·평균/최대 지연과 연속 실패
 - 이메일 발송·반송률
 - 데이터 삭제 완료 시간
 - 저장량과 전송량
+
+API 프로세스는 KMS·TSA 관측을 최대 1,000건 ring buffer와 누적 집계로 유지한다. `manage_audit` 상태 API와 운영 화면에는 고정 allowlist 오류 코드만 노출하며 key ARN·TSA URL·token·인증서 경로·오류 원문은 제외한다. 최근 15분 실패는 warning, 기본 3회 연속 실패는 critical이다. observer 자체 오류는 서명·타임스탬프 제어 흐름을 바꾸지 않는다. 별도 Prometheus endpoint는 프로세스 시작 시각, 서비스별 단조 counter, duration sum/count·최대값, 연속 실패와 alert one-hot gauge를 `no-store` text exposition으로 제공한다. 중앙 scraper는 인증된 각 replica target을 수집·합산하며 service discovery와 alert rule 배포는 운영 인프라 책임이다.
+
+TSA 교체 CLI는 새 CA·policy·CRL/OCSP 설정으로 임의 commitment를 실제 timestamp해 배포 전 fail-closed 검증한다. 별도 archive verifier는 내보낸 패키지의 request/response, CMS signer와 저장 signer/issuer, CRL 또는 OCSP 원문을 원 `checkedAt` 기준으로 재검증한다. stdout에는 식별 가능한 원문·경로·token 없이 policy·serial·SHA-256·시각·상태 방식만 남기며, 새 설정과 과거 표본이 모두 통과해야 canary 배포를 진행한다.
 
 파일명, 원본 URL 토큰, 계약 본문과 개인정보는 로그에 기록하지 않는다.
 
@@ -1192,7 +1219,7 @@ infra/
 3. 원본을 직접 저장할지 외부 클라우드 연결 옵션을 병행할지 결정한다.
 4. 첫 이미지 탐지 공급자의 품질·비용·데이터 보존 조건을 검증한다.
 5. 외부 공급자에 전달할 파생 이미지 규격을 정한다.
-6. 증거 manifest의 서버 서명 방식과 키 보관 정책을 정한다.
+6. 운영 증거 서명은 비반출 AWS KMS Ed25519 key를 기본으로 하고 로컬 개인키는 전환·개발 용도로만 허용한다.
 7. 기본 파일·사건·감사 로그 보존 기간을 확정한다.
 8. 대응 문서의 첫 지원 국가와 플랫폼을 정한다.
 9. 구독 요금제별 저장량과 탐지 한도를 정한다.

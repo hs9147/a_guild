@@ -17,11 +17,29 @@ export interface CreateLicenseSignatureProviderEnvelopeResult {
   status: "pending" | "sent";
 }
 
+export interface FetchLicenseSignatureCompletionArtifactsInput {
+  completionProofId: string;
+  providerEnvelopeId: string;
+}
+
+export interface LicenseSignatureCompletionArtifact {
+  bytes: Uint8Array;
+  contentType: string;
+}
+
+export interface FetchLicenseSignatureCompletionArtifactsResult {
+  certificate: LicenseSignatureCompletionArtifact;
+  completedDocument: LicenseSignatureCompletionArtifact;
+}
+
 export interface LicenseSignatureProvider {
   readonly providerId: string;
   createEnvelope(
     input: CreateLicenseSignatureProviderEnvelopeInput,
   ): Promise<CreateLicenseSignatureProviderEnvelopeResult>;
+  fetchCompletionArtifacts(
+    input: FetchLicenseSignatureCompletionArtifactsInput,
+  ): Promise<FetchLicenseSignatureCompletionArtifactsResult>;
 }
 
 export class LicenseSignatureProviderError extends Error {
@@ -37,8 +55,10 @@ export class LicenseSignatureProviderError extends Error {
 }
 
 export interface VerifyLicenseSignatureWebhookInput {
+  algorithm?: string;
   payload: unknown;
   provider: string;
+  rawPayload?: Uint8Array;
   signature: string | undefined;
   timestamp: string | undefined;
 }
@@ -46,5 +66,8 @@ export interface VerifyLicenseSignatureWebhookInput {
 export interface LicenseSignatureWebhookVerifier {
   verify(
     input: VerifyLicenseSignatureWebhookInput,
-  ): Promise<{ payloadSha256: string }>;
+  ): Promise<{
+    normalizedPayload?: import("@artist-guild/contracts").LicenseSignatureWebhookRequest;
+    payloadSha256: string;
+  }>;
 }

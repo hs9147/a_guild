@@ -18,13 +18,94 @@ export interface SystemCapability {
     | "documents"
     | "notifications"
     | "subscription"
-    | "audit";
+    | "audit"
+    | "subject-activity-disclosure";
   status: "implemented" | "skeleton" | "planned";
 }
 
 export interface CapabilitiesResponse {
   architecture: "modular-monolith";
   capabilities: SystemCapability[];
+  directoryProfileBoundary: {
+    directoryIndexFields: readonly ["name", "orgRef", "profileRef"];
+    profileBodyOwner: "artist-guild";
+    profileReferenceMode: "opaque-reference";
+  };
+}
+
+export type SubjectActivityDisclosurePurpose = "ans_certification";
+
+export interface CreateSubjectActivityDisclosureRequest {
+  consentAcknowledged: true;
+  expiresInSeconds?: number;
+  purpose: SubjectActivityDisclosurePurpose;
+  reviewerIssuer: string;
+  reviewerSubject: string;
+}
+
+export interface SubjectActivityWorkRegistrationFact {
+  createdBySubject: string;
+  factId: string;
+  registeredAt: string;
+  revisions: Array<{
+    changedAt: string;
+    changedBySubject: string;
+    revisionNumber: number;
+  }>;
+}
+
+export interface SubjectActivityLicenseAcceptanceFact {
+  acceptedAt: string;
+  acceptanceMethod: "clickwrap" | "external_signature" | "recorded";
+  factId: string;
+  workRegistrationFactId: string;
+}
+
+export interface SubjectActivitySignatureCompletionFact {
+  completedAt: string;
+  completionProofSha256: string;
+  factId: string;
+  workRegistrationFactId: string;
+}
+
+export interface SubjectActivityDisclosureResponse {
+  applicant: { issuer: string; subject: string };
+  consent: {
+    acknowledgedAt: string;
+    version: "artist-guild-ans-activity-disclosure-v1";
+  };
+  expiresAt: string;
+  facts: {
+    licenseAcceptances: SubjectActivityLicenseAcceptanceFact[];
+    signatureCompletions: SubjectActivitySignatureCompletionFact[];
+    workRegistrations: SubjectActivityWorkRegistrationFact[];
+  };
+  id: string;
+  issuedAt: string;
+  legalMeaning: "server_recorded_activity_not_rights_ownership";
+  purpose: SubjectActivityDisclosurePurpose;
+  reviewer: { issuer: string; subject: string };
+  revokedAt?: string;
+  schemaVersion: 1;
+}
+
+export interface CreateSubjectActivityDisclosureResponse {
+  accessToken: string;
+  disclosure: SubjectActivityDisclosureResponse;
+}
+
+export interface SubjectActivityDisclosureSummaryResponse {
+  expiresAt: string;
+  id: string;
+  issuedAt: string;
+  purpose: SubjectActivityDisclosurePurpose;
+  reviewer: { issuer: string; subject: string };
+  revokedAt?: string;
+  status: "active" | "expired" | "revoked";
+}
+
+export interface ListSubjectActivityDisclosuresResponse {
+  items: SubjectActivityDisclosureSummaryResponse[];
 }
 
 export type WorkspaceRole =
@@ -81,6 +162,150 @@ export interface UpsertWorkspaceMembershipRequest {
   role: WorkspaceRole;
 }
 
+export interface InviteWorkspaceMembershipRequest {
+  role: Exclude<WorkspaceRole, "owner">;
+  subject: string;
+}
+
+export interface TransferWorkspaceOwnershipRequest {
+  confirmation: string;
+  newOwnerSubject: string;
+}
+
+export interface WorkspaceOwnershipTransferResponse {
+  newOwner: WorkspaceMembershipResponse;
+  previousOwner: WorkspaceMembershipResponse;
+  transferredAt: string;
+  workspaceId: string;
+}
+
+export type WorkspaceInvitationStatus = "accepted" | "cancelled" | "expired" | "pending";
+
+export interface WorkspaceEmailInvitationResponse {
+  acceptedAt?: string;
+  acceptedByEmail?: string;
+  acceptedBySubject?: string;
+  createdAt: string;
+  createdBySubject: string;
+  email: string;
+  expiresAt: string;
+  id: string;
+  role: Exclude<WorkspaceRole, "owner">;
+  status: WorkspaceInvitationStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface CreateWorkspaceEmailInvitationRequest {
+  email: string;
+  expiresInSeconds?: number;
+  role: Exclude<WorkspaceRole, "owner">;
+}
+
+export interface CreateWorkspaceEmailInvitationResponse {
+  accessToken: string;
+  delivery?: WorkspaceEmailInvitationDeliveryResponse;
+  invitation: WorkspaceEmailInvitationResponse;
+}
+
+export type WorkspaceEmailInvitationDeliveryStatus =
+  | "failed"
+  | "sending"
+  | "sent";
+
+export interface WorkspaceEmailInvitationDeliveryResponse {
+  attemptNumber: number;
+  attemptedAt: string;
+  failureCode?: string;
+  failureMessage?: string;
+  id: string;
+  invitationId: string;
+  provider: string;
+  providerMessageId?: string;
+  sentAt?: string;
+  status: WorkspaceEmailInvitationDeliveryStatus;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface RetryWorkspaceEmailInvitationDeliveryRequest {
+  accessToken: string;
+}
+
+export interface ListWorkspaceEmailInvitationDeliveriesResponse {
+  items: WorkspaceEmailInvitationDeliveryResponse[];
+  nextCursor: null | string;
+}
+
+export interface ListWorkspaceEmailInvitationsResponse {
+  items: WorkspaceEmailInvitationResponse[];
+  nextCursor: null | string;
+}
+
+export interface AcceptWorkspaceEmailInvitationRequest {
+  accessToken: string;
+}
+
+export type WorkspaceSupportAccessStatus = "active" | "expired" | "revoked";
+
+export interface WorkspaceSupportAccessGrantResponse {
+  createdAt: string;
+  createdBySubject: string;
+  expiresAt: string;
+  id: string;
+  reason: string;
+  revokedAt?: string;
+  revokedBySubject?: string;
+  status: WorkspaceSupportAccessStatus;
+  supportSubject: string;
+  updatedAt: string;
+  workspaceId: string;
+}
+
+export interface CreateWorkspaceSupportAccessGrantRequest {
+  expiresInSeconds?: number;
+  reason: string;
+  supportSubject: string;
+}
+
+export interface ListWorkspaceSupportAccessGrantsResponse {
+  items: WorkspaceSupportAccessGrantResponse[];
+  nextCursor: null | string;
+}
+
+export interface WorkspaceRetentionPolicyResponse {
+  activeLicenseRetentionDays: number;
+  approvedAt: string;
+  approvedBySubject: string;
+  changeReason: string;
+  evidencePackageRetentionDays: number;
+  licenseDocumentRetentionDays: number;
+  revision: number;
+  version: string;
+  workspaceId: string;
+}
+
+export interface CreateWorkspaceRetentionPolicyRequest {
+  activeLicenseRetentionDays: number;
+  changeReason: string;
+  confirmation: string;
+  evidencePackageRetentionDays: number;
+  licenseDocumentRetentionDays: number;
+  version: string;
+}
+
+export interface ListWorkspaceRetentionPoliciesResponse {
+  items: WorkspaceRetentionPolicyResponse[];
+  nextCursor: null | string;
+}
+
+export interface AuthenticationAssuranceResponse {
+  authenticatedAt?: string;
+  authenticationMethods: string[];
+  stepUpValidUntil?: string;
+  subject: string;
+}
+
 export type WorkspaceDeletionStatus =
   | "cancelled"
   | "completed"
@@ -108,8 +333,34 @@ export interface WorkspaceDeletionInventorySummary {
   totalWorks: number;
 }
 
+export type WorkspaceDeletionBackupProofStatus =
+  | "failed"
+  | "pending"
+  | "verified";
+
+export interface WorkspaceDeletionBackupProofResponse {
+  attempts: number;
+  boundaryAt: string;
+  blockingRecoveryPointCount: number;
+  checkedAt?: string;
+  evidenceSha256?: string;
+  lastError?: string;
+  status: WorkspaceDeletionBackupProofStatus;
+  verifiedAt?: string;
+}
+
+export interface WorkspaceRetentionExpirationSummaryResponse {
+  completedWorks: number;
+  executingWorks: number;
+  failedWorks: number;
+  nextRetainedUntil?: string;
+  pendingWorks: number;
+  totalWorks: number;
+}
+
 export interface WorkspaceDeletionRequestResponse {
   attempts: number;
+  backupDeletionProof?: WorkspaceDeletionBackupProofResponse;
   cancelledAt?: string;
   completedAt?: string;
   createdAt: string;
@@ -118,6 +369,7 @@ export interface WorkspaceDeletionRequestResponse {
   lastError?: string;
   policyVersion: string;
   retentionExceptions: WorkspaceDeletionRetentionException[];
+  retentionExpiration?: WorkspaceRetentionExpirationSummaryResponse;
   scheduledFor: string;
   startedAt?: string;
   status: WorkspaceDeletionStatus;
@@ -136,17 +388,41 @@ export interface ListWorkspaceDeletionRequestsResponse {
 
 export type WorkStatus = "draft" | "active" | "archived";
 
+export type WorkAiClassification =
+  | "ai_assisted"
+  | "ai_generated"
+  | "human"
+  | "mixed"
+  | "not_declared";
+
+export interface WorkAiDisclosureResponse {
+  classification: WorkAiClassification;
+  declaredAt: string;
+  declaredBySubject: string;
+  processNote?: string;
+  tools: string[];
+}
+
+export interface WorkAiDisclosureInput {
+  classification: WorkAiClassification;
+  processNote?: null | string;
+  tools?: string[];
+}
+
 export interface CreateWorkRequest {
+  aiDisclosure?: WorkAiDisclosureInput;
   authoredAt?: string;
   /** @deprecated authoredAt을 사용한다. */
   createdAt?: string;
   description?: string;
   firstPublishedAt?: string;
+  monitoring?: UpdateWorkMonitoringRequest;
   publicationUrls?: string[];
   title: string;
 }
 
 export interface UpdateWorkMetadataRequest {
+  aiDisclosure?: WorkAiDisclosureInput;
   authoredAt?: null | string;
   description?: null | string;
   firstPublishedAt?: null | string;
@@ -155,6 +431,7 @@ export interface UpdateWorkMetadataRequest {
 }
 
 export interface WorkMetadataRevisionResponse {
+  aiDisclosure: WorkAiDisclosureResponse;
   authoredAt?: string;
   changedAt: string;
   changedBySubject: string;
@@ -166,6 +443,7 @@ export interface WorkMetadataRevisionResponse {
 }
 
 export interface WorkResponse {
+  aiDisclosure: WorkAiDisclosureResponse;
   authoredAt?: string;
   createdAt: string;
   createdBySubject: string;
@@ -173,6 +451,10 @@ export interface WorkResponse {
   description?: string;
   firstPublishedAt?: string;
   id: string;
+  monitoringConfigurationChangedAt: string;
+  monitoringConfigurationChangedBySubject: string;
+  monitoringEnabled: boolean;
+  monitoringIntervalMinutes: number;
   publicationUrls: string[];
   revisions: WorkMetadataRevisionResponse[];
   status: WorkStatus;
@@ -190,7 +472,86 @@ export interface UpdateWorkStatusRequest {
   status: WorkStatus;
 }
 
+export interface UpdateWorkMonitoringRequest {
+  enabled: boolean;
+  intervalMinutes: number;
+}
+
+export type SubscriptionPlan = "creator" | "custom" | "free" | "pro" | "studio";
+export type SubscriptionStatus = "active" | "canceled" | "past_due" | "trialing";
+
+export interface SubscriptionLimits {
+  maxMonthlyMonitoringRuns?: number;
+  maxStorageBytes?: number;
+  maxWorks?: number;
+  minimumMonitoringIntervalMinutes: number;
+}
+
+export interface SubscriptionUsage {
+  monitoringRunsThisMonth: number;
+  storageBytes: number;
+  workCount: number;
+}
+
+export interface WorkspaceSubscriptionResponse {
+  changedBySubject: string;
+  currentRevisionNumber: number;
+  effectiveAt: string;
+  limits: SubscriptionLimits;
+  plan: SubscriptionPlan;
+  provider?: string;
+  providerCustomerId?: string;
+  providerSubscriptionId?: string;
+  status: SubscriptionStatus;
+  updatedAt: string;
+  usage: SubscriptionUsage;
+  workspaceId: string;
+}
+
+export type SubscriptionRevisionSource =
+  | "free_default"
+  | "migration_backfill"
+  | "provider_webhook";
+
+export interface WorkspaceSubscriptionRevisionResponse {
+  changedBySubject: string;
+  effectiveAt: string;
+  limits: SubscriptionLimits;
+  plan: SubscriptionPlan;
+  provider?: string;
+  providerCustomerId?: string;
+  providerEventId?: string;
+  providerSubscriptionId?: string;
+  revisionNumber: number;
+  source: SubscriptionRevisionSource;
+  status: SubscriptionStatus;
+  workspaceId: string;
+}
+
+export interface ListWorkspaceSubscriptionRevisionsResponse {
+  items: WorkspaceSubscriptionRevisionResponse[];
+}
+
+export interface SubscriptionProviderWebhookRequest {
+  eventId: string;
+  limits: SubscriptionLimits;
+  occurredAt: string;
+  plan: SubscriptionPlan;
+  providerCustomerId: string;
+  providerSubscriptionId: string;
+  status: SubscriptionStatus;
+  workspaceId: string;
+}
+
+export type SubscriptionProviderWebhookResponse =
+  | {
+      outcome: "applied" | "duplicate" | "stale";
+      subscription: WorkspaceSubscriptionResponse;
+    }
+  | { outcome: "ignored" };
+
 export type VaultFileKind = "public" | "source";
+export type VaultFileVisibility = "monitoring" | "private" | "public";
 
 export type VaultFileStatus =
   | "available"
@@ -217,6 +578,11 @@ export interface CreateVaultUploadRequest {
   fileKind: Extract<VaultFileKind, "source">;
   fileName: string;
   sizeBytes: number;
+  visibility?: VaultFileVisibility;
+}
+
+export interface UpdateVaultFileVisibilityRequest {
+  visibility: VaultFileVisibility;
 }
 
 export interface VaultFileResponse {
@@ -249,6 +615,9 @@ export interface VaultFileResponse {
   status: VaultFileStatus;
   updatedAt: string;
   versionNumber: number;
+  visibility: VaultFileVisibility;
+  visibilityChangedAt: string;
+  visibilityChangedBySubject: string;
   workId: string;
   workspaceId: string;
 }
@@ -340,7 +709,10 @@ export type RightsCaseStatus =
   | "resolved"
   | "closed_no_action";
 
-export type CaseTimelineEventType = "created" | "status_changed";
+export type CaseTimelineEventType =
+  | "created"
+  | "details_updated"
+  | "status_changed";
 
 export interface CaseTimelineEvent {
   at: string;
@@ -352,8 +724,31 @@ export interface CaseTimelineEvent {
 }
 
 export interface CreateCaseRequest {
+  counterparty?: CaseCounterparty;
   detectionId: string;
   note?: string;
+}
+
+export interface CaseCounterparty {
+  contactUrl?: string;
+  email?: string;
+  name?: string;
+  platform?: string;
+}
+
+export interface CaseResolutionRecord {
+  outcome: string;
+  reason: string;
+  recordedAt: string;
+  recordedBySubject: string;
+}
+
+export interface UpdateCaseDetailsRequest {
+  counterparty?: CaseCounterparty | null;
+  resolution?: {
+    outcome: string;
+    reason: string;
+  };
 }
 
 export interface UpdateCaseStatusRequest {
@@ -362,9 +757,11 @@ export interface UpdateCaseStatusRequest {
 }
 
 export interface RightsCaseResponse {
+  counterparty?: CaseCounterparty;
   createdAt: string;
   detectionId: string;
   id: string;
+  resolution?: CaseResolutionRecord;
   status: RightsCaseStatus;
   subjectUrl: string;
   timeline: CaseTimelineEvent[];
@@ -380,14 +777,45 @@ export interface ListCasesResponse {
 }
 
 export type CaseCaptureStatus = "captured" | "failed" | "requested";
-export type CaseCaptureType = "browser_screenshot" | "http_snapshot";
+export type CaseCaptureType =
+  | "authenticated_browser_screenshot"
+  | "browser_screenshot"
+  | "http_snapshot";
+export type CaseCaptureArtifactKind =
+  | "dom"
+  | "pdf"
+  | "response_headers"
+  | "screenshot"
+  | "snapshot";
+
+export interface CaseCaptureArtifactResponse {
+  capturedAt: string;
+  contentType: string;
+  kind: CaseCaptureArtifactKind;
+  sha256: string;
+  sizeBytes: number;
+}
 
 export interface RequestCaseCaptureRequest {
   captureType?: CaseCaptureType;
   sourceUrl?: string;
 }
 
+export interface RequestAuthenticatedCaseCaptureRequest {
+  approvalExpiresAt: string;
+  approvalReason: string;
+  riskAcknowledged: true;
+  sessionSecretReference: string;
+  sourceUrl: string;
+}
+
 export interface CaseCaptureResponse {
+  approvalConsumedAt?: string;
+  approvalExpiresAt?: string;
+  approvalReason?: string;
+  approvedAt?: string;
+  approvedBySubject?: string;
+  artifacts?: CaseCaptureArtifactResponse[];
   browserRenderer?: string;
   captureType: CaseCaptureType;
   capturedAt?: string;
@@ -403,6 +831,7 @@ export interface CaseCaptureResponse {
   requestedBySubject: string;
   screenshotHeight?: number;
   screenshotWidth?: number;
+  sessionSecretReferenceHash?: string;
   sha256?: string;
   sizeBytes?: number;
   sourceUrl: string;
@@ -415,6 +844,50 @@ export interface CaseCaptureResponse {
 export interface ListCaseCapturesResponse {
   items: CaseCaptureResponse[];
   nextCursor: null | string;
+}
+
+export interface CreateCaseCaptureDownloadResponse {
+  capture: CaseCaptureResponse;
+  target: VaultDownloadTargetResponse;
+}
+
+export interface CreateCaseCaptureArtifactDownloadResponse {
+  artifact: CaseCaptureArtifactResponse;
+  capture: CaseCaptureResponse;
+  target: VaultDownloadTargetResponse;
+}
+
+export interface CaseCaptureOperationsStatusResponse {
+  alerts: {
+    criticalDelayMs: number;
+    reasons: Array<
+      | "case_capture_cleanup_failed"
+      | "case_capture_processing_critical"
+      | "case_capture_processing_delayed"
+      | "case_capture_recent_failures"
+    >;
+    status: "critical" | "ok" | "warning";
+    warningDelayMs: number;
+  };
+  cleanup: {
+    latest: null | {
+      completedAt: string;
+      errorCode?: string;
+      startedAt: string;
+      status: "completed" | "failed";
+    };
+  };
+  counts: {
+    capturedRecent: number;
+    failedRecent: number;
+    requested: number;
+  };
+  delays: {
+    oldestRequestedMs: number;
+  };
+  measuredAt: string;
+  oldestRequestedAt?: string;
+  recentWindowMs: number;
 }
 
 export type CaseEvidenceAttachmentStatus =
@@ -450,11 +923,12 @@ export interface CaseEvidenceAttachmentResponse {
   formatValidationCompletedAt?: string;
   formatValidator?: string;
   id: string;
+  inboundResponseId?: string;
   malwareScanCompletedAt?: string;
   malwareScanner?: string;
   malwareThreatName?: string;
   note?: string;
-  origin: "user_submitted";
+  origin: "provider_inbound" | "user_submitted";
   receivedAt?: string;
   sha256?: string;
   status: CaseEvidenceAttachmentStatus;
@@ -576,7 +1050,44 @@ export interface RecordCaseResponseDeliveryStatusRequest {
   status: "bounced" | "delivered" | "failed";
 }
 
+export interface CaseResponseDeliveryWebhookRequest {
+  deliveryId: string;
+  eventId: string;
+  occurredAt: string;
+  providerMessageId: string;
+  reason?: string;
+  status: "bounced" | "delivered" | "failed";
+  workspaceId: string;
+}
+
+export interface CaseResponseInboundWebhookRequest {
+  deliveryId: string;
+  eventId: string;
+  occurredAt: string;
+  providerMessageId: string;
+  rawMessageBase64: string;
+  workspaceId: string;
+}
+
+export type CaseResponseInboundBodySource =
+  | "empty"
+  | "html_sanitized"
+  | "text_plain";
+
+export interface CaseResponseInboundProviderProof {
+  bodySource: CaseResponseInboundBodySource;
+  bodyTruncated: boolean;
+  eventId: string;
+  originalMessageContentType: "message/rfc822";
+  originalMessageSha256: string;
+  originalMessageSizeBytes: number;
+  originalMessageStoredAt: string;
+  payloadSha256: string;
+  provider: string;
+}
+
 export interface CaseResponseInboundResponse {
+  attachmentIds: string[];
   body: string;
   channel: CaseResponseChannel;
   createdAt: string;
@@ -586,9 +1097,17 @@ export interface CaseResponseInboundResponse {
   recordedBySubject: string;
   senderAddress: string;
   senderName?: string;
+  source: "provider_webhook" | "user_recorded";
   subject?: string;
   deliveryId: string;
+  providerProof?: CaseResponseInboundProviderProof;
   workspaceId: string;
+}
+
+export interface CaseResponseInboundWebhookResponse {
+  attachments: CaseEvidenceAttachmentResponse[];
+  duplicate: boolean;
+  inboundResponse: CaseResponseInboundResponse;
 }
 
 export interface CreateCaseResponseInboundRequest {
@@ -643,6 +1162,16 @@ export interface MonitorWorkPayload {
     | "vault_file_available"
     | "work_activated";
   workId: string;
+}
+
+export type VaultProcessingStage = "format_validation" | "malware_scan" | "publication";
+export interface VaultProcessingPayload { fileId: string; stage: VaultProcessingStage; }
+export interface RequestVaultProcessingResponse {
+  fileId: string;
+  jobId: string;
+  stage: VaultProcessingStage;
+  status: "queued";
+  workspaceId: string;
 }
 
 export interface CreateMonitoringAllowlistEntryRequest {
@@ -1263,9 +1792,15 @@ export type LicenseSignatureEnvelopeStatus =
 
 export interface LicenseSignatureEnvelopeResponse {
   completedAt?: string;
+  completedDocumentArchivedAt?: string;
   completedDocumentSha256?: string;
+  completedDocumentSizeBytes?: number;
   completedSignerEmail?: string;
   completedSignerName?: string;
+  completionCertificateArchivedAt?: string;
+  completionCertificateContentType?: string;
+  completionCertificateSha256?: string;
+  completionCertificateSizeBytes?: number;
   completionProofId?: string;
   createdAt: string;
   createdBySubject: string;
@@ -1284,6 +1819,9 @@ export interface LicenseSignatureEnvelopeResponse {
   sentAt?: string;
   signerEmail: string;
   signerName: string;
+  sourceDocumentArchivedAt?: string;
+  sourceDocumentSha256?: string;
+  sourceDocumentSizeBytes?: number;
   status: LicenseSignatureEnvelopeStatus;
   updatedAt: string;
   voidedAt?: string;
@@ -1301,6 +1839,8 @@ export type LicenseSignatureWebhookStatus = Exclude<
 >;
 
 export interface LicenseSignatureWebhookRequest {
+  /** Optional when the provider does not include the completed document digest.
+   * The provider adapter must then fetch and digest the immutable completion PDF. */
   completedDocumentSha256?: string;
   completionProofId?: string;
   declineReason?: string;
@@ -1327,14 +1867,14 @@ export type EvidenceRecordOrigin =
   | "user_submitted";
 
 export interface EvidenceManifestRecordOrigins {
-  attachments: "user_submitted";
+  attachments: "mixed_sources" | "provider_recorded" | "user_submitted";
   case: "user_submitted";
   captures: "system_generated";
   detection: "provider_recorded";
   deliveries?: "system_generated";
   files: "system_generated";
   licenses: "user_submitted";
-  inboundResponses?: "user_submitted";
+  inboundResponses?: "mixed_sources" | "provider_recorded" | "user_submitted";
   responses: "user_submitted";
   work: "user_submitted";
 }
@@ -1359,11 +1899,141 @@ export interface EvidenceManifest {
   workspaceId: string;
 }
 
+export type EvidenceManifestSignatureAlgorithm =
+  | "ed25519"
+  | "ed25519-sha256"
+  | "hmac-sha256";
+
 export interface EvidenceManifestIntegrity {
-  algorithm: "hmac-sha256";
+  algorithm: EvidenceManifestSignatureAlgorithm;
   keyId: string;
   manifestSha256: string;
   signature: string;
+}
+
+export interface EvidenceManifestPublicKeyJwk {
+  crv: "Ed25519";
+  kty: "OKP";
+  x: string;
+}
+
+export interface EvidenceManifestVerificationKeyResponse {
+  algorithm: "ed25519" | "ed25519-sha256";
+  keyId: string;
+  publicKeyJwk: EvidenceManifestPublicKeyJwk;
+}
+
+export interface EvidenceTimestampProof {
+  authority: string;
+  certificateStatus?: EvidenceTimestampCertificateStatusProof;
+  commitmentSha256: string;
+  generatedAt: string;
+  hashAlgorithm: "sha256";
+  policyOid: string;
+  requestBase64: string;
+  requestSha256: string;
+  responseBase64: string;
+  responseSha256: string;
+  serialNumber: string;
+  verifiedAt: string;
+}
+
+export interface EvidenceTimestampCertificateIdentity {
+  issuerCertificateBase64: string;
+  issuerCertificateSha256: string;
+  signerCertificateBase64: string;
+  signerCertificateSha256: string;
+}
+
+export interface EvidenceTimestampCrlArtifact {
+  contentBase64: string;
+  sha256: string;
+  thisUpdate: string;
+  nextUpdate: string;
+}
+
+export type EvidenceTimestampCertificateStatusProof =
+  | (EvidenceTimestampCertificateIdentity & {
+      checkedAt: string;
+      crls: EvidenceTimestampCrlArtifact[];
+      method: "crl";
+      status: "good";
+    })
+  | (EvidenceTimestampCertificateIdentity & {
+      archiveCutoff?: string;
+      checkedAt: string;
+      method: "ocsp";
+      nextUpdate?: string;
+      producedAt: string;
+      requestBase64: string;
+      requestSha256: string;
+      responseBase64: string;
+      responseSha256: string;
+      status: "good";
+      thisUpdate: string;
+    });
+
+export type CryptographicOperationService = "kms" | "tsa";
+export type CryptographicOperationName =
+  | "kms_get_public_key"
+  | "kms_sign"
+  | "tsa_query"
+  | "tsa_certificate_status"
+  | "tsa_submit"
+  | "tsa_verify";
+export type CryptographicOperationsAlertReason =
+  | "kms_consecutive_failures"
+  | "kms_recent_failures"
+  | "tsa_consecutive_failures"
+  | "tsa_recent_failures";
+
+export interface CryptographicServiceOperationsStatus {
+  configured: boolean;
+  consecutiveFailures: number;
+  counts: {
+    attempted: number;
+    failed: number;
+    succeeded: number;
+  };
+  latency: {
+    averageMs: number;
+    maximumMs: number;
+    totalMs: number;
+  };
+  lastFailure: null | {
+    at: string;
+    code: string;
+    operation: CryptographicOperationName;
+  };
+  lastSuccessAt: null | string;
+}
+
+export interface CryptographicOperationsStatusResponse {
+  alerts: {
+    criticalConsecutiveFailures: number;
+    failureWindowMs: number;
+    reasons: CryptographicOperationsAlertReason[];
+    status: "critical" | "ok" | "warning";
+  };
+  measuredAt: string;
+  processStartedAt: string;
+  services: Record<
+    CryptographicOperationService,
+    CryptographicServiceOperationsStatus
+  >;
+}
+
+export interface VerifyEvidenceManifestRequest {
+  integrity: EvidenceManifestIntegrity;
+  manifest: EvidenceManifest;
+}
+
+export interface VerifyEvidenceManifestResponse {
+  algorithm: EvidenceManifestSignatureAlgorithm;
+  keyId: string;
+  manifestSha256: string;
+  valid: boolean;
+  verificationMode: "public_key" | "server_secret";
 }
 
 export interface EvidencePackageResponse {
@@ -1373,6 +2043,7 @@ export interface EvidencePackageResponse {
   id: string;
   integrity: EvidenceManifestIntegrity;
   manifest: EvidenceManifest;
+  timestamp?: EvidenceTimestampProof;
   workId: string;
   workspaceId: string;
 }
@@ -1392,7 +2063,7 @@ export interface ListEvidencePackagesResponse {
   nextCursor: null | string;
 }
 
-export type NotificationType = "license_expiring";
+export type NotificationType = "detection_created" | "license_expiring";
 
 export type NotificationDeliveryChannel = "email" | "in_app";
 
@@ -1428,15 +2099,17 @@ export interface NotificationResponse {
   createdAt: string;
   dedupeKey: string;
   deliveries: NotificationDeliveryResponse[];
+  detectionId?: string;
   id: string;
-  licenseId: string;
+  licenseId?: string;
   occurredAt: string;
   readAt?: string;
   recipientSubject: string;
   resolution?: NotificationResolutionResponse;
   title: string;
   type: NotificationType;
-  validUntil: string;
+  validUntil?: string;
+  workId?: string;
   workspaceId: string;
 }
 
@@ -1446,6 +2119,8 @@ export interface ListNotificationsResponse {
 }
 
 export interface NotificationPreferenceResponse {
+  detectionCreatedEmail: boolean;
+  detectionCreatedInApp: boolean;
   email?: string;
   licenseExpiryEmail: boolean;
   licenseExpiryInApp: boolean;
@@ -1455,6 +2130,8 @@ export interface NotificationPreferenceResponse {
 }
 
 export interface UpdateNotificationPreferenceRequest {
+  detectionCreatedEmail?: boolean;
+  detectionCreatedInApp?: boolean;
   email?: null | string;
   licenseExpiryEmail?: boolean;
   licenseExpiryInApp?: boolean;

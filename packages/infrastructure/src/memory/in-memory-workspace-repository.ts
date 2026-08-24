@@ -39,6 +39,10 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
     return membership ? structuredClone(membership) : null;
   }
 
+  async deleteMembership(workspaceId: string, subject: string): Promise<boolean> {
+    return this.memberships.delete(membershipKey(workspaceId, subject));
+  }
+
   async listBySubject(subject: string): Promise<WorkspaceMembershipView[]> {
     return [...this.memberships.values()]
       .filter((membership) => membership.subject === subject)
@@ -74,6 +78,32 @@ export class InMemoryWorkspaceRepository implements WorkspaceRepository {
       membershipKey(membership.workspaceId, membership.subject),
       structuredClone(membership),
     );
+  }
+
+  async transferOwnership(input: {
+    at: string;
+    currentOwnerSubject: string;
+    newOwnerSubject: string;
+    workspaceId: string;
+  }): Promise<{
+    newOwner: WorkspaceMembershipResponse;
+    previousOwner: WorkspaceMembershipResponse;
+  }> {
+    const currentKey = membershipKey(input.workspaceId, input.currentOwnerSubject);
+    const nextKey = membershipKey(input.workspaceId, input.newOwnerSubject);
+    const current = this.memberships.get(currentKey);
+    const next = this.memberships.get(nextKey);
+    if (!current || current.role !== "owner" || !next || next.role === "owner") {
+      throw new Error("ownership transfer state conflict");
+    }
+    const previousOwner = { ...current, role: "admin" as const, updatedAt: input.at };
+    const newOwner = { ...next, role: "owner" as const, updatedAt: input.at };
+    this.memberships.set(currentKey, previousOwner);
+    this.memberships.set(nextKey, newOwner);
+    return {
+      newOwner: structuredClone(newOwner),
+      previousOwner: structuredClone(previousOwner),
+    };
   }
 
   async setDeletionLifecycle(

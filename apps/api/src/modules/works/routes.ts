@@ -2,6 +2,7 @@ import type {
   CreateWorkRequest,
   ListWorksResponse,
   UpdateWorkMetadataRequest,
+  UpdateWorkMonitoringRequest,
   UpdateWorkStatusRequest,
   WorkResponse,
 } from "@artist-guild/contracts";
@@ -10,11 +11,30 @@ import { z } from "zod";
 
 import type { AppContext } from "../../app-context.js";
 
+const aiDisclosureSchema = z.object({
+  classification: z.enum([
+    "human",
+    "ai_assisted",
+    "ai_generated",
+    "mixed",
+    "not_declared",
+  ]),
+  processNote: z.string().max(2_000).nullable().optional(),
+  tools: z.array(z.string().min(1).max(100)).max(20).optional(),
+});
+
 const createWorkSchema = z.object({
+  aiDisclosure: aiDisclosureSchema.optional(),
   authoredAt: z.iso.datetime().optional(),
   createdAt: z.iso.datetime().optional(),
   description: z.string().max(2_000).optional(),
   firstPublishedAt: z.iso.datetime().optional(),
+  monitoring: z
+    .object({
+      enabled: z.boolean(),
+      intervalMinutes: z.number().int().min(60).max(43_200),
+    })
+    .optional(),
   publicationUrls: z.array(z.string().min(1).max(4_096)).max(20).optional(),
   title: z.string().min(1).max(200),
 });
@@ -24,8 +44,13 @@ const workParamsSchema = z.object({
 const updateWorkStatusSchema = z.object({
   status: z.enum(["draft", "active", "archived"]),
 });
+const updateWorkMonitoringSchema = z.object({
+  enabled: z.boolean(),
+  intervalMinutes: z.number().int().min(60).max(43_200),
+});
 const updateWorkMetadataSchema = z
   .object({
+    aiDisclosure: aiDisclosureSchema.optional(),
     authoredAt: z.iso.datetime().nullable().optional(),
     description: z.string().max(2_000).nullable().optional(),
     firstPublishedAt: z.iso.datetime().nullable().optional(),
@@ -44,12 +69,28 @@ export function registerWorkRoutes(
         request,
         "read",
       );
-    const items = await context.workService.list(workspaceId);
-
-    return {
+    const scope = `works:${workspaceId}`;
+    const pageQuery = context.cursorPagination.parseKeysetQuery(request.query, scope);
+    if (pageQuery.legacyOffset !== undefined) {
+      return context.cursorPagination.page(
+        await context.workService.list(workspaceId),
+        pageQuery,
+        scope,
+      );
+    }
+    const items = await context.workService.listPage({
+      ...(pageQuery.after
+        ? { after: { id: pageQuery.after.id, updatedAt: pageQuery.after.sortValue } }
+        : {}),
+      limit: pageQuery.limit + 1,
+      workspaceId,
+    });
+    return context.cursorPagination.keysetPage(
       items,
-      nextCursor: null,
-    };
+      pageQuery,
+      scope,
+      (item) => ({ id: item.id, sortValue: item.updatedAt }),
+    );
   });
 
   app.post<{ Body: CreateWorkRequest }>(
@@ -63,12 +104,26 @@ export function registerWorkRoutes(
       const input = createWorkSchema.parse(request.body);
       const work = await context.workService.create(
         {
+          ...(input.aiDisclosure
+            ? {
+                aiDisclosure: {
+                  classification: input.aiDisclosure.classification,
+                  ...(input.aiDisclosure.processNote !== undefined
+                    ? { processNote: input.aiDisclosure.processNote }
+                    : {}),
+                  ...(input.aiDisclosure.tools !== undefined
+                    ? { tools: input.aiDisclosure.tools }
+                    : {}),
+                },
+              }
+            : {}),
           ...(input.authoredAt ? { authoredAt: input.authoredAt } : {}),
           ...(input.createdAt ? { createdAt: input.createdAt } : {}),
           ...(input.description ? { description: input.description } : {}),
           ...(input.firstPublishedAt
             ? { firstPublishedAt: input.firstPublishedAt }
             : {}),
+          ...(input.monitoring ? { monitoring: input.monitoring } : {}),
           ...(input.publicationUrls !== undefined
             ? { publicationUrls: input.publicationUrls }
             : {}),
@@ -113,6 +168,19 @@ export function registerWorkRoutes(
         workId,
         subject,
         {
+          ...(input.aiDisclosure !== undefined
+            ? {
+                aiDisclosure: {
+                  classification: input.aiDisclosure.classification,
+                  ...(input.aiDisclosure.processNote !== undefined
+                    ? { processNote: input.aiDisclosure.processNote }
+                    : {}),
+                  ...(input.aiDisclosure.tools !== undefined
+                    ? { tools: input.aiDisclosure.tools }
+                    : {}),
+                },
+              }
+            : {}),
           ...(input.title !== undefined ? { title: input.title } : {}),
           ...(input.description !== undefined
             ? { description: input.description }
@@ -149,6 +217,28 @@ export function registerWorkRoutes(
         workspaceId,
         workId,
         status,
+      );
+    },
+  );
+
+  app.patch<{
+    Body: UpdateWorkMonitoringRequest;
+    Params: { workId: string };
+  }>(
+    "/v1/works/:workId/monitoring",
+    async (request): Promise<WorkResponse> => {
+      const { subject, workspaceId } =
+        await context.workspaceAccess.requireWorkspacePermission(
+          request,
+          "write",
+        );
+      const { workId } = workParamsSchema.parse(request.params);
+      const input = updateWorkMonitoringSchema.parse(request.body);
+      return context.workService.configureMonitoring(
+        workspaceId,
+        workId,
+        subject,
+        input,
       );
     },
   );

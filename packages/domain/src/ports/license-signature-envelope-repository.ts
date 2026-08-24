@@ -6,6 +6,7 @@ import type {
   LicenseSignatureEnvelopeSnapshot,
 } from "../model/license-signature-envelope.js";
 import type { License } from "../model/license.js";
+import type { StoredLicenseSignatureArtifact } from "./license-signature-artifact-store.js";
 
 export interface LicenseSignatureEnvelopeEventRecord {
   applied: boolean;
@@ -26,6 +27,10 @@ export interface CreateLicenseSignatureEnvelopeResult {
 }
 
 export interface ApplyLicenseSignatureEnvelopeEventInput {
+  artifacts?: {
+    certificate: StoredLicenseSignatureArtifact;
+    completedDocument: StoredLicenseSignatureArtifact;
+  };
   envelope: LicenseSignatureEnvelope;
   event: LicenseSignatureEnvelopeEventRecord;
   events: readonly OutboxEvent[];
@@ -49,6 +54,7 @@ export interface LicenseSignatureEnvelopeRepository {
   ): Promise<ApplyLicenseSignatureEnvelopeEventResult>;
   create(
     envelope: LicenseSignatureEnvelope,
+    sourceArtifact: StoredLicenseSignatureArtifact,
     events?: readonly OutboxEvent[],
   ): Promise<CreateLicenseSignatureEnvelopeResult>;
   findAllByLicense(
@@ -64,4 +70,8 @@ export interface LicenseSignatureEnvelopeRepository {
     licenseId: string,
     revisionNumber: number,
   ): Promise<LicenseSignatureEnvelopeSnapshot | null>;
+  recordEvents(
+    workspaceId: string,
+    events: readonly OutboxEvent[],
+  ): Promise<void>;
 }

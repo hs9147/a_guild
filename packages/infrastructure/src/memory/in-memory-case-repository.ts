@@ -9,8 +9,29 @@ export class InMemoryCaseRepository implements CaseRepository {
   ): Promise<RightsCaseResponse[]> {
     return [...this.cases.values()]
       .filter((rightsCase) => rightsCase.workspaceId === workspaceId)
-      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+      .sort(
+        (left, right) =>
+          right.updatedAt.localeCompare(left.updatedAt) ||
+          right.id.localeCompare(left.id),
+      )
       .map((rightsCase) => structuredClone(rightsCase));
+  }
+
+  async findPageByWorkspace(input: {
+    after?: { id: string; updatedAt: string };
+    limit: number;
+    workspaceId: string;
+  }): Promise<RightsCaseResponse[]> {
+    const items = await this.findAllByWorkspace(input.workspaceId);
+    const filtered = input.after
+      ? items.filter(
+          (item) =>
+            item.updatedAt < input.after!.updatedAt ||
+            (item.updatedAt === input.after!.updatedAt &&
+              item.id < input.after!.id),
+        )
+      : items;
+    return filtered.slice(0, input.limit);
   }
 
   async findByDetectionId(

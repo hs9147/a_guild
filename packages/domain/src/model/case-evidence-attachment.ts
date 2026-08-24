@@ -23,7 +23,9 @@ export interface CreateCaseEvidenceAttachmentInput {
   expiresAt: string;
   fileName: string;
   id: string;
+  inboundResponseId?: string;
   note?: string;
+  origin?: "provider_inbound" | "user_submitted";
   uploadObjectKey: string;
   versionNumber: number;
   workspaceId: string;
@@ -64,6 +66,14 @@ export class CaseEvidenceAttachment {
       throw new DomainValidationError("첨부 버전이 올바르지 않습니다.");
     }
 
+    const origin = input.origin ?? "user_submitted";
+    if (
+      (origin === "provider_inbound") !== Boolean(input.inboundResponseId)
+    ) {
+      throw new DomainValidationError(
+        "공급자 수신 첨부에는 수신 응답 연결이 필요합니다.",
+      );
+    }
     const state: CaseEvidenceAttachmentSnapshot = {
       caseId: requiredText(input.caseId, "사건 식별자", 200),
       clientSha256,
@@ -78,7 +88,16 @@ export class CaseEvidenceAttachment {
       expiresAt,
       fileName: fileName(input.fileName),
       id: requiredText(input.id, "첨부 식별자", 200),
-      origin: "user_submitted",
+      ...(input.inboundResponseId
+        ? {
+            inboundResponseId: requiredText(
+              input.inboundResponseId,
+              "수신 응답 식별자",
+              200,
+            ),
+          }
+        : {}),
+      origin,
       status: "pending_upload",
       updatedAt: createdAt,
       uploadObjectKey: requiredText(

@@ -1,6 +1,7 @@
 import type {
   VaultFileFailureCode,
   VaultFileKind,
+  VaultFileVisibility,
   VaultFileResponse,
 } from "@artist-guild/contracts";
 
@@ -18,6 +19,8 @@ export interface CreateVaultFileCommand {
   fileName: string;
   objectKey: string;
   versionNumber: number;
+  visibility?: VaultFileVisibility;
+  visibilityChangedBySubject?: string;
   workId: string;
   workspaceId: string;
 }
@@ -102,6 +105,12 @@ export class VaultFile {
       status: "pending_upload",
       updatedAt: now,
       versionNumber: command.versionNumber,
+      visibility: command.visibility ?? "monitoring",
+      visibilityChangedAt: now,
+      visibilityChangedBySubject: requiredText(
+        command.visibilityChangedBySubject ?? "system",
+        "공개 범위 변경 주체",
+      ),
       workId: requiredText(command.workId, "작품 식별자"),
       workspaceId: requiredText(
         command.workspaceId,
@@ -117,7 +126,31 @@ export class VaultFile {
   }
 
   static restore(snapshot: VaultFileSnapshot): VaultFile {
-    return new VaultFile(structuredClone(snapshot));
+    const restored = structuredClone(snapshot);
+    restored.visibility ??= "monitoring";
+    restored.visibilityChangedAt ??= restored.createdAt;
+    restored.visibilityChangedBySubject ??= "legacy-migration";
+    return new VaultFile(restored);
+  }
+
+  changeVisibility(
+    visibility: VaultFileVisibility,
+    changedBySubject: string,
+    dependencies: VaultFileDependencies,
+  ): boolean {
+    if (!(["private", "monitoring", "public"] as const).includes(visibility)) {
+      throw new DomainValidationError("파일 공개 범위가 올바르지 않습니다.");
+    }
+    if (this.state.visibility === visibility) return false;
+    const changedAt = dependencies.clock.now().toISOString();
+    this.state.visibility = visibility;
+    this.state.visibilityChangedAt = changedAt;
+    this.state.visibilityChangedBySubject = requiredText(
+      changedBySubject,
+      "공개 범위 변경 주체",
+    );
+    this.state.updatedAt = changedAt;
+    return true;
   }
 
   isPending(): boolean {

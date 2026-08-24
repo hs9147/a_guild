@@ -24,6 +24,15 @@ export interface SendCaseResponseDeliveryResult {
   submittedAt: string;
 }
 
+export interface CaseResponseInboundOriginalMessage {
+  contentType: "message/rfc822";
+  inboundResponseId: string;
+  objectKey: string;
+  sha256: string;
+  sizeBytes: number;
+  storedAt: string;
+}
+
 export interface CaseResponseDeliveryProvider {
   readonly providerId: string;
   send(input: SendCaseResponseDeliveryInput): Promise<SendCaseResponseDeliveryResult>;
@@ -42,8 +51,15 @@ export interface CaseResponseDeliveryRepository {
   findById(workspaceId: string, deliveryId: string): Promise<CaseResponseDeliveryResponse | null>;
   findByIdempotencyKey(workspaceId: string, responseId: string, key: string): Promise<CaseResponseDeliveryResponse | null>;
   findInboundByIdempotencyKey(workspaceId: string, deliveryId: string, key: string): Promise<CaseResponseInboundResponse | null>;
+  findInboundByProviderEvent(workspaceId: string, provider: string, eventId: string): Promise<CaseResponseInboundResponse | null>;
+  findInboundOriginalMessage(workspaceId: string, inboundResponseId: string): Promise<CaseResponseInboundOriginalMessage | null>;
   hasProviderEvent(workspaceId: string, deliveryId: string, eventId: string): Promise<boolean>;
   listInbound(workspaceId: string, deliveryId: string): Promise<CaseResponseInboundResponse[]>;
   recordInbound(response: CaseResponseInboundResponse, event: OutboxEvent): Promise<void>;
-  save(delivery: CaseResponseDelivery, events?: readonly OutboxEvent[], providerEventId?: string): Promise<void>;
+  recordProviderInbound(
+    response: CaseResponseInboundResponse,
+    originalMessageObjectKey: string,
+    event: OutboxEvent,
+  ): Promise<boolean>;
+  save(delivery: CaseResponseDelivery, events?: readonly OutboxEvent[], providerEventId?: string, providerPayloadSha256?: string): Promise<void>;
 }

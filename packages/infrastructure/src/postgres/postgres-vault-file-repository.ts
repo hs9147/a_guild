@@ -2,6 +2,7 @@ import type {
   VaultFileFailureCode,
   VaultFileKind,
   VaultFileStatus,
+  VaultFileVisibility,
 } from "@artist-guild/contracts";
 import type {
   OutboxEvent,
@@ -49,6 +50,9 @@ interface VaultFileRow extends QueryResultRow {
   version_number: number;
   work_id: string;
   workspace_id: string;
+  visibility: VaultFileVisibility;
+  visibility_changed_at: Date | string;
+  visibility_changed_by_subject: string;
 }
 
 const VAULT_FILE_COLUMNS = `
@@ -84,7 +88,10 @@ const VAULT_FILE_COLUMNS = `
   derivative_processor,
   derivative_sha256,
   derivative_size_bytes,
-  derivative_width
+  derivative_width,
+  visibility,
+  visibility_changed_at,
+  visibility_changed_by_subject
 `;
 
 export class PostgresVaultFileRepository
@@ -105,9 +112,45 @@ export class PostgresVaultFileRepository
             SELECT ${VAULT_FILE_COLUMNS}
             FROM vault_files
             WHERE workspace_id = $1 AND work_id = $2
-            ORDER BY version_number ASC, created_at ASC
+            ORDER BY version_number ASC, id ASC
           `,
           [workspaceId, workId],
+        );
+
+        return result.rows.map(mapVaultFile);
+      },
+    );
+  }
+
+  async findPageByWork(input: {
+    after?: { id: string; versionNumber: number };
+    limit: number;
+    workspaceId: string;
+    workId: string;
+  }): Promise<VaultFileSnapshot[]> {
+    return withWorkspaceTransaction(
+      this.pool,
+      input.workspaceId,
+      async (client) => {
+        const result = await client.query<VaultFileRow>(
+          `
+            SELECT ${VAULT_FILE_COLUMNS}
+            FROM vault_files
+            WHERE workspace_id = $1 AND work_id = $2
+              AND (
+                $3::integer IS NULL OR
+                (version_number, id) > ($3::integer, $4::text)
+              )
+            ORDER BY version_number ASC, id ASC
+            LIMIT $5
+          `,
+          [
+            input.workspaceId,
+            input.workId,
+            input.after?.versionNumber ?? null,
+            input.after?.id ?? null,
+            input.limit,
+          ],
         );
 
         return result.rows.map(mapVaultFile);
@@ -205,13 +248,16 @@ export class PostgresVaultFileRepository
               derivative_processor,
               derivative_sha256,
               derivative_size_bytes,
-              derivative_width
+              derivative_width,
+              visibility,
+              visibility_changed_at,
+              visibility_changed_by_subject
             )
             VALUES (
               $1, $2, $3, $4, $5, $6, $7, $8, $9,
               $10, $11, $12, $13, $14, $15, $16, $17, $18,
               $19, $20, $21, $22, $23, $24, $25, $26, $27,
-              $28, $29, $30, $31, $32, $33
+              $28, $29, $30, $31, $32, $33, $34, $35, $36
             )
             ON CONFLICT (id) DO UPDATE SET
               actual_size_bytes = EXCLUDED.actual_size_bytes,
@@ -228,6 +274,14 @@ export class PostgresVaultFileRepository
               derivative_size_bytes =
                 EXCLUDED.derivative_size_bytes,
               derivative_width = EXCLUDED.derivative_width,
+              visibility = CASE WHEN $37::boolean
+                THEN EXCLUDED.visibility ELSE vault_files.visibility END,
+              visibility_changed_at = CASE WHEN $37::boolean
+                THEN EXCLUDED.visibility_changed_at
+                ELSE vault_files.visibility_changed_at END,
+              visibility_changed_by_subject = CASE WHEN $37::boolean
+                THEN EXCLUDED.visibility_changed_by_subject
+                ELSE vault_files.visibility_changed_by_subject END,
               format_validation_completed_at =
                 EXCLUDED.format_validation_completed_at,
               format_validator = EXCLUDED.format_validator,
@@ -241,7 +295,7 @@ export class PostgresVaultFileRepository
               status = EXCLUDED.status,
               failure_code = EXCLUDED.failure_code,
               received_at = EXCLUDED.received_at,
-              updated_at = EXCLUDED.updated_at
+              updated_at = GREATEST(vault_files.updated_at, EXCLUDED.updated_at)
             WHERE vault_files.workspace_id = EXCLUDED.workspace_id
           `,
           [
@@ -278,6 +332,12 @@ export class PostgresVaultFileRepository
             snapshot.derivativeSha256 ?? null,
             snapshot.derivativeSizeBytes ?? null,
             snapshot.derivativeWidth ?? null,
+            snapshot.visibility,
+            snapshot.visibilityChangedAt,
+            snapshot.visibilityChangedBySubject,
+            events.some(
+              (event) => event.type === "vault.file.visibility.changed",
+            ),
           ],
         );
         await insertOutboxEvents(client, events);
@@ -301,6 +361,9 @@ function mapVaultFile(row: VaultFileRow): VaultFileSnapshot {
     versionNumber: row.version_number,
     workId: row.work_id,
     workspaceId: row.workspace_id,
+    visibility: row.visibility,
+    visibilityChangedAt: toIsoString(row.visibility_changed_at),
+    visibilityChangedBySubject: row.visibility_changed_by_subject,
   };
 
   if (row.actual_size_bytes !== null) {

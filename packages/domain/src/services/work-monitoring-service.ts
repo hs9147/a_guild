@@ -70,7 +70,8 @@ export class WorkMonitoringService {
       .filter(
         (file) =>
           file.fileKind === "source" &&
-          file.status === "available",
+          file.status === "available" &&
+          (file.visibility ?? "monitoring") !== "private",
       )
       .sort(
         (left, right) =>

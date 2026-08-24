@@ -5,6 +5,7 @@ import type {
 import type {
   CaseResponseDelivery,
   CaseResponseDeliveryRepository,
+  CaseResponseInboundOriginalMessage,
 } from "@artist-guild/domain";
 
 export class InMemoryCaseResponseDeliveryRepository
@@ -12,6 +13,10 @@ export class InMemoryCaseResponseDeliveryRepository
 {
   private readonly deliveries = new Map<string, CaseResponseDeliveryResponse>();
   private readonly inbound = new Map<string, CaseResponseInboundResponse>();
+  private readonly inboundOriginalMessages = new Map<
+    string,
+    CaseResponseInboundOriginalMessage
+  >();
   private readonly providerEvents = new Set<string>();
 
   async create(delivery: CaseResponseDelivery) {
@@ -65,9 +70,59 @@ export class InMemoryCaseResponseDeliveryRepository
     if (!existing) this.inbound.set(response.id, structuredClone(response));
   }
 
+  async recordProviderInbound(
+    response: CaseResponseInboundResponse,
+    originalMessageObjectKey: string,
+  ) {
+    if (!response.providerProof) {
+      throw new Error("공급자 수신 이벤트 증명이 필요합니다.");
+    }
+    const existing = await this.findInboundByProviderEvent(
+      response.workspaceId,
+      response.providerProof.provider,
+      response.providerProof.eventId,
+    );
+    if (existing) return false;
+    this.inbound.set(response.id, structuredClone(response));
+    this.inboundOriginalMessages.set(response.id, {
+      contentType: response.providerProof.originalMessageContentType,
+      inboundResponseId: response.id,
+      objectKey: originalMessageObjectKey,
+      sha256: response.providerProof.originalMessageSha256,
+      sizeBytes: response.providerProof.originalMessageSizeBytes,
+      storedAt: response.providerProof.originalMessageStoredAt,
+    });
+    return true;
+  }
+
+  async findInboundOriginalMessage(
+    workspaceId: string,
+    inboundResponseId: string,
+  ) {
+    const inbound = this.inbound.get(inboundResponseId);
+    const message = this.inboundOriginalMessages.get(inboundResponseId);
+    return inbound?.workspaceId === workspaceId && message
+      ? structuredClone(message)
+      : null;
+  }
+
   async findInboundByIdempotencyKey(workspaceId: string, deliveryId: string, key: string) {
     const item = [...this.inbound.values()].find(
       (candidate) => candidate.workspaceId === workspaceId && candidate.deliveryId === deliveryId && candidate.idempotencyKey === key,
+    );
+    return item ? structuredClone(item) : null;
+  }
+
+  async findInboundByProviderEvent(
+    workspaceId: string,
+    provider: string,
+    eventId: string,
+  ) {
+    const item = [...this.inbound.values()].find(
+      (candidate) =>
+        candidate.workspaceId === workspaceId &&
+        candidate.providerProof?.provider === provider &&
+        candidate.providerProof.eventId === eventId,
     );
     return item ? structuredClone(item) : null;
   }

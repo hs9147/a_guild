@@ -44,6 +44,7 @@ interface WorkspaceIdRow extends QueryResultRow {
 
 interface WorkCandidateRow extends QueryResultRow {
   id: string;
+  monitoring_interval_minutes: number;
 }
 
 interface MonitoringRunSummaryRow extends QueryResultRow {
@@ -732,16 +733,37 @@ export class PostgresMonitoringRunRepository
         async (client) =>
           client.query<WorkCandidateRow>(
             `
-              SELECT work.id
+              SELECT work.id, work.monitoring_interval_minutes
               FROM works AS work
               WHERE work.workspace_id = $1
                 AND work.status = 'active'
+                AND work.monitoring_enabled
+                AND (
+                  NOT EXISTS (
+                    SELECT 1 FROM workspace_subscriptions AS subscription
+                    WHERE subscription.workspace_id = work.workspace_id
+                  ) OR EXISTS (
+                    SELECT 1 FROM workspace_subscriptions AS subscription
+                    WHERE subscription.workspace_id = work.workspace_id
+                      AND subscription.status IN ('active','trialing')
+                      AND (
+                        subscription.max_monthly_monitoring_runs IS NULL OR
+                        (
+                          SELECT count(*) FROM monitoring_runs AS monthly_run
+                          WHERE monthly_run.workspace_id = work.workspace_id
+                            AND monthly_run.started_at >= date_trunc('month', $6::timestamptz)
+                            AND monthly_run.started_at <= $6::timestamptz
+                        ) < subscription.max_monthly_monitoring_runs
+                      )
+                  )
+                )
                 AND EXISTS (
                   SELECT 1
                   FROM vault_files AS file
                   WHERE file.workspace_id = work.workspace_id
                     AND file.work_id = work.id
                     AND file.file_kind = 'source'
+                    AND file.visibility IN ('monitoring', 'public')
                     AND file.status = 'available'
                     AND file.derivative_object_key IS NOT NULL
                 )
@@ -754,7 +776,12 @@ export class PostgresMonitoringRunRepository
                     AND (
                       (
                         run.status IN ('completed', 'skipped')
-                        AND run.finished_at > $3
+                        AND run.finished_at > COALESCE(
+                          $6::timestamptz - make_interval(
+                            mins => work.monitoring_interval_minutes
+                          ),
+                          $3::timestamptz
+                        )
                       ) OR (
                         run.status = 'running'
                         AND run.updated_at > $4
@@ -765,7 +792,7 @@ export class PostgresMonitoringRunRepository
                     )
                 )
               ORDER BY work.updated_at ASC, work.id ASC
-              LIMIT $6
+              LIMIT $7
             `,
             [
               workspace.id,
@@ -773,6 +800,7 @@ export class PostgresMonitoringRunRepository
               input.dueBefore,
               input.reclaimBefore,
               input.retryBefore,
+              input.now ?? null,
               remaining,
             ],
           ),
@@ -780,6 +808,7 @@ export class PostgresMonitoringRunRepository
 
       candidates.push(
         ...rows.rows.map((row) => ({
+          monitoringIntervalMinutes: row.monitoring_interval_minutes,
           workId: row.id,
           workspaceId: workspace.id,
         })),

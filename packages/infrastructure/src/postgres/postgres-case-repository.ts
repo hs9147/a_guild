@@ -20,9 +20,17 @@ import { toIsoString } from "./rows.js";
 import { withWorkspaceTransaction } from "./workspace-transaction.js";
 
 interface CaseRow extends QueryResultRow {
+  counterparty_contact_url: null | string;
+  counterparty_email: null | string;
+  counterparty_name: null | string;
+  counterparty_platform: null | string;
   created_at: Date | string;
   detection_id: string;
   id: string;
+  resolution_outcome: null | string;
+  resolution_reason: null | string;
+  resolution_recorded_at: Date | string | null;
+  resolution_recorded_by_subject: null | string;
   status: RightsCaseStatus;
   subject_url: string;
   title: string;
@@ -61,12 +69,20 @@ export class PostgresCaseRepository implements CaseRepository {
               detection_id,
               title,
               subject_url,
+              counterparty_name,
+              counterparty_platform,
+              counterparty_email,
+              counterparty_contact_url,
               status,
+              resolution_reason,
+              resolution_outcome,
+              resolution_recorded_at,
+              resolution_recorded_by_subject,
               created_at,
               updated_at
             FROM rights_cases
             WHERE workspace_id = $1
-            ORDER BY updated_at DESC
+            ORDER BY updated_at DESC, id DESC
           `,
           [workspaceId],
         );
@@ -78,6 +94,69 @@ export class PostgresCaseRepository implements CaseRepository {
         const timelines = await this.findTimelines(
           client,
           workspaceId,
+          result.rows.map((row) => row.id),
+        );
+
+        return result.rows.map((row) =>
+          mapCase(row, timelines.get(row.id) ?? []),
+        );
+      },
+    );
+  }
+
+  async findPageByWorkspace(input: {
+    after?: { id: string; updatedAt: string };
+    limit: number;
+    workspaceId: string;
+  }): Promise<RightsCaseResponse[]> {
+    return withWorkspaceTransaction(
+      this.pool,
+      input.workspaceId,
+      async (client) => {
+        const result = await client.query<CaseRow>(
+          `
+            SELECT
+              id,
+              workspace_id,
+              work_id,
+              detection_id,
+              title,
+              subject_url,
+              counterparty_name,
+              counterparty_platform,
+              counterparty_email,
+              counterparty_contact_url,
+              status,
+              resolution_reason,
+              resolution_outcome,
+              resolution_recorded_at,
+              resolution_recorded_by_subject,
+              created_at,
+              updated_at
+            FROM rights_cases
+            WHERE workspace_id = $1
+              AND (
+                $2::timestamptz IS NULL OR
+                (updated_at, id) < ($2::timestamptz, $3::text)
+              )
+            ORDER BY updated_at DESC, id DESC
+            LIMIT $4
+          `,
+          [
+            input.workspaceId,
+            input.after?.updatedAt ?? null,
+            input.after?.id ?? null,
+            input.limit,
+          ],
+        );
+
+        if (result.rows.length === 0) {
+          return [];
+        }
+
+        const timelines = await this.findTimelines(
+          client,
+          input.workspaceId,
           result.rows.map((row) => row.id),
         );
 
@@ -128,13 +207,35 @@ export class PostgresCaseRepository implements CaseRepository {
               detection_id,
               title,
               subject_url,
+              counterparty_name,
+              counterparty_platform,
+              counterparty_email,
+              counterparty_contact_url,
               status,
+              resolution_reason,
+              resolution_outcome,
+              resolution_recorded_at,
+              resolution_recorded_by_subject,
               created_at,
               updated_at
             )
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+            VALUES (
+              $1, $2, $3, $4, $5, $6,
+              $7, $8, $9, $10,
+              $11,
+              $12, $13, $14, $15,
+              $16, $17
+            )
             ON CONFLICT (id) DO UPDATE SET
+              counterparty_name = EXCLUDED.counterparty_name,
+              counterparty_platform = EXCLUDED.counterparty_platform,
+              counterparty_email = EXCLUDED.counterparty_email,
+              counterparty_contact_url = EXCLUDED.counterparty_contact_url,
               status = EXCLUDED.status,
+              resolution_reason = EXCLUDED.resolution_reason,
+              resolution_outcome = EXCLUDED.resolution_outcome,
+              resolution_recorded_at = EXCLUDED.resolution_recorded_at,
+              resolution_recorded_by_subject = EXCLUDED.resolution_recorded_by_subject,
               updated_at = EXCLUDED.updated_at
             WHERE rights_cases.workspace_id = EXCLUDED.workspace_id
           `,
@@ -145,7 +246,15 @@ export class PostgresCaseRepository implements CaseRepository {
             snapshot.detectionId,
             snapshot.title,
             snapshot.subjectUrl,
+            snapshot.counterparty?.name ?? null,
+            snapshot.counterparty?.platform ?? null,
+            snapshot.counterparty?.email ?? null,
+            snapshot.counterparty?.contactUrl ?? null,
             snapshot.status,
+            snapshot.resolution?.reason ?? null,
+            snapshot.resolution?.outcome ?? null,
+            snapshot.resolution?.recordedAt ?? null,
+            snapshot.resolution?.recordedBySubject ?? null,
             snapshot.createdAt,
             snapshot.updatedAt,
           ],
@@ -184,7 +293,15 @@ export class PostgresCaseRepository implements CaseRepository {
               detection_id,
               title,
               subject_url,
+              counterparty_name,
+              counterparty_platform,
+              counterparty_email,
+              counterparty_contact_url,
               status,
+              resolution_reason,
+              resolution_outcome,
+              resolution_recorded_at,
+              resolution_recorded_by_subject,
               created_at,
               updated_at
             FROM rights_cases
@@ -283,7 +400,7 @@ function mapCase(
   row: CaseRow,
   timeline: CaseTimelineEvent[],
 ): RightsCaseResponse {
-  return {
+  const rightsCase: RightsCaseResponse = {
     createdAt: toIsoString(row.created_at),
     detectionId: row.detection_id,
     id: row.id,
@@ -295,6 +412,33 @@ function mapCase(
     workId: row.work_id,
     workspaceId: row.workspace_id,
   };
+  const counterparty = {
+    ...(row.counterparty_contact_url
+      ? { contactUrl: row.counterparty_contact_url }
+      : {}),
+    ...(row.counterparty_email ? { email: row.counterparty_email } : {}),
+    ...(row.counterparty_name ? { name: row.counterparty_name } : {}),
+    ...(row.counterparty_platform
+      ? { platform: row.counterparty_platform }
+      : {}),
+  };
+  if (Object.keys(counterparty).length > 0) {
+    rightsCase.counterparty = counterparty;
+  }
+  if (
+    row.resolution_reason &&
+    row.resolution_outcome &&
+    row.resolution_recorded_at &&
+    row.resolution_recorded_by_subject
+  ) {
+    rightsCase.resolution = {
+      outcome: row.resolution_outcome,
+      reason: row.resolution_reason,
+      recordedAt: toIsoString(row.resolution_recorded_at),
+      recordedBySubject: row.resolution_recorded_by_subject,
+    };
+  }
+  return rightsCase;
 }
 
 function mapTimelineEvent(row: TimelineRow): CaseTimelineEvent {

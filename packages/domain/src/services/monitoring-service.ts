@@ -10,7 +10,6 @@ import {
 import { createOutboxEvent } from "../events/outbox-event.js";
 import {
   Detection,
-  detectionDedupeKey,
   type DetectionDependencies,
   type RecordDetectionCommand,
 } from "../model/detection.js";
@@ -39,22 +38,7 @@ export class MonitoringService {
       );
     }
 
-    const dedupeKey = detectionDedupeKey(
-      command.provider,
-      command.workId,
-      command.sourceUrl,
-    );
-    const existing = await this.detections.findByDedupeKey(
-      command.workspaceId,
-      dedupeKey,
-    );
-    const detection = existing
-      ? Detection.restore(existing)
-      : Detection.create(command, this.dependencies);
-
-    if (existing) {
-      detection.recordOccurrence(command, this.dependencies.clock);
-    }
+    const detection = Detection.create(command, this.dependencies);
 
     const candidate = detection.snapshot();
 
@@ -74,29 +58,30 @@ export class MonitoringService {
       }
     }
 
-    const snapshot = detection.snapshot();
-    const event = createOutboxEvent(
-      {
-        aggregateId: snapshot.id,
-        aggregateType: "detection",
-        occurredAt: existing
-          ? snapshot.lastSeenAt
-          : snapshot.createdAt,
-        payload: {
-          matchType: snapshot.matchType,
-          occurrenceCount: snapshot.occurrenceCount,
-          provider: snapshot.provider,
-          reviewStatus: snapshot.reviewStatus,
-          workId: snapshot.workId,
-        },
-        type: existing ? "detection.seen" : "detection.created",
-        workspaceId: snapshot.workspaceId,
-      },
-      this.dependencies,
+    const recorded = await this.detections.recordAtomic(
+      detection,
+      (snapshot, created) =>
+        createOutboxEvent(
+          {
+            aggregateId: snapshot.id,
+            aggregateType: "detection",
+            occurredAt: created
+              ? snapshot.createdAt
+              : snapshot.lastSeenAt,
+            payload: {
+              matchType: snapshot.matchType,
+              occurrenceCount: snapshot.occurrenceCount,
+              provider: snapshot.provider,
+              reviewStatus: snapshot.reviewStatus,
+              workId: snapshot.workId,
+            },
+            type: created ? "detection.created" : "detection.seen",
+            workspaceId: snapshot.workspaceId,
+          },
+          this.dependencies,
+        ),
     );
-
-    await this.detections.save(detection, [event]);
-    return snapshot;
+    return recorded.detection;
   }
 
   list(
@@ -104,6 +89,15 @@ export class MonitoringService {
     workId?: string,
   ): Promise<DetectionResponse[]> {
     return this.detections.findAllByWorkspace(workspaceId, workId);
+  }
+
+  listPage(input: {
+    after?: { id: string; lastSeenAt: string };
+    limit: number;
+    workspaceId: string;
+    workId?: string;
+  }): Promise<DetectionResponse[]> {
+    return this.detections.findPageByWorkspace(input);
   }
 
   async get(

@@ -243,7 +243,11 @@ export function registerMonitoringRoutes(
         await context.monitoringProviderBillingFetchConfigurationService.list(
           workspaceId,
         );
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `billing-fetch-configurations:${workspaceId}`,
+      );
     },
   );
 
@@ -295,10 +299,14 @@ export function registerMonitoringRoutes(
       const items =
         await context.monitoringProviderBillingFetchConfigurationService.runs(
           workspaceId,
-          query.limit,
+          200,
           query.configurationId,
         );
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `billing-fetch-runs:${workspaceId}:${query.configurationId ?? "all"}`,
+      );
     },
   );
 
@@ -349,11 +357,15 @@ export function registerMonitoringRoutes(
         request.query,
       );
       const items = await context.monitoringProviderBillingImportService.list({
-        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+        limit: 200,
         ...(query.provider ? { provider: query.provider } : {}),
         workspaceId,
       });
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `billing-imports:${workspaceId}:${query.provider ?? "all"}`,
+      );
     },
   );
 
@@ -397,7 +409,7 @@ export function registerMonitoringRoutes(
       const query = listMonitoringRunsSchema.parse(request.query);
       const items = await context.monitoringRunQueryService.list({
         ...(query.from ? { from: query.from } : {}),
-        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+        limit: 200,
         ...(query.provider ? { provider: query.provider } : {}),
         ...(query.status ? { status: query.status } : {}),
         ...(query.to ? { to: query.to } : {}),
@@ -405,7 +417,11 @@ export function registerMonitoringRoutes(
         workspaceId,
       });
 
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `monitoring-runs:${workspaceId}:${query.workId ?? "all"}:${query.provider ?? "all"}:${query.status ?? "all"}:${query.from ?? "all"}:${query.to ?? "all"}`,
+      );
     },
   );
 
@@ -435,7 +451,7 @@ export function registerMonitoringRoutes(
       );
       const items = await context.monitoringProviderBillingService.list({
         ...(query.from ? { from: query.from } : {}),
-        ...(query.limit !== undefined ? { limit: query.limit } : {}),
+        limit: 200,
         ...(query.monitoringRunId
           ? { monitoringRunId: query.monitoringRunId }
           : {}),
@@ -449,7 +465,11 @@ export function registerMonitoringRoutes(
         workspaceId,
       });
 
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `monitoring-provider-calls:${workspaceId}:${query.workId ?? "all"}:${query.provider ?? "all"}:${query.status ?? "all"}:${query.monitoringRunId ?? "all"}:${query.providerRequestId ?? "all"}:${query.from ?? "all"}:${query.to ?? "all"}`,
+      );
     },
   );
 
@@ -597,7 +617,11 @@ export function registerMonitoringRoutes(
         query.workId,
       );
 
-      return { items, nextCursor: null };
+      return context.cursorPagination.page(
+        items,
+        context.cursorPagination.parseQuery(request.query),
+        `monitoring-allowlist:${workspaceId}:${query.workId ?? "all"}`,
+      );
     },
   );
 
@@ -714,12 +738,37 @@ export function registerMonitoringRoutes(
           "read",
         );
       const query = listDetectionsSchema.parse(request.query);
-      const items = await context.monitoringService.list(
-        workspaceId,
-        query.workId,
+      const scope = `detections:${workspaceId}:${query.workId ?? "all"}`;
+      const pageQuery = context.cursorPagination.parseKeysetQuery(
+        request.query,
+        scope,
       );
-
-      return { items, nextCursor: null };
+      if (pageQuery.legacyOffset !== undefined) {
+        return context.cursorPagination.page(
+          await context.monitoringService.list(workspaceId, query.workId),
+          pageQuery,
+          scope,
+        );
+      }
+      const items = await context.monitoringService.listPage({
+        ...(pageQuery.after
+          ? {
+              after: {
+                id: pageQuery.after.id,
+                lastSeenAt: pageQuery.after.sortValue,
+              },
+            }
+          : {}),
+        limit: pageQuery.limit + 1,
+        workspaceId,
+        ...(query.workId ? { workId: query.workId } : {}),
+      });
+      return context.cursorPagination.keysetPage(
+        items,
+        pageQuery,
+        scope,
+        (item) => ({ id: item.id, sortValue: item.lastSeenAt }),
+      );
     },
   );
 

@@ -69,11 +69,19 @@ export class InMemoryVaultObjectStore implements VaultObjectStore {
       objectKey: input.objectKey,
     });
 
+    const downloadPath = input.downloadPath;
+    if (
+      downloadPath !== undefined &&
+      (!downloadPath.startsWith("/") || downloadPath.startsWith("//"))
+    ) {
+      throw new Error("인메모리 다운로드 경로가 올바르지 않습니다.");
+    }
+
     return {
       expiresAt: input.expiresAt,
       headers: {},
       method: "GET",
-      url: `${this.downloadUrlPrefix}/${encodeURIComponent(input.fileId)}/content?token=${encodeURIComponent(token)}`,
+      url: `${downloadPath ?? `${this.downloadUrlPrefix}/${encodeURIComponent(input.fileId)}/content`}?token=${encodeURIComponent(token)}`,
     };
   }
 

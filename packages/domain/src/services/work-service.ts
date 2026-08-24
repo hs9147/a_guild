@@ -15,17 +15,30 @@ import {
   type WorkDependencies,
 } from "../model/work.js";
 import type { WorkRepository } from "../ports/work-repository.js";
+import type { WorkEntitlementPolicy } from "./subscription-service.js";
 
 export class WorkService {
   constructor(
     private readonly repository: WorkRepository,
     private readonly dependencies: WorkDependencies,
+    private readonly entitlements?: WorkEntitlementPolicy,
   ) {}
 
   async create(
     command: CreateWorkCommand,
     createdBySubject = "system",
   ): Promise<WorkResponse> {
+    await this.entitlements?.assertCanCreateWork(
+      command.workspaceId,
+      createdBySubject,
+    );
+    if (command.monitoring?.enabled) {
+      await this.entitlements?.assertMonitoringConfiguration(
+        command.workspaceId,
+        command.monitoring.intervalMinutes,
+        createdBySubject,
+      );
+    }
     const work = Work.create(
       { ...command, createdBySubject },
       this.dependencies,
@@ -53,6 +66,9 @@ export class WorkService {
 
   list(workspaceId: string): Promise<WorkResponse[]> {
     return this.repository.findAllByWorkspace(workspaceId);
+  }
+  listPage(input: { after?: { id: string; updatedAt: string }; limit: number; workspaceId: string }): Promise<WorkResponse[]> {
+    return this.repository.findPageByWorkspace(input);
   }
 
   async get(workspaceId: string, workId: string): Promise<WorkResponse> {
@@ -146,6 +162,52 @@ export class WorkService {
       : [];
 
     await this.repository.save(work, events);
+    return updated;
+  }
+
+  async configureMonitoring(
+    workspaceId: string,
+    workId: string,
+    changedBySubject: string,
+    input: { enabled: boolean; intervalMinutes: number },
+  ): Promise<WorkResponse> {
+    if (input.enabled) {
+      await this.entitlements?.assertMonitoringConfiguration(
+        workspaceId,
+        input.intervalMinutes,
+        changedBySubject,
+      );
+    }
+    const work = Work.restore(await this.get(workspaceId, workId));
+    const before = work.snapshot();
+    if (
+      !work.configureMonitoring(
+        input,
+        changedBySubject,
+        this.dependencies.clock,
+      )
+    ) {
+      return before;
+    }
+    const updated = work.snapshot();
+    await this.repository.save(work, [
+      createOutboxEvent(
+        {
+          aggregateId: updated.id,
+          aggregateType: "work",
+          occurredAt: updated.monitoringConfigurationChangedAt,
+          payload: {
+            fromEnabled: before.monitoringEnabled,
+            fromIntervalMinutes: before.monitoringIntervalMinutes,
+            toEnabled: updated.monitoringEnabled,
+            toIntervalMinutes: updated.monitoringIntervalMinutes,
+          },
+          type: "work.monitoring.configured",
+          workspaceId,
+        },
+        this.dependencies,
+      ),
+    ]);
     return updated;
   }
 }

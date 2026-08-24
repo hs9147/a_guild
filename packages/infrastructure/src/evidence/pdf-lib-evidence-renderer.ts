@@ -107,12 +107,22 @@ class EvidencePdfLayout {
       "공개 URL",
       summarizeList(this.evidencePackage.manifest.work.publicationUrls ?? []),
     );
+    const aiDisclosure = this.evidencePackage.manifest.work.aiDisclosure;
+    this.keyValue(
+      "AI 관련 자기신고",
+      aiDisclosure
+        ? `${aiDisclosure.classification} · ${aiDisclosure.declaredBySubject} / ${aiDisclosure.declaredAt}`
+        : "not_declared · 기존 기록",
+    );
+    this.keyValue("신고 도구", summarizeList(aiDisclosure?.tools ?? []));
+    this.keyValue("신고 과정", aiDisclosure?.processNote ?? "입력되지 않음");
     for (const revision of this.evidencePackage.manifest.work.revisions ?? []) {
       this.card([
         [`메타데이터 리비전 ${revision.revisionNumber}`, revision.title],
         ["변경 주체 / 시각", `${revision.changedBySubject} / ${revision.changedAt}`],
         ["창작 / 최초 공개", `${revision.authoredAt ?? "-"} / ${revision.firstPublishedAt ?? "-"}`],
         ["공개 URL", summarizeList(revision.publicationUrls)],
+        ["AI 자기신고", revision.aiDisclosure ? `${revision.aiDisclosure.classification} · ${revision.aiDisclosure.declaredBySubject} / ${revision.aiDisclosure.declaredAt}` : "not_declared · 기존 기록"],
       ]);
     }
 
@@ -161,14 +171,32 @@ class EvidencePdfLayout {
             : "-",
         ],
         ["결과 / 실패", capture.errorMessage ?? (capture.httpStatus ? `HTTP ${capture.httpStatus}` : "-")],
+        [
+          "로그인 세션 승인",
+          capture.approvedBySubject
+            ? `${capture.approvedBySubject} / ${capture.approvedAt} / ${capture.approvalConsumedAt ?? "미사용"}`
+            : "-",
+        ],
+        ["승인 사유", capture.approvalReason ?? "-"],
+        ["세션 참조 증명", capture.sessionSecretReferenceHash ?? "-"],
+        [
+          "보존 artifact",
+          (capture.artifacts ?? []).length > 0
+            ? (capture.artifacts ?? [])
+                .map((artifact) =>
+                  `${artifact.kind} ${artifact.sizeBytes}B ${artifact.sha256}`
+                )
+                .join("\n")
+            : "-",
+        ],
       ]);
     }
 
-    this.section("5", "사용자 제출 증거");
+    this.section("5", "사건 증거 첨부");
     const attachments = this.evidencePackage.manifest.attachments ?? [];
     if (attachments.length === 0) {
       this.paragraph(
-        "생성 시점에 검증 완료된 사용자 제출 증거가 없습니다.",
+        "생성 시점에 검증 완료된 사건 증거 첨부가 없습니다.",
         COLORS.muted,
       );
     }
@@ -177,6 +205,8 @@ class EvidencePdfLayout {
         [`버전 ${attachment.versionNumber}`, attachment.fileName],
         ["형식 / 크기", `${attachment.detectedContentType ?? attachment.contentType} / ${attachment.actualSizeBytes ?? attachment.expectedSizeBytes} bytes`],
         ["SHA-256", attachment.sha256 ?? "-"],
+        ["출처", attachment.origin],
+        ["수신 응답 연결", attachment.inboundResponseId ?? "-"],
         ["제출자", attachment.createdBySubject],
         ["증거 저장 시각", attachment.evidenceStoredAt ?? "-"],
         ["메모", attachment.note ?? "입력되지 않음"],
@@ -226,6 +256,9 @@ class EvidencePdfLayout {
         ["채널 / 발신자", `${inbound.channel} / ${inbound.senderAddress}`],
         ["제목", inbound.subject ?? "-"],
         ["수신 / 기록", `${inbound.receivedAt} / ${inbound.recordedBySubject}`],
+        ["출처 / 첨부", `${inbound.source} / ${inbound.attachmentIds.length}`],
+        ["원본 이벤트 SHA-256", inbound.providerProof?.originalMessageSha256 ?? "-"],
+        ["공급자 payload SHA-256", inbound.providerProof?.payloadSha256 ?? "-"],
         ["본문", inbound.body],
       ]);
     }
@@ -265,6 +298,38 @@ class EvidencePdfLayout {
     this.keyValue("서명 키", this.evidencePackage.integrity.keyId);
     this.keyValue("Manifest SHA-256", this.evidencePackage.integrity.manifestSha256);
     this.keyValue("서명", this.evidencePackage.integrity.signature);
+    if (this.evidencePackage.timestamp) {
+      this.keyValue("독립 TSA", this.evidencePackage.timestamp.authority);
+      this.keyValue("TSA 생성 시각", this.evidencePackage.timestamp.generatedAt);
+      this.keyValue("TSA 정책 OID", this.evidencePackage.timestamp.policyOid);
+      this.keyValue("TSA 일련번호", this.evidencePackage.timestamp.serialNumber);
+      this.keyValue(
+        "TSA 응답 SHA-256",
+        this.evidencePackage.timestamp.responseSha256,
+      );
+      const status = this.evidencePackage.timestamp.certificateStatus;
+      if (status) {
+        this.keyValue("TSA 인증서 상태 방식", status.method.toUpperCase());
+        this.keyValue("TSA 인증서 상태", status.status);
+        this.keyValue("TSA 상태 확인 시각", status.checkedAt);
+        this.keyValue(
+          "TSA signer 인증서 SHA-256",
+          status.signerCertificateSha256,
+        );
+        this.keyValue(
+          "TSA issuer 인증서 SHA-256",
+          status.issuerCertificateSha256,
+        );
+        if (status.method === "crl") {
+          for (const [index, crl] of status.crls.entries()) {
+            this.keyValue(`TSA CRL ${index + 1} SHA-256`, crl.sha256);
+          }
+        } else {
+          this.keyValue("TSA OCSP 응답 SHA-256", status.responseSha256);
+          this.keyValue("TSA OCSP producedAt", status.producedAt);
+        }
+      }
+    }
     this.paragraph(
       `렌더러 ${this.rendererVersion}. JSON manifest의 canonical form을 기준으로 검증합니다.`,
       COLORS.muted,

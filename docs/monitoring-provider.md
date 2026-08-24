@@ -132,10 +132,12 @@ Scheduler 설정:
 | --- | ---: | --- |
 | `MONITORING_SCHEDULER_ENABLED` | `false` | `true`일 때 주기 작업 발행 |
 | `MONITORING_PROVIDER_ID` | `google-cloud-vision-web-v1` | 후보 조회와 작업 대상 공급자 |
-| `MONITORING_INTERVAL_MS` | `86400000` | 성공·정책 제외 뒤 다음 검사 간격 |
+| `MONITORING_INTERVAL_MS` | `86400000` | 후보가 작품별 간격을 제공하지 않는 legacy repository용 기본값 |
 | `MONITORING_FAILURE_RETRY_DELAY_MS` | `900000` | 실패 실행 후보 재등록 지연 |
 | `MONITORING_SCHEDULER_BATCH_SIZE` | `100` | tick당 최대 작품 수, 최대 1,000 |
 | `SCHEDULER_INTERVAL_MS` | `60000` | 후보 조회 tick 간격 |
+
+실제 PostgreSQL 후보는 작품의 `monitoringEnabled`와 `monitoringIntervalMinutes`를 사용한다. 사용자가 비활성화한 작품은 후보에서 제외하고, 각 작품의 최근 성공·정책 제외 실행이 해당 간격보다 오래된 경우에만 작업을 발행한다. 상세 계약은 [작품별 모니터링 설정](./work-monitoring-configuration.md)을 참고한다.
 
 청구 export Scheduler 설정:
 

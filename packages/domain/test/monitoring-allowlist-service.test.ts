@@ -14,6 +14,7 @@ import {
   MonitoringAllowlistReclassificationService,
   MonitoringAllowlistService,
   MonitoringService,
+  mergeDetectionOccurrence,
   normalizeMonitoringDomain,
   type DetectionRepository,
   type MonitoringAllowlistRepository,
@@ -500,6 +501,37 @@ class MemoryDetectionRepository implements DetectionRepository {
     return detection?.workspaceId === workspaceId
       ? structuredClone(detection)
       : null;
+  }
+
+  async recordAtomic(
+    detection: Detection,
+    eventFactory: (
+      stored: DetectionResponse,
+      created: boolean,
+    ) => OutboxEvent,
+  ): Promise<{ created: boolean; detection: DetectionResponse }> {
+    const candidate = detection.snapshot();
+    const dedupeKey = detectionDedupeKey(
+      candidate.provider,
+      candidate.workId,
+      candidate.sourceUrl,
+    );
+    const existing = [...this.detections.values()].find(
+      (stored) =>
+        stored.workspaceId === candidate.workspaceId &&
+        detectionDedupeKey(
+          stored.provider,
+          stored.workId,
+          stored.sourceUrl,
+        ) === dedupeKey,
+    );
+    const created = existing === undefined;
+    const stored = existing
+      ? mergeDetectionOccurrence(existing, candidate)
+      : candidate;
+    eventFactory(stored, created);
+    this.detections.set(stored.id, stored);
+    return { created, detection: structuredClone(stored) };
   }
 
   async save(detection: Detection): Promise<void> {
