@@ -66,7 +66,19 @@ society가 확인한 a_guild 표면: `/v1/works`, `/v1/workspaces`, `/v1/cases`,
 
 a_guild는 **OIDC 소비자**로 설계·구현됐다 — "인증 공급자 자체를 만들지 않고 외부 OIDC 공급자가 발급한 액세스 토큰을 검증". 발급자 독립 방침은 **이 설계를 그대로 쓴다.** a_guild를 IdP로 승격하는 논의는 사라졌고, 이는 앱이 IdP가 되면 장애가 결합되고 성격이 혼입된다는 이유로 기각된 것과 같은 논리다.
 
-→ **지금 할 일은 없다.** 나중에 Dex 등 발급자가 서면 `iss`·`aud` 설정만 바뀐다.
+→ **지금 할 일은 없다.** 나중에 발급자가 서면 `iss`·`aud` 설정만 바뀐다.
+
+> **2026-08-24 정정 (총괄 §54).** ~~Dex~~ → **`B5` = Identity Platform**으로 2026-08-20에 확정됐다.
+> 발급자는 `https://securetoken.google.com/<project>`이고 **JWKS는 다른 호스트에 있다.**
+>
+> **a_guild는 그대로 통한다** — `apps/api/src/auth/oidc-authenticator.ts:42`가
+> `createRemoteJWKSet(new URL(options.jwksUrl))`로 **JWKS URL을 따로 받으므로**
+> 발급자와 호스트가 갈려도 문제가 없다. **`OIDC_ISSUER`·`OIDC_AUDIENCE`·`OIDC_JWKS_URL`
+> 값 셋을 넣으면 끝난다** — 없으면 `:110-111`이 **이름을 대며 거절한다.**
+>
+> **이 저장소가 검증자 넷 중 배선이 가장 쉬운 쪽이다.** 디스커버리를 하지 않고
+> JWKS URL을 직접 받기 때문에, 발급자의 디스커버리 문서 모양에 걸리지 않는다
+> (ethos `oidc.provider.ts`가 `token_endpoint`를 요구해 걸릴 수 있는 것과 대조된다).
 
 ---
 
