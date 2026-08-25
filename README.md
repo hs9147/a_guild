@@ -153,11 +153,18 @@ pnpm start:api
 
 관리형 OIDC를 연결하려면 issuer, API audience와 JWKS URL을 함께 설정합니다.
 
+> ⚠️ **`OIDC_JWKS_URL`은 발급자 주소에서 유도되지 않는다.** 아래는 `B5`(Identity Platform)
+> 확정 뒤의 **실측값**이고, 발급자와 **호스트가 다르다**. `${issuer}/.well-known/jwks.json`
+> 형태로 짐작해 적으면 키를 못 찾는다 — society가 정확히 그 가정으로 깨졌다(`IR-11 ①`).
+>
+> `OIDC_AUDIENCE`도 **프로젝트 ID**다. Firebase ID 토큰의 `aud`는 언제나 프로젝트 ID이므로
+> `artist-guild-api` 같은 이름을 적으면 **모든 토큰이 거절된다.**
+
 ```bash
 DATABASE_URL=postgresql://runtime-user:password@db.example.internal/artist_guild \
-OIDC_ISSUER=https://identity.example.com/ \
-OIDC_AUDIENCE=artist-guild-api \
-OIDC_JWKS_URL=https://identity.example.com/.well-known/jwks.json \
+OIDC_ISSUER=https://securetoken.google.com/cho-fam \
+OIDC_AUDIENCE=cho-fam \
+OIDC_JWKS_URL=https://www.googleapis.com/service_accounts/v1/jwk/securetoken@system.gserviceaccount.com \
 VAULT_SOURCE_BUCKET=prod-artist-guild-source-vault \
 VAULT_KMS_KEY_ID=arn:aws:kms:ap-northeast-2:123456789012:key/example \
 NODE_ENV=production \

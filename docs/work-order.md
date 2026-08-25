@@ -235,7 +235,7 @@ docs/ecosystem-position.md:3
 | # | | 상태 |
 |---|---|---|
 | **IR-10 ①** | `ecosystem-position.md`의 *"요구되는 작업이 없다"*를 고친다 | ⬜ |
-| **IR-11 ①** | `OIDC_ISSUER`·`OIDC_AUDIENCE`·`OIDC_JWKS_URL` 셋을 Identity Platform 값으로 | ⬜ |
+| **IR-11 ①** | `OIDC_ISSUER`·`OIDC_AUDIENCE`·`OIDC_JWKS_URL` 셋을 Identity Platform 값으로 | ✅ **2026-08-25** — `.env.example`(없었다)과 `README.md`(발급자 주소에서 유도한 예시였다) 둘 다. **값은 디스커버리 실측이다** |
 
 **둘 다 코드가 아니다.** 기동은 여전히 `INFRA-12`(하드웨어)이고, **이 둘은 그 앞에 적어 두는 일**이다.
 
