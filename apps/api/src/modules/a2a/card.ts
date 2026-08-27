@@ -1,0 +1,94 @@
+export interface AgentCardConfig {
+  ansName: string;
+  url: string;
+  version: string;
+}
+
+const ANS_EXTENSION = "https://cho-fam.com/ans/v1";
+const SURFACE_EXTENSION = "https://cho-fam.com/channel-surface/v1";
+
+/**
+ * **개인의 것이다.** 길드가 들고 있는 것은 그 사람의 작품·탐지·증거이지 방의
+ * 공유물이 아니다(`chofam:scope/individual`). 그래서 방이 하나여도 화면은
+ * 사람마다 다르고, society가 참여자마다 따로 계획을 세운다.
+ */
+const SCOPE_TAG = "chofam:scope/individual";
+
+/**
+ * **프레임을 선언하지 않는다.**
+ *
+ * 다른 셋은 사다리 1칸(직접 참조)·2칸(그림)을 쓴다. 길드 웹은 자체 세션으로
+ * 잠겨 있어 들이면 로그인 화면이 뜨고, 그것과 무관하게 주관자가 *"길드는 a2a에
+ * 의해 api 결과 표시"* 로 정했다 — **길드가 3칸(자체 카드)의 선례다.**
+ * 그래서 `embed`가 없고 society가 카드를 그린다.
+ */
+const SKILLS = [
+  {
+    id: "guild-works",
+    name: "작품 현황",
+    description:
+      "등록한 작품과 감시 설정을 읽는다. 작품을 만들거나 고치지 않는다.",
+    tags: ["chofam:kind/query", SCOPE_TAG],
+  },
+  {
+    id: "guild-detections",
+    name: "탐지 현황",
+    description:
+      "무단 사용 탐지와 검토 대기 건수를 읽는다. 검토 판정을 내리지 않는다.",
+    tags: ["chofam:kind/query", SCOPE_TAG],
+  },
+] as const;
+
+export function buildAgentCard(
+  config: AgentCardConfig,
+): Record<string, unknown> {
+  return {
+    protocolVersion: "1.0.1",
+    name: "Guild",
+    // 강제력은 없지만 카드를 읽는 쪽이 범위를 안다 — `guild.watch.v1`의 `watch`와
+    // 같은 말을 카드에서도 한 번 더 한다
+    description:
+      "창작자의 작품과 무단 사용 탐지를 읽는다. 작품·증거·라이선스를 바꾸지 않는다.",
+    url: config.url,
+    supportedInterfaces: [{ url: config.url, protocolBinding: "JSONRPC" }],
+    version: config.version,
+    provider: { organization: "CHOFAM", url: "https://cho-fam.com" },
+    capabilities: {
+      extensions: [
+        {
+          uri: ANS_EXTENSION,
+          required: false,
+          params: { name: config.ansName },
+        },
+        {
+          uri: SURFACE_EXTENSION,
+          required: false,
+          params: {
+            // **경로이지 URL이 아니다** — 카드를 읽은 오리진에 붙는다. 절대
+            // URL은 society가 거부하고, 그래서 대리 토큰이 길드 밖으로 나갈
+            // 길이 없다.
+            path: "/a2a/channel-surface",
+            auth: "delegated",
+          },
+        },
+      ],
+    },
+    defaultInputModes: ["text/plain"],
+    defaultOutputModes: ["text/plain"],
+    securitySchemes: {
+      userBearer: {
+        type: "http",
+        scheme: "bearer",
+        bearerFormat: "JWT",
+        description: "CHOFAM 발급자의 사용자 토큰. aud는 guild.watch.v1",
+      },
+    },
+    security: [{ userBearer: [] }],
+    skills: SKILLS.map((skill) => ({
+      id: skill.id,
+      name: skill.name,
+      description: skill.description,
+      tags: [...skill.tags],
+    })),
+  };
+}

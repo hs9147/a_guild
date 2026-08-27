@@ -1,0 +1,183 @@
+import {
+  createLocalJWKSet,
+  exportJWK,
+  generateKeyPair,
+  SignJWT,
+} from "jose";
+import { afterEach, describe, expect, it } from "vitest";
+import type { WorkspaceResponse } from "@artist-guild/contracts";
+
+import { createAppContext } from "../src/app-context.js";
+import { TrustedIssuerRegistry } from "../src/auth/issuer-registry.js";
+import { createServer } from "../src/server.js";
+
+const CHOFAM = "https://cho-fam.com/api/issuer";
+const OTHER = "https://other.example.test/";
+
+const apps: ReturnType<typeof createServer>[] = [];
+afterEach(async () => {
+  while (apps.length > 0) await apps.pop()?.close();
+});
+
+async function harness() {
+  const { privateKey, publicKey } = await generateKeyPair("RS256");
+  const keyResolver = createLocalJWKSet({
+    keys: [{ ...(await exportJWK(publicKey)), alg: "RS256", kid: "k" }],
+  });
+  const context = createAppContext({
+    agentCardConfig: {
+      ansName: "guild.watch.chofam.v1",
+      url: "https://guild.cho-fam.com",
+      version: "0.1.0",
+    },
+    a2aAuthenticator: new TrustedIssuerRegistry([
+      {
+        audience: "guild.watch.v1",
+        issuer: CHOFAM,
+        jwksUrl: "https://cho-fam.com/api/issuer/keys",
+        keyResolver,
+      },
+    ]),
+  });
+  const app = createServer({ context });
+  apps.push(app);
+
+  const token = async (subject: string, issuer = CHOFAM, audience = "guild.watch.v1") =>
+    new SignJWT({})
+      .setProtectedHeader({ alg: "RS256", kid: "k" })
+      .setIssuer(issuer)
+      .setAudience(audience)
+      .setSubject(subject)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(privateKey);
+
+  const surface = async (bearer: string) =>
+    app.inject({
+      headers: { authorization: `Bearer ${bearer}` },
+      method: "GET",
+      url: "/a2a/channel-surface",
+    });
+
+  return { app, surface, token };
+}
+
+async function makeWorkspace(
+  app: ReturnType<typeof createServer>,
+  subject: string,
+  name: string,
+): Promise<WorkspaceResponse> {
+  const response = await app.inject({
+    body: { name },
+    headers: { "x-development-subject": subject },
+    method: "POST",
+    url: "/v1/workspaces",
+  });
+  return response.json<WorkspaceResponse>();
+}
+
+describe("A2A 채널 표면", () => {
+  it("작업공간이 없으면 안내 카드 하나만 낸다", async () => {
+    const { surface, token } = await harness();
+    const response = await surface(await token("연결되지-않은-사람"));
+
+    expect(response.statusCode).toBe(200);
+    const cards = response.json<{ name: string; text: string }[]>();
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.text).toContain("연결된 길드 작업공간이 없습니다");
+  });
+
+  it("작품이 없어도 카드를 내고, 탐지 카드는 내지 않는다", async () => {
+    const { app, surface, token } = await harness();
+    await makeWorkspace(app, "빈-작업공간-주인", "빈 작업공간");
+
+    const cards = (await surface(await token("빈-작업공간-주인"))).json<
+      { name: string; text: string }[]
+    >();
+    expect(cards.map((card) => card.name)).toEqual(["작품"]);
+    expect(cards[0]?.text).toContain("아직 등록한 작품이 없습니다");
+  });
+
+  it("작품을 등록하면 제목이 카드에 실린다", async () => {
+    const { app, surface, token } = await harness();
+    const workspace = await makeWorkspace(app, "작가", "작가의 방");
+    await app.inject({
+      body: { title: "새벽의 강" },
+      headers: {
+        "x-development-subject": "작가",
+        "x-workspace-id": workspace.id,
+      },
+      method: "POST",
+      url: "/v1/works",
+    });
+
+    const cards = (await surface(await token("작가"))).json<
+      { name: string; text: string }[]
+    >();
+    expect(cards[0]?.text).toContain("새벽의 강");
+    // 작업공간이 하나뿐이면 이름을 앞에 붙이지 않는다
+    expect(cards[0]?.name).toBe("작품");
+  });
+
+  it("작업공간이 여럿이면 카드마다 작업공간 이름을 붙인다", async () => {
+    const { app, surface, token } = await harness();
+    await makeWorkspace(app, "두-곳-작가", "첫째 방");
+    await makeWorkspace(app, "두-곳-작가", "둘째 방");
+
+    const cards = (await surface(await token("두-곳-작가"))).json<
+      { name: string }[]
+    >();
+    expect(cards.map((card) => card.name).sort()).toEqual([
+      "둘째 방 · 작품",
+      "첫째 방 · 작품",
+    ]);
+  });
+
+  it("신뢰하지 않는 발급자와 다른 aud를 거절한다", async () => {
+    const { surface, token } = await harness();
+
+    expect((await surface(await token("사람", OTHER))).statusCode).toBe(401);
+    expect(
+      (await surface(await token("사람", CHOFAM, "society"))).statusCode,
+    ).toBe(401);
+    expect((await surface("아무말")).statusCode).toBe(401);
+  });
+
+  it("에이전트 카드가 규격대로 선다", async () => {
+    const { app } = await harness();
+    const response = await app.inject({
+      method: "GET",
+      url: "/.well-known/agent-card.json",
+    });
+
+    expect(response.statusCode).toBe(200);
+    const card = response.json<Record<string, any>>();
+    expect(card["name"]).toBe("Guild");
+    expect(card["skills"].length).toBeGreaterThan(0);
+    for (const skill of card["skills"]) {
+      expect(skill.tags).toContain("chofam:scope/individual");
+      expect(skill.tags.some((tag: string) => tag.startsWith("chofam:kind/"))).toBe(true);
+    }
+    const extensions = card["capabilities"].extensions as {
+      params?: Record<string, unknown>;
+      uri: string;
+    }[];
+    const surface = extensions.find(
+      (extension) => extension.uri === "https://cho-fam.com/channel-surface/v1",
+    );
+    expect(surface?.params?.["path"]).toBe("/a2a/channel-surface");
+    expect(surface?.params?.["auth"]).toBe("delegated");
+    // 길드는 사다리 3칸이다 — 프레임을 선언하지 않는다
+    expect(surface?.params?.["embed"]).toBeUndefined();
+  });
+
+  it("A2A 표면 아래에는 쓰기 경로가 없다", async () => {
+    const { app } = await harness();
+    const routes = app.printRoutes({ commonPrefix: false });
+    const writes = routes
+      .split("\n")
+      .filter((line) => line.includes("/a2a"))
+      .filter((line) => /POST|PUT|PATCH|DELETE/.test(line));
+    expect(writes).toEqual([]);
+  });
+});

@@ -127,7 +127,7 @@ export function createOidcAuthenticatorFromEnvironment(
   });
 }
 
-function extractBearerToken(
+export function extractBearerToken(
   authorizationHeader: string | string[] | undefined,
 ): string {
   if (typeof authorizationHeader !== "string") {

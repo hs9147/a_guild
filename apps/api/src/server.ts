@@ -13,6 +13,7 @@ import { createAppContext, type AppContext } from "./app-context.js";
 import { HttpRequestError, toApiError } from "./http-errors.js";
 import { registerCaseRoutes } from "./modules/cases/routes.js";
 import { registerAuditRoutes } from "./modules/audit/routes.js";
+import { registerA2aRoutes } from "./modules/a2a/routes.js";
 import { registerActivityDisclosureRoutes } from "./modules/activity-disclosures/routes.js";
 import { registerCaptureRoutes } from "./modules/captures/routes.js";
 import { registerCaseEvidenceRoutes } from "./modules/case-evidence/routes.js";
@@ -41,6 +42,8 @@ export function createServer(options: ServerOptions = {}): FastifyInstance {
   const context = options.context ?? createAppContext();
 
   registerHealthRoutes(app);
+  // 발급자가 설정되지 않은 배포에서는 이 안에서 아무것도 등록하지 않는다.
+  registerA2aRoutes(app, context);
   registerActivityDisclosureRoutes(app, context);
   registerAuditRoutes(app, context);
   registerIdentityRoutes(app, context);

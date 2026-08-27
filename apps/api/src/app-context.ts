@@ -126,6 +126,8 @@ import {
 } from "@artist-guild/infrastructure";
 
 import type { RequestAuthenticator } from "./auth/oidc-authenticator.js";
+import { A2aAccess } from "./auth/a2a-access.js";
+import { buildAgentCard } from "./modules/a2a/card.js";
 import { WorkspaceAccess } from "./auth/workspace-access.js";
 import { CursorPagination } from "./pagination.js";
 import type { CursorSigningKey } from "./pagination.js";
@@ -161,6 +163,12 @@ export interface AppContext {
   monitoringProviderBillingFetchConfigurationService: MonitoringProviderBillingFetchConfigurationService;
   monitoringRunQueryService: MonitoringRunQueryService;
   monitoringService: MonitoringService;
+  /**
+   * A2A 표면의 문. **설정되지 않으면 `undefined`이고 그때 `/a2a`가 아예 서지
+   * 않는다** — 반쯤 열린 문을 만들지 않는다.
+   */
+  a2aAccess?: A2aAccess;
+  agentCard?: Record<string, unknown>;
   workspaceAccess: WorkspaceAccess;
   workspaceDeletionService: WorkspaceDeletionService;
   workspaceDataExportService: WorkspaceDataExportService;
@@ -175,6 +183,8 @@ export interface AppContext {
 
 export interface AppContextOptions {
   auditExportRepository?: AuditExportRepository;
+  a2aAuthenticator?: RequestAuthenticator;
+  agentCardConfig?: { ansName: string; url: string; version: string };
   authenticator?: RequestAuthenticator;
   caseEvidenceObjectStore?: VaultObjectStore;
   caseEvidenceOptions?: CaseEvidenceAttachmentServiceOptions;
@@ -621,6 +631,12 @@ export function createAppContext(
     subscriptionWebhookVerifier:
       options.subscriptionWebhookVerifier ??
       new DisabledSubscriptionWebhookVerifier(),
+    ...(options.a2aAuthenticator
+      ? { a2aAccess: new A2aAccess(workspaceService, options.a2aAuthenticator) }
+      : {}),
+    ...(options.agentCardConfig
+      ? { agentCard: buildAgentCard(options.agentCardConfig) }
+      : {}),
     workspaceAccess: new WorkspaceAccess(
       workspaceService,
       options.authenticator,

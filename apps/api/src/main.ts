@@ -39,6 +39,7 @@ import {
 
 import { createAppContext } from "./app-context.js";
 import { createOidcAuthenticatorFromEnvironment } from "./auth/oidc-authenticator.js";
+import { createTrustedIssuerRegistryFromEnvironment } from "./auth/issuer-registry.js";
 import { createServer } from "./server.js";
 
 const host = process.env.API_HOST ?? "127.0.0.1";
@@ -98,6 +99,13 @@ const apiJobQueue = process.env.JOB_QUEUE_URL
     })
   : undefined;
 const authenticator = createOidcAuthenticatorFromEnvironment(process.env);
+// A2A 표면의 문. 사용자 API의 발급자와 **별개다** — 문이 둘, 회원 표는 하나.
+const a2aAuthenticator = createTrustedIssuerRegistryFromEnvironment(process.env);
+const agentCardUrl = process.env.AGENT_CARD_URL?.trim();
+const agentCardAnsName = process.env.AGENT_CARD_ANS_NAME?.trim();
+// 카드의 `version`은 **배포가 말해야 한다** — 소스에 박으면 올릴 때마다
+// 잊고, 카드를 읽는 쪽은 낡은 값을 보고도 최신인 줄 안다.
+const agentCardVersion = process.env.AGENT_CARD_VERSION?.trim() || "0.1.0";
 const vaultBucket = process.env.VAULT_SOURCE_BUCKET?.trim();
 const caseEvidenceBucket = process.env.CASE_EVIDENCE_BUCKET?.trim();
 const caseCaptureBucket = process.env.CASE_CAPTURE_BUCKET?.trim();
@@ -444,6 +452,12 @@ if (
 ) {
   throw new Error(
     "S3 청구 원문 설정에는 MONITORING_BILLING_SOURCE_BUCKET이 필요합니다.",
+  );
+}
+
+if (a2aAuthenticator && !(agentCardUrl && agentCardAnsName)) {
+  throw new Error(
+    "A2A 표면에는 AGENT_CARD_URL, AGENT_CARD_ANS_NAME이 함께 필요합니다.",
   );
 }
 
@@ -1016,6 +1030,16 @@ if (pool) {
 
 const context = createAppContext({
   ...(authenticator ? { authenticator } : {}),
+  ...(a2aAuthenticator ? { a2aAuthenticator } : {}),
+  ...(agentCardUrl && agentCardAnsName
+    ? {
+        agentCardConfig: {
+          ansName: agentCardAnsName,
+          url: agentCardUrl,
+          version: agentCardVersion,
+        },
+      }
+    : {}),
   cursorMaximumClockSkewMs,
   cursorTtlMs,
   ...(apiJobQueue ? { jobQueue: apiJobQueue } : {}),
