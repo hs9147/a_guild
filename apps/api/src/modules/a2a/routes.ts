@@ -59,7 +59,6 @@ export function registerA2aRoutes(
       ] satisfies SurfaceCard[];
     }
 
-    const many = principal.memberships.length > 1;
     const cards: SurfaceCard[] = [];
 
     for (const membership of principal.memberships) {
@@ -80,17 +79,19 @@ export function registerA2aRoutes(
         }
         if (!card) continue;
 
-        // **이 이름이 곧 파티 이름이다.** 길드에서 작업공간은 파티가 갖는
-        // 손잡이이고(`workspaces.party_ref`), 그 이름은 파티를 부르는 말이다 —
-        // 길드가 따로 짓는 이름이 아니다.
+        // **파티가 있으면 파티 이름이다**(주관자 확정, 2026-08-28).
         //
-        // 하나뿐이면 붙이지 않는다 — 없는 구분이 있는 것처럼 보인다.
-        // society가 조각 제목에 같은 판단을 한다.
-        cards.push(
-          many
-            ? { ...card, title: `${membership.workspace.name} · ${card.title}` }
-            : card,
-        );
+        // 카드 제목이 답하는 것은 «이 안이 무엇인가»가 아니라 **«누구의
+        // 것인가»**다 — 프레임 카드에서 사이트 주소를 제목으로 삼은 것과 같은
+        // 규칙이다. 무엇인가는 뒤에 붙고, **「작품 목록」은 그중 하나일 뿐이다.**
+        //
+        // **하나뿐일 때도 붙인다.** 종전에는 «없는 구분이 있는 것처럼 보인다»며
+        // 뺐는데, 그것은 이 이름을 **구분자**로 본 것이다. 이름은 구분자가
+        // 아니라 **주체**이고, 주체는 하나뿐이어도 이름이 있다.
+        //
+        // 이 이름이 곧 파티 이름이다 — 길드에서 작업공간은 파티가 갖는
+        // 손잡이이고(`workspaces.party_ref`), 길드가 따로 짓는 이름이 아니다.
+        cards.push({ ...card, title: `${membership.workspace.name} · ${card.title}` });
       }
     }
 

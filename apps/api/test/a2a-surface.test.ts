@@ -105,7 +105,9 @@ describe("A2A 채널 표면", () => {
     const cards = (await surface(await token("빈-작업공간-주인"))).json<
       { text: string; title: string }[]
     >();
-    expect(cards.map((card) => card.title)).toEqual(["작품"]);
+    // **파티가 있으면 파티 이름이 앞에 선다** — 하나뿐이어도 그렇다.
+    // 이름은 구분자가 아니라 주체다.
+    expect(cards.map((card) => card.title)).toEqual(["빈 작업공간 · 작품"]);
     expect(cards[0]?.text).toContain("아직 등록한 작품이 없습니다");
   });
 
@@ -126,8 +128,7 @@ describe("A2A 채널 표면", () => {
       { text: string; title: string }[]
     >();
     expect(cards[0]?.text).toContain("새벽의 강");
-    // 작업공간이 하나뿐이면 이름을 앞에 붙이지 않는다
-    expect(cards[0]?.title).toBe("작품");
+    expect(cards[0]?.title).toBe("작가의 방 · 작품");
   });
 
   it("작업공간이 여럿이면 카드마다 작업공간 이름을 붙인다", async () => {
