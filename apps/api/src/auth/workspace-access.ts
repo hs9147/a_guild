@@ -13,6 +13,14 @@ import {
   type RequestAuthenticator,
 } from "./oidc-authenticator.js";
 
+/**
+ * 개발 헤더가 열리는 환경. **목록에 있는 것만 열린다** — 새 환경 이름이 생겨도
+ * 조용히 열리지 않는다.
+ */
+const DEVELOPMENT_HEADERS_ALLOWED = ["development", "test", undefined].includes(
+  process.env.NODE_ENV,
+);
+
 export interface WorkspaceAccessGrant extends AuthenticatedPrincipal {
   workspaceId: string;
 }
@@ -36,6 +44,23 @@ export class WorkspaceAccess {
     request: FastifyRequest,
   ): Promise<AuthenticatedPrincipal> {
     if (!this.authenticator) {
+      // **개발 헤더는 신원을 통째로 사칭한다.** 발급자가 없는 배포에서 이 자리가
+      // 열려 있으면 `x-development-subject: 아무개` 한 줄로 남의 작업공간을
+      // 읽고 쓴다 — 길드는 증거·라이선스·금고를 들고 있다.
+      //
+      // 종전에는 `NODE_ENV === "production"`이 아니면 언제나 열려 있었는데,
+      // **운영이 아닌 실배포가 생겼다** — A2A 표면만 내는 배포는 S3 버킷을
+      // 요구하는 `production` 관문을 통과할 수 없어 `staging`으로 선다.
+      // 그래서 «운영이 아니다»가 «열어도 된다»를 뜻하지 않게 뒤집는다:
+      // **개발과 시험에서만 열린다.**
+      if (!DEVELOPMENT_HEADERS_ALLOWED) {
+        throw new HttpRequestError(
+          401,
+          "unauthorized",
+          "인증이 구성되지 않았습니다.",
+        );
+      }
+
       const developmentSubject =
         request.headers["x-development-subject"];
 
