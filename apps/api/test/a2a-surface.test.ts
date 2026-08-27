@@ -91,7 +91,11 @@ describe("A2A 채널 표면", () => {
     expect(response.statusCode).toBe(200);
     const cards = response.json<{ text: string; title: string }[]>();
     expect(cards).toHaveLength(1);
-    expect(cards[0]?.text).toContain("연결된 길드 작업공간이 없습니다");
+    // **파티가 없을 때는 길드로 표시한다** — 말할 주체가 없을 때 남는 이름이다.
+    expect(cards[0]?.title).toBe("길드");
+    expect(cards[0]?.text).toContain("아직 파티가 없습니다");
+    // 없는 것은 작업공간이 아니라 파티다 — 틀린 길을 안내하면 따라가서 막힌다.
+    expect(cards[0]?.text).not.toContain("초대");
   });
 
   it("작품이 없어도 카드를 내고, 탐지 카드는 내지 않는다", async () => {

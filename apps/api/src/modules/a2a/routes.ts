@@ -38,13 +38,23 @@ export function registerA2aRoutes(
     const principal = await a2aAccess.principal(request);
     reply.header("cache-control", "no-store");
 
+    // **파티가 없을 때는 길드로 표시한다**(주관자 확정, 2026-08-28).
+    //
+    // 카드 제목은 그 카드가 **누구의 것인가**를 말한다. 파티가 있으면 그 파티의
+    // 이름이고, 없으면 말할 주체가 없다 — 그때 남는 이름이 «길드»다. 길드는
+    // 파티가 서는 자리이지 그 자체로 활동하는 주체가 아니므로, 이 이름은
+    // «여기가 어디인가»만 말하고 «누구의 것인가»는 말하지 않는다.
+    //
+    // **«초대를 요청하라»고 말하지 않는다.** 공리 이전에는 작업공간에 초대받는
+    // 것이 길이었는데, 이제 없는 것은 작업공간이 아니라 **파티**다 — 작업공간은
+    // 파티가 생기면 따라온다. 틀린 길을 안내하면 그대로 따라가서 막힌다.
     if (principal.memberships.length === 0) {
       return [
         {
           title: "길드",
           text:
-            "이 계정으로 연결된 길드 작업공간이 없습니다.\n" +
-            "작업공간 소유자에게 초대를 요청하면 여기에 작품과 탐지가 나타납니다.",
+            "아직 파티가 없습니다.\n" +
+            "society에서 파티를 만들거나 모집 중인 파티에 들어가면 그 파티의 작품이 여기에 섭니다.",
         },
       ] satisfies SurfaceCard[];
     }
@@ -70,8 +80,12 @@ export function registerA2aRoutes(
         }
         if (!card) continue;
 
-        // 작업공간이 하나뿐이면 이름을 붙이지 않는다 — 없는 구분이 있는 것처럼
-        // 보인다. society가 조각 제목에 같은 판단을 한다.
+        // **이 이름이 곧 파티 이름이다.** 길드에서 작업공간은 파티가 갖는
+        // 손잡이이고(`workspaces.party_ref`), 그 이름은 파티를 부르는 말이다 —
+        // 길드가 따로 짓는 이름이 아니다.
+        //
+        // 하나뿐이면 붙이지 않는다 — 없는 구분이 있는 것처럼 보인다.
+        // society가 조각 제목에 같은 판단을 한다.
         cards.push(
           many
             ? { ...card, title: `${membership.workspace.name} · ${card.title}` }
