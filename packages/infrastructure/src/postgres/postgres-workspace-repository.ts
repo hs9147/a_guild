@@ -12,6 +12,7 @@ import {
 import type { Pool } from "pg";
 
 interface WorkspaceRow {
+  party_ref: string;
   created_at: Date;
   created_by_subject: string;
   deleted_at: Date | null;
@@ -53,15 +54,17 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
           INSERT INTO workspaces (
             id,
             name,
+            party_ref,
             created_by_subject,
             created_at,
             updated_at
           )
-          VALUES ($1, $2, $3, $4, $5)
+          VALUES ($1, $2, $3, $4, $5, $6)
         `,
         [
           workspace.id,
           workspace.name,
+          workspace.partyRef,
           workspace.createdBySubject,
           workspace.createdAt,
           workspace.updatedAt,
@@ -98,7 +101,7 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
   async findById(workspaceId: string): Promise<WorkspaceResponse | null> {
     const result = await this.pool.query<WorkspaceRow>(
       `
-        SELECT id, name, created_by_subject, status, deletion_request_id,
+        SELECT id, name, party_ref, created_by_subject, status, deletion_request_id,
           deleted_at, created_at, updated_at
         FROM workspaces
         WHERE id = $1
@@ -302,6 +305,7 @@ function mapWorkspace(row: WorkspaceRow): WorkspaceResponse {
     createdBySubject: row.created_by_subject,
     id: row.id,
     name: row.name,
+    partyRef: row.party_ref,
     status: row.status,
     updatedAt: row.updated_at.toISOString(),
     ...(row.deletion_request_id

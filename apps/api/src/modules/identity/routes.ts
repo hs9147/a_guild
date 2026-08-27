@@ -33,6 +33,10 @@ import { HttpRequestError } from "../../http-errors.js";
 
 const createWorkspaceSchema = z.object({
   name: z.string().min(1).max(200),
+  // **불투명 참조다.** 모양만 보고 그 너머는 묻지 않는다 — 유효한 파티인지
+  // 물으려면 society에 표면이 필요하고, 그 결합은 "a_guild는 참조 제공자"라는
+  // 계약과 어긋난다(ecosystem-position.md).
+  partyRef: z.string().min(1).max(200),
 });
 const workspaceParamsSchema = z.object({
   workspaceId: z.string().min(1).max(200),
@@ -118,6 +122,7 @@ export function registerIdentityRoutes(
       const input = createWorkspaceSchema.parse(request.body);
       const workspace = await context.workspaceService.create({
         name: input.name,
+        partyRef: input.partyRef,
         subject: principal.subject,
       });
 

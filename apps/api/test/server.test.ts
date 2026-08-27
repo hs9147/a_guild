@@ -384,7 +384,7 @@ describe("API server", () => {
     const owner = "identity-owner";
     const nextOwner = "identity-next-owner";
     const workspaceResponse = await app.inject({
-      body: { name: "멤버 수명주기" },
+      body: { partyRef: "party-t5", name: "멤버 수명주기" },
       headers: { "x-development-subject": owner },
       method: "POST",
       url: "/v1/workspaces",
@@ -460,7 +460,7 @@ describe("API server", () => {
       "x-development-subject": "email-owner",
     };
     const createdWorkspace = await app.inject({
-      body: { name: "이메일 초대" },
+      body: { partyRef: "party-t6", name: "이메일 초대" },
       headers: ownerHeaders,
       method: "POST",
       url: "/v1/workspaces",
@@ -531,7 +531,7 @@ describe("API server", () => {
     });
     const app = createServer({ context }); apps.push(app);
     const subject = "event-operations-owner";
-    const created = await app.inject({ body: { name: "이벤트 운영" }, headers: { "x-development-subject": subject }, method: "POST", url: "/v1/workspaces" });
+    const created = await app.inject({ body: { partyRef: "party-t7", name: "이벤트 운영" }, headers: { "x-development-subject": subject }, method: "POST", url: "/v1/workspaces" });
     const workspace = created.json<WorkspaceResponse>();
     const response = await app.inject({ headers: { "x-development-subject": subject, "x-workspace-id": workspace.id }, method: "GET", url: "/v1/operations/events/status" });
     expect(response.statusCode).toBe(200);
@@ -564,7 +564,7 @@ describe("API server", () => {
     const subject = "cryptographic-operations-owner";
     const workspace = (
       await app.inject({
-        body: { name: "암호 서비스 운영" },
+        body: { partyRef: "party-t8", name: "암호 서비스 운영" },
         headers: { "x-development-subject": subject },
         method: "POST",
         url: "/v1/workspaces",
@@ -644,7 +644,7 @@ describe("API server", () => {
     const app = createServer({ context }); apps.push(app);
     const subject = "capture-operations-owner";
     const created = await app.inject({
-      body: { name: "캡처 운영" },
+      body: { partyRef: "party-t9", name: "캡처 운영" },
       headers: { "x-development-subject": subject },
       method: "POST",
       url: "/v1/workspaces",
@@ -687,7 +687,7 @@ describe("API server", () => {
     apps.push(app);
     const subject = "audit-owner";
     const workspaceResponse = await app.inject({
-      body: { name: "감사 내보내기 작업공간" },
+      body: { partyRef: "party-t10", name: "감사 내보내기 작업공간" },
       headers: { "x-development-subject": subject },
       method: "POST",
       url: "/v1/workspaces",
@@ -751,7 +751,7 @@ describe("API server", () => {
     const app = createServer({ context });
     apps.push(app);
     const subject = "data-export-owner";
-    const created = await app.inject({ body: { name: "데이터 이동 작업공간" }, headers: { "x-development-subject": subject }, method: "POST", url: "/v1/workspaces" });
+    const created = await app.inject({ body: { partyRef: "party-t11", name: "데이터 이동 작업공간" }, headers: { "x-development-subject": subject }, method: "POST", url: "/v1/workspaces" });
     const workspace = created.json<WorkspaceResponse>();
     const response = await app.inject({ headers: { "x-development-subject": subject, "x-workspace-id": workspace.id }, method: "GET", url: "/v1/exports/workspace-data.ndjson" });
     const digest = createHash("sha256").update(response.rawPayload).digest("hex");
@@ -1249,7 +1249,7 @@ describe("API server", () => {
       "x-development-subject": "disclosure-applicant",
     };
     const workspaceResponse = await app.inject({
-      body: { name: "공개되면 안 되는 작업공간 이름" },
+      body: { partyRef: "party-t12", name: "공개되면 안 되는 작업공간 이름" },
       headers: applicantHeaders,
       method: "POST",
       url: "/v1/workspaces",
@@ -1396,7 +1396,7 @@ describe("API server", () => {
     apps.push(app);
     const authHeaders = { "x-development-subject": "deletion-owner" };
     const createdWorkspace = await app.inject({
-      body: { name: "삭제 검증 작업공간" },
+      body: { partyRef: "party-t13", name: "삭제 검증 작업공간" },
       headers: authHeaders,
       method: "POST",
       url: "/v1/workspaces",
@@ -1848,7 +1848,7 @@ describe("API server", () => {
     apps.push(app);
     const subject = "live-capture-owner";
     const workspaceResponse = await app.inject({
-      body: { name: "로그인 증거 수집" },
+      body: { partyRef: "party-t14", name: "로그인 증거 수집" },
       headers: { "x-development-subject": subject },
       method: "POST",
       url: "/v1/workspaces",

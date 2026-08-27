@@ -48,7 +48,7 @@ describe("workspace identity API", () => {
       authorization: "Bearer owner-subject",
     };
     const created = await app.inject({
-      body: { name: "권리 보호 팀" },
+      body: { partyRef: "party-t1", name: "권리 보호 팀" },
       headers: ownerAuthorization,
       method: "POST",
       url: "/v1/workspaces",
@@ -259,7 +259,7 @@ describe("workspace identity API", () => {
     apps.push(app);
     const ownerHeaders = { authorization: "Bearer support-owner" };
     const created = await app.inject({
-      body: { name: "지원 접근" },
+      body: { partyRef: "party-t2", name: "지원 접근" },
       headers: ownerHeaders,
       method: "POST",
       url: "/v1/workspaces",
@@ -312,7 +312,7 @@ describe("workspace identity API", () => {
     const context = createAppContext({ authenticator: new TestAuthenticator() });
     const app = createServer({ context }); apps.push(app);
     const headers = { authorization: "Bearer retention-owner" };
-    const workspace = (await app.inject({ body: { name: "보존 정책" }, headers, method: "POST", url: "/v1/workspaces" })).json<WorkspaceResponse>();
+    const workspace = (await app.inject({ body: { partyRef: "party-t3", name: "보존 정책" }, headers, method: "POST", url: "/v1/workspaces" })).json<WorkspaceResponse>();
     const approve = (version: string, activeLicenseRetentionDays: number) => app.inject({
       body: { activeLicenseRetentionDays, changeReason: `${version} 승인`, confirmation: workspace.id, evidencePackageRetentionDays: 3650, licenseDocumentRetentionDays: 2555, version },
       headers, method: "POST", url: `/v1/workspaces/${workspace.id}/retention-policies`,
@@ -358,7 +358,7 @@ describe("workspace identity API", () => {
     const headers = { authorization: "Bearer invitation-owner" };
     const workspace = (
       await app.inject({
-        body: { name: "이메일 전달 원장" },
+        body: { partyRef: "party-t4", name: "이메일 전달 원장" },
         headers,
         method: "POST",
         url: "/v1/workspaces",

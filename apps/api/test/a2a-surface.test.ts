@@ -62,13 +62,20 @@ async function harness() {
   return { app, surface, token };
 }
 
+let partySeq = 0;
+
+/**
+ * **작업공간 하나가 파티 하나다** — 길드의 모든 주체는 파티다(주관자 확정).
+ * 시험마다 다른 파티를 든다: 같은 파티로 둘을 열면 유니크 제약이 막는다.
+ */
 async function makeWorkspace(
   app: ReturnType<typeof createServer>,
   subject: string,
   name: string,
 ): Promise<WorkspaceResponse> {
+  partySeq += 1;
   const response = await app.inject({
-    body: { name },
+    body: { name, partyRef: `party-a2a-${partySeq}` },
     headers: { "x-development-subject": subject },
     method: "POST",
     url: "/v1/workspaces",

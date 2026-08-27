@@ -367,6 +367,24 @@ CREATE TABLE IF NOT EXISTS workspaces (
   updated_at timestamptz NOT NULL
 );
 
+-- **길드의 모든 주체는 파티다** (주관자 확정, 2026-08-27).
+--
+-- 작업공간은 별개의 주체가 아니라 **파티가 길드 안에서 갖는 손잡이**다. 계열의
+-- 공리가 이미 그렇게 서 있다 - "개인 = 솔로 파티", "모든 에이전트는 party 대상"
+-- (chofam blocking-decisions-answer 14.1). 길드만 다른 축으로 서 있었다.
+--
+-- **UNIQUE NOT NULL 이 공리 그 자체다.** 파티 아닌 작업공간이 생길 경로가
+-- 문법으로 막히고, 한 파티가 작업공간 둘을 갖는 경로도 막힌다 - 주석으로
+-- 적어 두는 것과 달리 어길 수가 없다.
+--
+-- **불투명 참조다.** society의 파티 id를 담고 길드는 그 너머를 모른다 -
+-- society가 profileRef를 그렇게 다루는 것의 거울이다(ecosystem-position.md).
+-- 외래키를 걸 수 없다: 그 표가 다른 저장소에 있다.
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS party_ref text;
+
+-- **한 파티에 작업공간 하나.** 이것이 없으면 같은 파티가 둘로 갈린다.
+CREATE UNIQUE INDEX IF NOT EXISTS workspaces_party_ref_key ON workspaces (party_ref);
+
 CREATE TABLE IF NOT EXISTS workspace_memberships (
   workspace_id text NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
   subject text NOT NULL,

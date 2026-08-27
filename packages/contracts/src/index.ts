@@ -122,6 +122,14 @@ export type WorkspaceStatus =
 
 export interface CreateWorkspaceRequest {
   name: string;
+  /**
+   * 이 작업공간의 주체가 될 파티 — **필수다.**
+   *
+   * **길드의 모든 주체는 파티다**(주관자 확정, 2026-08-27). 파티 없이 작업공간을
+   * 여는 문이 남아 있으면 공리가 그 문으로 새고, 그 문은 «없앨 수 있는데 안
+   * 없앤 것»이 된다.
+   */
+  partyRef: string;
 }
 
 export interface WorkspaceResponse {
@@ -131,6 +139,11 @@ export interface WorkspaceResponse {
   deletionRequestId?: string;
   id: string;
   name: string;
+  /**
+   * 이 작업공간이 곧 그 파티다 — **길드의 모든 주체는 파티다**(주관자 확정,
+   * 2026-08-27). society의 파티 id를 불투명 참조로 든다.
+   */
+  partyRef: string;
   status: WorkspaceStatus;
   updatedAt: string;
 }
