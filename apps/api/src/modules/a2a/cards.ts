@@ -10,7 +10,8 @@ import type { AppContext } from "../../app-context.js";
  * **세지 않고 순서대로** 조각으로 옮긴다 — 무엇이 몇 개 오는지 짐작하지 않는다.
  */
 export interface SurfaceCard {
-  name: string;
+  /** 규격 §3.1의 카드 제목. society가 조각 제목으로 옮긴다. */
+  title: string;
   need?: { hint?: string; name: string };
   text: string;
 }
@@ -60,7 +61,7 @@ const works: CardProducer = {
       membership.workspace.id,
     );
     if (items.length === 0) {
-      return { name: "작품", text: "아직 등록한 작품이 없습니다." };
+      return { title: "작품", text: "아직 등록한 작품이 없습니다." };
     }
 
     // **초안도 그 사람의 것이다.** 활성만 세면 방금 등록한 작품이 숫자에만
@@ -78,7 +79,7 @@ const works: CardProducer = {
     const more = items.length > recent.length ? `\n외 ${items.length - recent.length}건` : "";
 
     return {
-      name: "작품",
+      title: "작품",
       text:
         `${items.length}건 등록 · 활성 ${active.length}건 · 감시 ${watched.length}건\n` +
         `${titles}${more}`,
@@ -107,7 +108,7 @@ const detections: CardProducer = {
       .join("\n");
 
     return {
-      name: "탐지",
+      title: "탐지",
       text:
         pending.length === 0
           ? `${items.length}건 탐지 · 검토 대기 없음`

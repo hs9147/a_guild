@@ -41,7 +41,7 @@ export function registerA2aRoutes(
     if (principal.memberships.length === 0) {
       return [
         {
-          name: "길드",
+          title: "길드",
           text:
             "이 계정으로 연결된 길드 작업공간이 없습니다.\n" +
             "작업공간 소유자에게 초대를 요청하면 여기에 작품과 탐지가 나타납니다.",
@@ -74,7 +74,7 @@ export function registerA2aRoutes(
         // 보인다. society가 조각 제목에 같은 판단을 한다.
         cards.push(
           many
-            ? { ...card, name: `${membership.workspace.name} · ${card.name}` }
+            ? { ...card, title: `${membership.workspace.name} · ${card.title}` }
             : card,
         );
       }

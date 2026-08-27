@@ -82,7 +82,7 @@ describe("A2A 채널 표면", () => {
     const response = await surface(await token("연결되지-않은-사람"));
 
     expect(response.statusCode).toBe(200);
-    const cards = response.json<{ name: string; text: string }[]>();
+    const cards = response.json<{ text: string; title: string }[]>();
     expect(cards).toHaveLength(1);
     expect(cards[0]?.text).toContain("연결된 길드 작업공간이 없습니다");
   });
@@ -92,9 +92,9 @@ describe("A2A 채널 표면", () => {
     await makeWorkspace(app, "빈-작업공간-주인", "빈 작업공간");
 
     const cards = (await surface(await token("빈-작업공간-주인"))).json<
-      { name: string; text: string }[]
+      { text: string; title: string }[]
     >();
-    expect(cards.map((card) => card.name)).toEqual(["작품"]);
+    expect(cards.map((card) => card.title)).toEqual(["작품"]);
     expect(cards[0]?.text).toContain("아직 등록한 작품이 없습니다");
   });
 
@@ -112,11 +112,11 @@ describe("A2A 채널 표면", () => {
     });
 
     const cards = (await surface(await token("작가"))).json<
-      { name: string; text: string }[]
+      { text: string; title: string }[]
     >();
     expect(cards[0]?.text).toContain("새벽의 강");
     // 작업공간이 하나뿐이면 이름을 앞에 붙이지 않는다
-    expect(cards[0]?.name).toBe("작품");
+    expect(cards[0]?.title).toBe("작품");
   });
 
   it("작업공간이 여럿이면 카드마다 작업공간 이름을 붙인다", async () => {
@@ -125,9 +125,9 @@ describe("A2A 채널 표면", () => {
     await makeWorkspace(app, "두-곳-작가", "둘째 방");
 
     const cards = (await surface(await token("두-곳-작가"))).json<
-      { name: string }[]
+      { title: string }[]
     >();
-    expect(cards.map((card) => card.name).sort()).toEqual([
+    expect(cards.map((card) => card.title).sort()).toEqual([
       "둘째 방 · 작품",
       "첫째 방 · 작품",
     ]);
@@ -154,6 +154,8 @@ describe("A2A 채널 표면", () => {
     const card = response.json<Record<string, any>>();
     expect(card["name"]).toBe("Guild");
     expect(card["skills"].length).toBeGreaterThan(0);
+    // 없는 전송을 광고하지 않는다 — `/a2a` 아래에 JSON-RPC 처리기가 없다
+    expect(card["supportedInterfaces"]).toEqual([]);
     for (const skill of card["skills"]) {
       expect(skill.tags).toContain("chofam:scope/individual");
       expect(skill.tags.some((tag: string) => tag.startsWith("chofam:kind/"))).toBe(true);

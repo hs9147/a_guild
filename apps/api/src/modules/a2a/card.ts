@@ -50,7 +50,11 @@ export function buildAgentCard(
     description:
       "창작자의 작품과 무단 사용 탐지를 읽는다. 작품·증거·라이선스를 바꾸지 않는다.",
     url: config.url,
-    supportedInterfaces: [{ url: config.url, protocolBinding: "JSONRPC" }],
+    // **JSON-RPC 바인딩을 광고하지 않는다.** 길드가 실제로 내는 것은 채널 표면
+    // 확장 하나이고 `/a2a` 아래에 JSON-RPC 처리기가 없다 — 규격 §전송에서
+    // 이 칸은 관측 항목이라 등재를 막지 않는다(`agentCard.js`). **없는 것을
+    // 적으면 그것을 믿고 부른 쪽이 404를 받고, 원인이 카드에 없다.**
+    supportedInterfaces: [],
     version: config.version,
     provider: { organization: "CHOFAM", url: "https://cho-fam.com" },
     capabilities: {
