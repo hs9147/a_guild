@@ -30,7 +30,10 @@ services:
       API_CURSOR_SIGNING_SECRET: ${GUILD_CURSOR_SIGNING_SECRET}
       # 신뢰하는 발급자 표. `iss`로 열쇠고리를 고르고, 판정은 그 JWKS로 한다.
       A2A_TRUSTED_ISSUERS_JSON: ${GUILD_A2A_TRUSTED_ISSUERS_JSON}
-      AGENT_CARD_URL: ${GUILD_AGENT_CARD_URL:-https://guild.cho-fam.com}
+      # **`guild`가 아니라 `aguild`다**(주관자 등록). DNS에 실제로 선 이름이
+      # 이쪽이고, 카드의 `url`이 틀리면 ANS 프로브가 `endpoint_unreachable`을
+      # 매긴다 — 틀린 주소를 든 카드는 없는 카드보다 나쁘다.
+      AGENT_CARD_URL: ${GUILD_AGENT_CARD_URL:-https://aguild.cho-fam.com}
       AGENT_CARD_ANS_NAME: ${GUILD_AGENT_CARD_ANS_NAME:-guild.watch.v1}
       AGENT_CARD_VERSION: ${GUILD_AGENT_CARD_VERSION:-0.1.0}
     # **호스트에 게시하지 않는다.** 프록시가 같은 도커 네트워크에서 이름으로

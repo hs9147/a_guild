@@ -27,7 +27,7 @@ async function harness() {
   const context = createAppContext({
     agentCardConfig: {
       ansName: "guild.watch.chofam.v1",
-      url: "https://guild.cho-fam.com",
+      url: "https://aguild.cho-fam.com",
       version: "0.1.0",
     },
     a2aAuthenticator: new TrustedIssuerRegistry([
