@@ -90,3 +90,31 @@ describe("만료 임박만 카드가 된다", () => {
     expect(card).toBeUndefined();
   });
 });
+
+/**
+ * **채팅이 카드 선정의 입력이다**(주관자 확정, 2026-08-28) — *"채팅은 해당
+ * 채널의 카드 선택에 대한 내용"*.
+ *
+ * **자문이 아니므로 과금이 없다** — 그 방에서 이미 볼 수 있는 것 중에서 고른다.
+ */
+describe("말한 것이 카드를 고른다", () => {
+  const one = principal([membership("방", "2026-08-01T00:00:00.000Z")]);
+  const idsOf = (ask?: string) => selectCards(one, ask).map((choice) => choice.producer.id);
+
+  it("말이 없으면 낼 수 있는 것을 다 낸다", () => {
+    expect(idsOf().length).toBeGreaterThan(1);
+  });
+
+  it("한글로 말해도 걸린다 — 사람이 쓰는 말에서 우리 낱말을 찾는다", () => {
+    expect(idsOf("라이선스 만료된 거 보여줘")).toEqual(["licenses"]);
+    expect(idsOf("탐지 어떻게 됐어")).toEqual(["detections"]);
+  });
+
+  /**
+   * **아무것도 안 걸리면 자르지 않는다.** 말이 목록을 비우면 사람은 «고장»으로
+   * 읽는다 — 걸리는 것이 없으면 원래 낼 것을 그대로 낸다.
+   */
+  it("걸리는 것이 없으면 그대로 낸다", () => {
+    expect(idsOf("오늘 날씨 어때")).toEqual(idsOf());
+  });
+});

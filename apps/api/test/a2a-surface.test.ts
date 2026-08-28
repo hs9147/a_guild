@@ -216,4 +216,28 @@ describe("A2A 채널 표면", () => {
     expect(last?.title).toBe("그 밖에");
     expect(last?.text).toContain("줄였습니다");
   });
+
+  /**
+   * **고른 것이 낼 것이 없으면 그 사실을 말한다.**
+   *
+   * 말로 고르면 목록이 좁아지고, 좁힌 것이 비어 있을 수 있다. 그때 아무것도
+   * 안 내면 사람은 **«고장인가»와 «없는 건가»를 가리지 못한다.**
+   */
+  it("말로 골랐는데 낼 것이 없으면 그렇게 말한다", async () => {
+    const { app, surface, token } = await harness();
+    await makeWorkspace(app, "물어보는-사람", "물어보는 방");
+
+    const asked = await app.inject({
+      headers: { authorization: `Bearer ${await token("물어보는-사람")}` },
+      method: "GET",
+      url: "/a2a/channel-surface?ask=" + encodeURIComponent("라이선스 만료된 거"),
+    });
+    const cards = asked.json<{ text: string; title: string }[]>();
+    expect(cards).toHaveLength(1);
+    expect(cards[0]?.title).toBe("길드");
+    expect(cards[0]?.text).toContain("낼 카드가 없습니다");
+
+    // 말이 없으면 원래대로 — 좁히지 않는다.
+    expect((await surface(await token("물어보는-사람"))).json<unknown[]>().length).toBeGreaterThan(0);
+  });
 });

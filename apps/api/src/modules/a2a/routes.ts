@@ -57,7 +57,8 @@ export function registerA2aRoutes(
     //
     // **모르는 파티를 물으면 빈 목록이다.** 남의 파티를 물어도 그 사람의
     // 소속에서 걸러지므로, 이 인자가 권한을 넓히지 않는다.
-    const asked = (request.query as { party?: unknown } | undefined)?.party;
+    const query = request.query as { ask?: unknown; party?: unknown } | undefined;
+    const asked = query?.party;
     const party = typeof asked === "string" && asked.trim() !== "" ? asked.trim() : undefined;
     const memberships =
       party === undefined
@@ -87,7 +88,10 @@ export function registerA2aRoutes(
 
     // **고르는 것은 에이전트다**(`select.ts`). 여기서는 고른 것을 낼 뿐이다.
     const made: SurfaceCard[] = [];
-    for (const { membership, producer } of selectCards({ ...principal, memberships })) {
+    // **사람이 방금 한 말** — 카드 선정의 입력이지 자문이 아니다.
+    const ask = typeof query?.ask === "string" ? query.ask : undefined;
+
+    for (const { membership, producer } of selectCards({ ...principal, memberships }, ask)) {
       // **한 카드가 실패해도 나머지는 낸다.** 표면 하나가 통째로 비면 채널이
       // 「길드가 죽었다」로 보이는데, 실제로는 카드 하나가 못 뜬 것이다.
       let card: SurfaceCard | undefined;
@@ -110,6 +114,21 @@ export function registerA2aRoutes(
       // 이 이름이 곧 파티 이름이다 — 길드에서 작업공간은 파티가 갖는
       // 손잡이이고(`workspaces.party_ref`), 길드가 따로 짓는 이름이 아니다.
       made.push({ ...card, title: `${membership.workspace.name} · ${card.title}` });
+    }
+
+    // **고른 것이 낼 것이 없으면 그 사실을 말한다.**
+    //
+    // 말로 고르면 목록이 좁아지고, 좁힌 것이 비어 있을 수 있다. 그때 아무것도
+    // 안 내면 **사람은 왜 비었는지 모른다** — 「고장인가」와 「없는 건가」가
+    // 같아 보인다. 실측으로 그렇게 났다: 「라이선스 보여줘」에 방이 통째로 비었다.
+    if (made.length === 0 && ask !== undefined && ask.trim() !== "") {
+      return [
+        {
+          title: "길드",
+          text: `말씀하신 것으로는 지금 낼 카드가 없습니다.\n무엇이든 더 적으면 다시 고르고, 비워 두면 원래대로 보입니다.`,
+          urgency: "state",
+        },
+      ] satisfies SurfaceCard[];
     }
 
     // **급한 것이 먼저다** — 파티 순서보다 앞선다. 만료가 임박한 것이 다른
