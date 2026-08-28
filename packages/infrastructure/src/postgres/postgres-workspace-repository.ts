@@ -145,6 +145,7 @@ export class PostgresWorkspaceRepository implements WorkspaceRepository {
         SELECT
           w.id,
           w.name,
+          w.party_ref,
           w.created_by_subject,
           w.status,
           w.deletion_request_id,

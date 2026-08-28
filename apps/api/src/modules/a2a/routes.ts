@@ -38,6 +38,22 @@ export function registerA2aRoutes(
     const principal = await a2aAccess.principal(request);
     reply.header("cache-control", "no-store");
 
+    // **방이 파티의 것이면 그 파티만 낸다**(주관자 확정 — *"길드와 파티는
+    // 별도로 채널에 추가"*).
+    //
+    // 길드 방과 파티 방은 다른 자리다. 파티의 작품을 길드 방에 내면 «모집단이
+    // 함께 보는 자리»에 남의 파티 자료가 섞이고, 파티 방은 정작 자기 것을
+    // 못 본다. 부르는 쪽이 «어느 파티의 방인가»를 말한다.
+    //
+    // **모르는 파티를 물으면 빈 목록이다.** 남의 파티를 물어도 그 사람의
+    // 소속에서 걸러지므로, 이 인자가 권한을 넓히지 않는다.
+    const asked = (request.query as { party?: unknown } | undefined)?.party;
+    const party = typeof asked === "string" && asked.trim() !== "" ? asked.trim() : undefined;
+    const memberships =
+      party === undefined
+        ? principal.memberships
+        : principal.memberships.filter((entry) => entry.workspace.partyRef === party);
+
     // **파티가 없을 때는 길드로 표시한다**(주관자 확정, 2026-08-28).
     //
     // 카드 제목은 그 카드가 **누구의 것인가**를 말한다. 파티가 있으면 그 파티의
@@ -48,7 +64,7 @@ export function registerA2aRoutes(
     // **«초대를 요청하라»고 말하지 않는다.** 공리 이전에는 작업공간에 초대받는
     // 것이 길이었는데, 이제 없는 것은 작업공간이 아니라 **파티**다 — 작업공간은
     // 파티가 생기면 따라온다. 틀린 길을 안내하면 그대로 따라가서 막힌다.
-    if (principal.memberships.length === 0) {
+    if (memberships.length === 0) {
       return [
         {
           title: "길드",
@@ -61,7 +77,7 @@ export function registerA2aRoutes(
 
     const cards: SurfaceCard[] = [];
 
-    for (const membership of principal.memberships) {
+    for (const membership of memberships) {
       for (const producer of CARD_PRODUCERS) {
         if (!permitted(membership, producer.requires)) continue;
 
