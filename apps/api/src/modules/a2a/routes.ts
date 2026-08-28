@@ -1,7 +1,16 @@
 import type { FastifyInstance } from "fastify";
 
 import type { AppContext } from "../../app-context.js";
-import type { SurfaceCard } from "./cards.js";
+import { URGENCY_ORDER, type SurfaceCard } from "./cards.js";
+
+/**
+ * 한 번에 낼 카드 수.
+ *
+ * **파티 수 × 생산자 수**가 그대로 화면에 쏟아지는 것을 막는다. 여섯이면
+ * 파티 둘에 카드 셋씩이고, 그보다 길면 조각 단위로 지나가기(`Alt+↓`)가
+ * 목록 넘기기가 된다 — 방은 대시보드가 아니다.
+ */
+const MAX_CARDS = 6;
 import { selectCards } from "./select.js";
 
 /**
@@ -76,39 +85,53 @@ export function registerA2aRoutes(
       ] satisfies SurfaceCard[];
     }
 
-    const cards: SurfaceCard[] = [];
-
     // **고르는 것은 에이전트다**(`select.ts`). 여기서는 고른 것을 낼 뿐이다.
+    const made: SurfaceCard[] = [];
     for (const { membership, producer } of selectCards({ ...principal, memberships })) {
-      {
-        // **한 카드가 실패해도 나머지는 낸다.** 표면 하나가 통째로 비면 채널이
-        // 「길드가 죽었다」로 보이는데, 실제로는 카드 하나가 못 뜬 것이다.
-        let card: SurfaceCard | undefined;
-        try {
-          card = await producer.produce(context, membership);
-        } catch (error) {
-          request.log.warn(
-            { cardId: producer.id, err: error },
-            "a2a 카드 생성 실패",
-          );
-          continue;
-        }
-        if (!card) continue;
-
-        // **파티가 있으면 파티 이름이다**(주관자 확정, 2026-08-28).
-        //
-        // 카드 제목이 답하는 것은 «이 안이 무엇인가»가 아니라 **«누구의
-        // 것인가»**다 — 프레임 카드에서 사이트 주소를 제목으로 삼은 것과 같은
-        // 규칙이다. 무엇인가는 뒤에 붙고, **「작품 목록」은 그중 하나일 뿐이다.**
-        //
-        // **하나뿐일 때도 붙인다.** 종전에는 «없는 구분이 있는 것처럼 보인다»며
-        // 뺐는데, 그것은 이 이름을 **구분자**로 본 것이다. 이름은 구분자가
-        // 아니라 **주체**이고, 주체는 하나뿐이어도 이름이 있다.
-        //
-        // 이 이름이 곧 파티 이름이다 — 길드에서 작업공간은 파티가 갖는
-        // 손잡이이고(`workspaces.party_ref`), 길드가 따로 짓는 이름이 아니다.
-        cards.push({ ...card, title: `${membership.workspace.name} · ${card.title}` });
+      // **한 카드가 실패해도 나머지는 낸다.** 표면 하나가 통째로 비면 채널이
+      // 「길드가 죽었다」로 보이는데, 실제로는 카드 하나가 못 뜬 것이다.
+      let card: SurfaceCard | undefined;
+      try {
+        card = await producer.produce(context, membership);
+      } catch (error) {
+        request.log.warn({ cardId: producer.id, err: error }, "a2a 카드 생성 실패");
+        continue;
       }
+      if (!card) continue;
+
+      // **파티가 있으면 파티 이름이다**(주관자 확정, 2026-08-28).
+      //
+      // 카드 제목이 답하는 것은 «이 안이 무엇인가»가 아니라 **«누구의 것인가»**다.
+      // 무엇인가는 뒤에 붙고, **「작품 목록」은 그중 하나일 뿐이다.**
+      //
+      // **하나뿐일 때도 붙인다.** 이름은 구분자가 아니라 **주체**이고, 주체는
+      // 하나뿐이어도 이름이 있다.
+      //
+      // 이 이름이 곧 파티 이름이다 — 길드에서 작업공간은 파티가 갖는
+      // 손잡이이고(`workspaces.party_ref`), 길드가 따로 짓는 이름이 아니다.
+      made.push({ ...card, title: `${membership.workspace.name} · ${card.title}` });
+    }
+
+    // **급한 것이 먼저다** — 파티 순서보다 앞선다. 만료가 임박한 것이 다른
+    // 파티의 «작품 3건»보다 먼저 보여야 한다.
+    //
+    // **안정 정렬이다** — 같은 급함 안에서는 `selectCards`가 정한 순서(최근에
+    // 움직인 파티가 먼저)가 그대로 남는다.
+    made.sort((left, right) => URGENCY_ORDER[left.urgency ?? "state"] - URGENCY_ORDER[right.urgency ?? "state"]);
+
+    // **자르는 쪽은 길드다.** 무엇이 급한지 아는 쪽이 자른다 — 부르는 쪽이
+    // 자르면 급한 것이 잘려 나간다. society는 받은 것을 전부 조각으로 만든다
+    // (`planner.ts`에 상한이 없다).
+    //
+    // **자른 것을 말한다.** 조용히 자르면 화면이 «이게 전부»로 읽힌다 —
+    // society 자신의 방에서 같은 자리를 이미 밟았다.
+    const cards = made.slice(0, MAX_CARDS);
+    if (made.length > cards.length) {
+      cards.push({
+        title: "그 밖에",
+        text: `급하지 않은 카드 ${made.length - cards.length}장을 줄였습니다.`,
+        urgency: "state",
+      });
     }
 
     return cards;

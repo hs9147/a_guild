@@ -194,4 +194,26 @@ describe("A2A 채널 표면", () => {
       .filter((line) => /POST|PUT|PATCH|DELETE/.test(line));
     expect(writes).toEqual([]);
   });
+
+  /**
+   * **자르는 쪽은 길드다** — 무엇이 급한지 아는 쪽이 자른다. society는 받은
+   * 것을 전부 조각으로 만들어서(`planner.ts`에 상한이 없다) 여기서 안 자르면
+   * 파티 수 × 생산자 수가 그대로 화면에 쏟아진다.
+   *
+   * **자른 것을 말한다** — 조용히 자르면 화면이 «이게 전부»로 읽힌다.
+   */
+  it("카드를 자르고, 자른 것을 말한다", async () => {
+    const { app, surface, token } = await harness();
+    // 빈 파티도 작품 카드를 낸다("아직 등록한 작품이 없습니다") — 탐지는
+    // 0건이면 카드를 안 내므로, 파티 일곱이면 작품 일곱 장이고 상한 여섯을 넘는다.
+    for (let at = 0; at < 7; at += 1) {
+      await makeWorkspace(app, "많이-든-사람", `파티 ${at}`);
+    }
+
+    const cards = (await surface(await token("많이-든-사람"))).json<{ text: string; title: string }[]>();
+    expect(cards.length).toBeLessThanOrEqual(7);
+    const last = cards[cards.length - 1];
+    expect(last?.title).toBe("그 밖에");
+    expect(last?.text).toContain("줄였습니다");
+  });
 });

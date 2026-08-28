@@ -9,11 +9,28 @@ import type { AppContext } from "../../app-context.js";
  * `chofam` 카드 규격 §3.1 `channel-surface/v1`의 응답 원소다. society는 이것을
  * **세지 않고 순서대로** 조각으로 옮긴다 — 무엇이 몇 개 오는지 짐작하지 않는다.
  */
+/**
+ * 그 카드가 부르는 것 — **아는 쪽이 말한다.**
+ *
+ *   action  지금 사람이 해야 한다      만료 임박 · 검토 대기
+ *   change  달라졌다                   새 탐지 · 상태 전이
+ *   state   그냥 지금 상태             작품 n건
+ *
+ * **고르는 쪽이 다시 캐지 않는다.** 탐지 생산자가 이미 검토 대기 건수를
+ * 아는데 고르는 쪽이 그걸 또 세면, 같은 사실을 두 곳에서 읽고 두 곳이 갈린다.
+ * society의 `risk`가 조각과 함께 오는 것과 같은 축이다.
+ */
+export type Urgency = "action" | "change" | "state";
+
+export const URGENCY_ORDER: Record<Urgency, number> = { action: 0, change: 1, state: 2 };
+
 export interface SurfaceCard {
   /** 규격 §3.1의 카드 제목. society가 조각 제목으로 옮긴다. */
   title: string;
   need?: { hint?: string; name: string };
   text: string;
+  /** 없으면 `state`다 — 말하지 않은 카드는 급하지 않다. */
+  urgency?: Urgency;
 }
 
 /**
@@ -61,7 +78,8 @@ const works: CardProducer = {
       membership.workspace.id,
     );
     if (items.length === 0) {
-      return { title: "작품", text: "아직 등록한 작품이 없습니다." };
+      // **아직 아무것도 안 한 파티에는 이것이 다음 할 일이다.**
+      return { title: "작품", text: "아직 등록한 작품이 없습니다.", urgency: "action" };
     }
 
     // **초안도 그 사람의 것이다.** 활성만 세면 방금 등록한 작품이 숫자에만
@@ -109,6 +127,9 @@ const detections: CardProducer = {
 
     return {
       title: "탐지",
+      // **검토 대기가 있으면 사람이 판정해야 한다.** 없으면 그냥 상태다 —
+      // 「탐지 3건」은 이미 지나간 일이고 부르는 행동이 없다.
+      urgency: pending.length > 0 ? "action" : "state",
       text:
         pending.length === 0
           ? `${items.length}건 탐지 · 검토 대기 없음`

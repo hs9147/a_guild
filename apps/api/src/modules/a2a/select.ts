@@ -57,5 +57,10 @@ export function selectCards(principal: A2aPrincipal): CardChoice[] {
       choices.push({ membership, producer });
     }
   }
+
+  // **급함으로 줄 세우는 것은 여기가 아니다.** 생산자가 말하는 급함은 카드를
+  // 만들어 봐야 안다(«검토 대기가 있는가»는 세어 봐야 한다). 만들기 전에 아는
+  // 것으로 미리 세우면 **두 번 세우게 되고 두 순서가 갈린다** — 만든 뒤에 한
+  // 번만 센다(`routes.ts`).
   return choices;
 }
