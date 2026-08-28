@@ -139,6 +139,125 @@ const detections: CardProducer = {
 };
 
 /**
- * **순서가 화면의 순서다.** society가 받은 차례대로 조각을 만든다.
+ * 만료가 임박한 것 — **갱신해야 한다.**
+ *
+ * `validUntil`이 오늘부터 이 안에 드는 것만 센다. 넓히면 «아직 한참 남은 것»이
+ * 급한 자리에 서고, 좁히면 사람이 손쓸 시간이 없을 때 처음 알게 된다.
  */
-export const CARD_PRODUCERS: readonly CardProducer[] = [works, detections];
+const EXPIRY_WINDOW_DAYS = 30;
+
+const licenses: CardProducer = {
+  id: "licenses",
+  requires: "read",
+  async produce(context, membership) {
+    const items = await context.licenseService.list(membership.workspace.id);
+
+    // **끝난 것과 취소된 것은 급하지 않다.** 갱신할 대상은 아직 살아 있는 것이다.
+    const live = items.filter((license) => license.effectivityStatus === "active");
+    if (live.length === 0) return undefined;
+
+    const deadline = new Date(Date.now() + EXPIRY_WINDOW_DAYS * 86_400_000).toISOString();
+    const soon = live
+      .filter((license) => license.validUntil <= deadline)
+      .sort((left, right) => left.validUntil.localeCompare(right.validUntil));
+
+    // 임박한 것이 없으면 **부르는 행동이 없다** — 「라이선스 3건」은 상태일 뿐이다.
+    if (soon.length === 0) return undefined;
+
+    const lines = soon
+      .slice(0, 3)
+      .map((license) => `· ${license.buyerName} — ${license.validUntil.slice(0, 10)}까지`)
+      .join("\n");
+
+    return {
+      title: "라이선스",
+      urgency: "action",
+      text: `${soon.length}건이 ${EXPIRY_WINDOW_DAYS}일 안에 만료됩니다\n${lines}`,
+    };
+  },
+};
+
+/**
+ * 아직 끝나지 않은 사건 — **응답해야 한다.**
+ *
+ * 끝난 것(`resolved`·`closed_no_action`)은 빼고, 남은 것 중 **기다리는 쪽이
+ * 우리인 단계**를 앞세운다 — `waiting`은 상대의 답을 기다리는 중이라 지금
+ * 할 일이 없다.
+ */
+const OURS: readonly string[] = ["new", "reviewing", "contact_prepared"];
+
+const cases: CardProducer = {
+  id: "cases",
+  requires: "read",
+  async produce(context, membership) {
+    const items = await context.caseService.list(membership.workspace.id);
+    const open = items.filter(
+      (entry) => entry.status !== "resolved" && entry.status !== "closed_no_action",
+    );
+    if (open.length === 0) return undefined;
+
+    const ours = open.filter((entry) => OURS.includes(entry.status));
+    return {
+      title: "사건",
+      // 우리 차례가 아니면 상태다 — 기다리는 것은 부르는 행동이 아니다.
+      urgency: ours.length > 0 ? "action" : "state",
+      text:
+        ours.length > 0
+          ? `${open.length}건 진행 중 · 우리 차례 ${ours.length}건`
+          : `${open.length}건 진행 중 · 상대의 답을 기다리는 중`,
+    };
+  },
+};
+
+/**
+ * 감시가 실패한 것 — **고쳐야 한다.**
+ *
+ * **최근 것만 본다.** 오래된 실패는 이미 지나갔거나 이미 고쳤고, 그것까지
+ * 세면 한 번 실패한 파티가 영영 빨갛게 남는다.
+ */
+const FAILURE_WINDOW_DAYS = 7;
+
+const monitoring: CardProducer = {
+  id: "monitoring",
+  requires: "read",
+  async produce(context, membership) {
+    const from = new Date(Date.now() - FAILURE_WINDOW_DAYS * 86_400_000).toISOString();
+    const failed = await context.monitoringRunQueryService.list({
+      from,
+      limit: 20,
+      status: "failed",
+      workspaceId: membership.workspace.id,
+    });
+    if (failed.length === 0) return undefined;
+
+    // **사유를 함께 낸다.** 「3건 실패」만으로는 고칠 것이 무엇인지 알 수 없고,
+    // 사람이 결국 다른 화면을 열어 봐야 한다.
+    const reasons = [...new Set(failed.map((run) => run.errorCode).filter(Boolean))]
+      .slice(0, 3)
+      .map((code) => `· ${code}`)
+      .join("\n");
+
+    return {
+      title: "감시",
+      urgency: "action",
+      text:
+        `최근 ${FAILURE_WINDOW_DAYS}일 실패 ${failed.length}건` +
+        (reasons === "" ? "" : `\n${reasons}`),
+    };
+  },
+};
+
+/**
+ * **순서가 화면의 순서다.** society가 받은 차례대로 조각을 만든다.
+ *
+ * **행동을 부르는 것만 카드가 된다** — 방은 대시보드가 아니다. 그래서 여기
+ * 없는 것이 설계다: 감사 이력·증적 목록·구독 상태는 읽기 표면으로 있지만
+ * 부르는 행동이 없어 카드가 아니다.
+ */
+export const CARD_PRODUCERS: readonly CardProducer[] = [
+  licenses,
+  cases,
+  monitoring,
+  detections,
+  works,
+];

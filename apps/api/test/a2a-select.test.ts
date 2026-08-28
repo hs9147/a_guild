@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { WorkspaceMembershipView } from "@artist-guild/contracts";
 
 import type { A2aPrincipal } from "../src/auth/a2a-access.js";
+import { CARD_PRODUCERS } from "../src/modules/a2a/cards.js";
 import { selectCards } from "../src/modules/a2a/select.js";
 
 const membership = (name: string, updatedAt: string, role = "owner"): WorkspaceMembershipView =>
@@ -48,5 +49,44 @@ describe("에이전트가 카드를 고른다", () => {
   /** 파티가 없으면 고를 것도 없다 — 그때 화면에 서는 것은 「길드」 하나다. */
   it("파티가 없으면 빈 목록이다", () => {
     expect(selectCards(principal([]))).toEqual([]);
+  });
+});
+
+/**
+ * **행동을 부르는 것만 카드가 된다** — 방은 대시보드가 아니다.
+ *
+ * 규칙을 단위로 잰다. 라이선스 하나를 세우려면 서식이나 조건 한 벌이 필요한데,
+ * **여기서 재는 것은 그 절차가 아니라 «임박한 것만 카드가 되는가»**다.
+ */
+describe("만료 임박만 카드가 된다", () => {
+  const producer = CARD_PRODUCERS.find((entry) => entry.id === "licenses");
+  const at = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
+  const license = (validUntil: string, effectivityStatus = "active") =>
+    ({ buyerName: "산 사람", effectivityStatus, validUntil }) as never;
+
+  const contextWith = (items: unknown[]) =>
+    ({ licenseService: { list: async () => items } }) as never;
+
+  it("한참 남은 것은 카드가 아니다 — 「라이선스 3건」은 상태일 뿐이다", async () => {
+    const card = await producer?.produce(contextWith([license(at(400))]), membership("방", at(0)));
+    expect(card).toBeUndefined();
+  });
+
+  it("임박하면 갱신을 부른다", async () => {
+    const card = await producer?.produce(
+      contextWith([license(at(400)), license(at(5))]),
+      membership("방", at(0)),
+    );
+    expect(card?.urgency).toBe("action");
+    expect(card?.text).toContain("1건이 30일 안에 만료됩니다");
+  });
+
+  /** 끝난 것은 갱신할 대상이 아니다 — 살아 있는 것만 센다. */
+  it("만료된 것은 세지 않는다", async () => {
+    const card = await producer?.produce(
+      contextWith([license(at(-1), "expired")]),
+      membership("방", at(0)),
+    );
+    expect(card).toBeUndefined();
   });
 });
