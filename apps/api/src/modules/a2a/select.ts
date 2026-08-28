@@ -1,0 +1,61 @@
+import type { WorkspaceMembershipView } from "@artist-guild/contracts";
+
+import type { A2aPrincipal } from "../../auth/a2a-access.js";
+import { CARD_PRODUCERS, permitted, type CardProducer } from "./cards.js";
+
+/**
+ * **무엇을 낼지 고르는 자리 — 에이전트의 몫이다.**
+ *
+ * 주관자 확정(2026-08-28) — *"파티와 카드를 채울 api를 에이전트가 선정한다"* ·
+ * *"에이전트는 사용자의 선호, 유사성, 관심사에 대한 유동적인 컨텐츠 선정
+ * 알고리즘 또는 llm을 갖는다."*
+ *
+ * **society는 어느 API도 이름으로 부르지 않는다.** 방이 «어느 파티인가»만
+ * 말하고(`?party=`), 무엇을 낼지는 여기서 정해진다 — 그래서 고르는 법이 바뀌어도
+ * 부르는 쪽은 고칠 것이 없다.
+ *
+ * ## 지금은 무엇으로 고르는가
+ *
+ * **선호·관심사 신호가 길드에 없다.** 실측: `notification_preferences` 하나뿐이고
+ * 그것은 알림 수단이지 취향이 아니다. 유사성을 재려면 작품 사이의 거리가
+ * 있어야 하는데 그것도 없다.
+ *
+ * **그래서 지금 고르는 규칙은 셋뿐이고, 전부 «있는 것»에서 나온다:**
+ *
+ *   ① 역할이 허락하는 것만          `permitted`
+ *   ② 낼 것이 있는 것만             생산자가 `undefined`를 내면 뺀다
+ *   ③ 최근에 움직인 파티이 먼저      `workspace.updatedAt`
+ *
+ * **없는 신호를 지어내지 않는다.** 취향을 흉내 낸 순서를 지금 넣으면 화면은
+ * 그럴듯해지고 그 값이 어디서 왔는지는 아무도 못 짚는다 — 신호가 생기면
+ * **이 함수 하나가 바뀐다.**
+ *
+ * ## 알고리즘이나 LLM이 들어올 자리
+ *
+ * 입력은 «누가 보는가(`principal`)»와 «낼 수 있는 것 전부»이고 출력은 **순서
+ * 붙은 목록**이다. 그 사이를 무엇으로 채우든 부르는 쪽은 모른다 — 규칙이든
+ * 점수든 모델이든 이 서명 안에서 바뀐다.
+ */
+export interface CardChoice {
+  membership: WorkspaceMembershipView;
+  producer: CardProducer;
+}
+
+export function selectCards(principal: A2aPrincipal): CardChoice[] {
+  // ③ 최근에 움직인 파티이 먼저다. **«많이 가진 파티»가 아니다** — 그러면
+  //    한 번 커진 파티가 영영 위에 남고, 방금 만든 파티는 아래로 밀린다.
+  const parties = [...principal.memberships].sort((left, right) =>
+    right.workspace.updatedAt.localeCompare(left.workspace.updatedAt),
+  );
+
+  const choices: CardChoice[] = [];
+  for (const membership of parties) {
+    for (const producer of CARD_PRODUCERS) {
+      // ① 역할이 허락하지 않으면 부르지도 않는다 — 불러 놓고 버리면 그 사이에
+      //    남의 자료가 이 프로세스를 지나간다.
+      if (!permitted(membership, producer.requires)) continue;
+      choices.push({ membership, producer });
+    }
+  }
+  return choices;
+}

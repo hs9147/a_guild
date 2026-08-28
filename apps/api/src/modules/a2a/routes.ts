@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 
 import type { AppContext } from "../../app-context.js";
-import { CARD_PRODUCERS, permitted, type SurfaceCard } from "./cards.js";
+import type { SurfaceCard } from "./cards.js";
+import { selectCards } from "./select.js";
 
 /**
  * A2A 표면 — **읽는 문이다.**
@@ -77,10 +78,9 @@ export function registerA2aRoutes(
 
     const cards: SurfaceCard[] = [];
 
-    for (const membership of memberships) {
-      for (const producer of CARD_PRODUCERS) {
-        if (!permitted(membership, producer.requires)) continue;
-
+    // **고르는 것은 에이전트다**(`select.ts`). 여기서는 고른 것을 낼 뿐이다.
+    for (const { membership, producer } of selectCards({ ...principal, memberships })) {
+      {
         // **한 카드가 실패해도 나머지는 낸다.** 표면 하나가 통째로 비면 채널이
         // 「길드가 죽었다」로 보이는데, 실제로는 카드 하나가 못 뜬 것이다.
         let card: SurfaceCard | undefined;
