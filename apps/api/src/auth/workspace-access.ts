@@ -17,8 +17,20 @@ import {
  * 개발 헤더가 열리는 환경. **목록에 있는 것만 열린다** — 새 환경 이름이 생겨도
  * 조용히 열리지 않는다.
  */
-const DEVELOPMENT_HEADERS_ALLOWED = ["development", "test", undefined].includes(
-  process.env.NODE_ENV,
+/**
+ * 개발 헤더가 열리는 자리 — **적어야 열린다.**
+ *
+ * 종전에는 `undefined`가 이 목록에 있었다. 「말하지 않았으면 개발이겠지」인데
+ * **`NODE_ENV`를 안 주는 실행은 개발만이 아니다** — `node dist/main.js` 한 줄이
+ * 그렇고, 그 한 줄이 운영 DB를 볼 수도 있다. 그때 `x-development-subject`
+ * 한 줄이면 남의 작업공간을 읽고 쓴다.
+ *
+ * **말하지 않은 것을 열림으로 읽지 않는다.** `dev` 스크립트가 스스로
+ * `NODE_ENV=development`를 말하고(`package.json`), vitest는 `test`를 넣는다 —
+ * 두 자리 다 적고 있으므로 이 목록에서 «침묵»을 뺄 수 있다.
+ */
+const DEVELOPMENT_HEADERS_ALLOWED = ["development", "test"].includes(
+  process.env.NODE_ENV ?? "",
 );
 
 export interface WorkspaceAccessGrant extends AuthenticatedPrincipal {
