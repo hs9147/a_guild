@@ -6764,14 +6764,30 @@ export const WORKSPACE_PARTY_REF_MIGRATION_ID = "079_workspace_party_ref";
  * `036`, `040`, `059` 가 전부 그 모양이다. **`party_ref`만 뒤쪽을 빠뜨렸다.**
  * 그래서 `005` 본문은 그대로 두고 여기에 짝을 채운다.
  *
- * **`NOT NULL`은 여기 없다.** 붙이려면 기존 행에 넣을 파티 id가 있어야 하는데
- * **그것은 길드가 지어낼 수 없다**(불투명 참조이고 그 표는 society에 있다).
- * 세어 보고 비어 있으면 그때 한 줄로 잠근다 — 기동 시점에 실패하는 제약을
- * 미리 넣으면 앱이 안 뜬다.
+ * **`NOT NULL`을 세어 보고 붙였다.** 붙이려면 기존 행에 넣을 파티 id가 있어야
+ * 하는데 **그것은 길드가 지어낼 수 없다**(불투명 참조이고 그 표는 society에 있다).
+ * 그래서 먼저 셌다 — 배포 DB의 작업공간은 하나이고 `party_ref IS NULL`은
+ * **0개다**(2026-08-31 실측). 빈 DB에서는 표가 비어 있으니 어느 쪽이든 통과한다.
+ *
+ * **그리고 배포 DB에는 이미 이 제약이 서 있었다.** 손으로 넣은 것이라
+ * 코드에는 없었고, 그래서 **새로 세우면 운영보다 느슨한 스키마가 나왔다** —
+ * 드리프트가 반대 방향으로도 나 있었다는 뜻이다. 이 줄이 그 둘을 맞춘다.
+ *
+ * NULL이 있는 DB에서는 이 마이그레이션이 실패하고 앱이 안 뜬다. **그것이 맞다** —
+ * 조용히 건너뛰면 공리가 깨진 채로 도는데 아무도 모른다.
  */
 export const WORKSPACE_PARTY_REF_SQL = `
 ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS party_ref text;
 
 -- **한 파티에 작업공간 하나.** 이것이 없으면 같은 파티가 둘로 갈린다.
 CREATE UNIQUE INDEX IF NOT EXISTS workspaces_party_ref_key ON workspaces (party_ref);
+
+-- **파티 아닌 작업공간이 생길 경로를 문법으로 막는다.**
+--
+-- 유니크 인덱스만으로는 안 된다 — Postgres는 NULL을 서로 다른 값으로 보므로
+-- 파티 없는 작업공간은 얼마든지 설 수 있었다. 그리고 그런 행은 A2A 표면의
+-- 필터(partyRef === party)에 절대 안 걸려 **파티 방에서 영영 안 보인다.**
+--
+-- 역따옴표를 쓰지 않는다 - 이 본문은 템플릿 리터럴 안이라 문자열이 거기서 끊긴다.
+ALTER TABLE workspaces ALTER COLUMN party_ref SET NOT NULL;
 `;

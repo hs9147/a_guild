@@ -13,6 +13,7 @@
     "build:packages": "pnpm -r --filter \"./packages/**\" --workspace-concurrency=1 build",
     "check": "pnpm typecheck && pnpm test",
     "db:migrate": "tsx packages/infrastructure/src/postgres/migrate.ts",
+    "db:schema-drift": "tsx packages/infrastructure/src/postgres/schema-drift.ts",
     "db:provision-runtime-role": "tsx packages/infrastructure/src/postgres/provision-runtime-role.ts",
     "db:backup": "./scripts/postgres-backup.sh",
     "db:restore-verify": "./scripts/postgres-restore-verify.sh",
