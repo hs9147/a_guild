@@ -94,18 +94,55 @@ if (!left || !right) {
 
 const [a, b] = await Promise.all([read(left), read(right)]);
 
+/**
+ * **괄호와 공백만 다른 것은 갈린 것이 아니다.**
+ *
+ * 한쪽이 `pg_dump`/`pg_restore`를 거쳐 온 DB면 Postgres가 식을 다시 파싱하면서
+ * `AND` 중첩이 평탄해진다 — `AND`는 결합적이라 뜻이 같은데 문자열이 달라진다.
+ *
+ *   복원  CHECK (((a >= 1) AND (a <= 253) AND (b)))
+ *   신규  CHECK ((((a >= 1) AND (a <= 253)) AND (b)))
+ *
+ * 실측으로 이것 때문에 **멀쩡한 스키마가 24곳 갈렸다고 보고됐다**(2026-08-31,
+ * 백업 복원본 대 신규 마이그레이션본).
+ *
+ * **지우지 않고 따로 센다.** 괄호를 무시하고 비교하면 `(a OR b) AND c`와
+ * `a OR (b AND c)`가 같아져 진짜 차이를 놓친다 — 그래서 판정은 그대로 두고
+ * **분류만** 한다. 사람이 보고 «이건 재출력이군» 하면 되는 자리다.
+ */
+const loose = (line: string): string => line.replace(/[()\s]+/g, " ").trim();
+
 let drifted = 0;
+let reformatted = 0;
 for (const { name } of QUERIES) {
-  const onlyLeft = (a.get(name) ?? []).filter((line) => !(b.get(name) ?? []).includes(line));
-  const onlyRight = (b.get(name) ?? []).filter((line) => !(a.get(name) ?? []).includes(line));
-  if (onlyLeft.length === 0 && onlyRight.length === 0) {
-    process.stdout.write(`✔ ${name} — 같다 (${(a.get(name) ?? []).length})\n`);
+  const left = a.get(name) ?? [];
+  const right = b.get(name) ?? [];
+  const onlyLeft = left.filter((line) => !right.includes(line));
+  const onlyRight = right.filter((line) => !left.includes(line));
+
+  // 양쪽에서 괄호만 다른 짝을 뽑아낸다
+  const rightLoose = new Set(onlyRight.map(loose));
+  const leftLoose = new Set(onlyLeft.map(loose));
+  const realLeft = onlyLeft.filter((line) => !rightLoose.has(loose(line)));
+  const realRight = onlyRight.filter((line) => !leftLoose.has(loose(line)));
+  const pairs = (onlyLeft.length - realLeft.length + (onlyRight.length - realRight.length)) / 2;
+  reformatted += pairs;
+
+  if (realLeft.length === 0 && realRight.length === 0) {
+    const note = pairs > 0 ? ` · 괄호만 다른 것 ${pairs}건은 세지 않았다` : "";
+    process.stdout.write(`✔ ${name} — 같다 (${left.length})${note}\n`);
     continue;
   }
-  drifted += onlyLeft.length + onlyRight.length;
+  drifted += realLeft.length + realRight.length;
   process.stdout.write(`\n✖ ${name}\n`);
-  for (const line of onlyLeft) process.stdout.write(`  왼쪽에만  ${line}\n`);
-  for (const line of onlyRight) process.stdout.write(`  오른쪽에만 ${line}\n`);
+  for (const line of realLeft) process.stdout.write(`  왼쪽에만  ${line}\n`);
+  for (const line of realRight) process.stdout.write(`  오른쪽에만 ${line}\n`);
+}
+
+if (reformatted > 0) {
+  process.stdout.write(
+    `\n주: 괄호·공백만 다른 것 ${reformatted}건은 갈린 것으로 세지 않았다 — 한쪽이 덤프 복원본일 때 나온다.\n`,
+  );
 }
 
 if (drifted > 0) {
