@@ -6747,3 +6747,31 @@ FOR EACH ROW EXECUTE FUNCTION enforce_workspace_email_invitation_delivery_transi
 GRANT SELECT, INSERT, UPDATE ON workspace_email_invitation_deliveries
   TO artist_guild_api_runtime;
 `;
+
+export const WORKSPACE_PARTY_REF_MIGRATION_ID = "079_workspace_party_ref";
+
+/**
+ * **`party_ref`를 기존 DB에도 세운다.**
+ *
+ * `IDENTITY_WORKSPACE_SQL`(= `005_identity_workspace`)에 칸을 더한 것이
+ * **빈 DB에만 닿았다.** 러너는 원장(`schema_migrations`)에 이미 있는 id를
+ * 건너뛰므로, `005`가 적용된 DB에서는 그 `ALTER`가 **한 번도 돌지 않는다** —
+ * 그리고 `postgres-workspace-repository`가 `party_ref`를 무조건 SELECT 하므로
+ * 그런 DB에서는 작업공간 조회가 통째로 죽는다(A2A 표면도 함께).
+ *
+ * **이 저장소의 관례가 이중 기입이다.** `CREATE TABLE` 쪽은 최종 모양을 한 번에
+ * 내고(빈 DB), 같은 변경을 `ALTER`로 한 번 더 적는다(기존 DB) — `009`~`012`,
+ * `036`, `040`, `059` 가 전부 그 모양이다. **`party_ref`만 뒤쪽을 빠뜨렸다.**
+ * 그래서 `005` 본문은 그대로 두고 여기에 짝을 채운다.
+ *
+ * **`NOT NULL`은 여기 없다.** 붙이려면 기존 행에 넣을 파티 id가 있어야 하는데
+ * **그것은 길드가 지어낼 수 없다**(불투명 참조이고 그 표는 society에 있다).
+ * 세어 보고 비어 있으면 그때 한 줄로 잠근다 — 기동 시점에 실패하는 제약을
+ * 미리 넣으면 앱이 안 뜬다.
+ */
+export const WORKSPACE_PARTY_REF_SQL = `
+ALTER TABLE workspaces ADD COLUMN IF NOT EXISTS party_ref text;
+
+-- **한 파티에 작업공간 하나.** 이것이 없으면 같은 파티가 둘로 갈린다.
+CREATE UNIQUE INDEX IF NOT EXISTS workspaces_party_ref_key ON workspaces (party_ref);
+`;
