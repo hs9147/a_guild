@@ -1,7 +1,7 @@
 import type { FastifyInstance } from "fastify";
 
 import type { AppContext } from "../../app-context.js";
-import { URGENCY_ORDER, type SurfaceCard } from "./cards.js";
+import { URGENCY_ORDER, type PickedCard, type SurfaceCard } from "./cards.js";
 
 /**
  * 한 번에 낼 카드 수.
@@ -87,14 +87,14 @@ export function registerA2aRoutes(
     }
 
     // **고르는 것은 에이전트다**(`select.ts`). 여기서는 고른 것을 낼 뿐이다.
-    const made: SurfaceCard[] = [];
+    const made: PickedCard[] = [];
     // **사람이 방금 한 말** — 카드 선정의 입력이지 자문이 아니다.
     const ask = typeof query?.ask === "string" ? query.ask : undefined;
 
     for (const { membership, producer } of selectCards({ ...principal, memberships }, ask)) {
       // **한 카드가 실패해도 나머지는 낸다.** 표면 하나가 통째로 비면 채널이
       // 「길드가 죽었다」로 보이는데, 실제로는 카드 하나가 못 뜬 것이다.
-      let card: SurfaceCard | undefined;
+      let card: PickedCard | undefined;
       try {
         card = await producer.produce(context, membership);
       } catch (error) {
@@ -126,7 +126,6 @@ export function registerA2aRoutes(
         {
           title: "길드",
           text: `말씀하신 것으로는 지금 낼 카드가 없습니다.\n무엇이든 더 적으면 다시 고르고, 비워 두면 원래대로 보입니다.`,
-          urgency: "state",
         },
       ] satisfies SurfaceCard[];
     }
@@ -149,10 +148,11 @@ export function registerA2aRoutes(
       cards.push({
         title: "그 밖에",
         text: `급하지 않은 카드 ${made.length - cards.length}장을 줄였습니다.`,
-        urgency: "state",
       });
     }
 
-    return cards;
+    // **`urgency`는 여기서 벗는다.** 순서를 정하는 데 쓰고 나면 할 일이 끝났고,
+    // 규격 §3.1에 없는 칸이다 — 나가면 받는 쪽이 언젠가 그것을 읽기 시작한다.
+    return cards.map(({ urgency: _urgency, ...card }) => card) satisfies SurfaceCard[];
   });
 }

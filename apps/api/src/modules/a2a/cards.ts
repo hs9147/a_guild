@@ -24,11 +24,28 @@ export type Urgency = "action" | "change" | "state";
 
 export const URGENCY_ORDER: Record<Urgency, number> = { action: 0, change: 1, state: 2 };
 
+/**
+ * 나가는 모양 — **규격 §3.1이 정한 두 칸뿐이다.**
+ *
+ * **`need`를 두지 않는다.** 규격은 `need.kind = "text"`를 요구하고 받는 곳으로
+ * **같은 경로의 `PUT`**을 정하는데, 이 표면에는 `GET` 둘뿐이다(`routes.ts`).
+ * 낼 수 있게 해 두면 **채우는 순간 society가 조용히 버리고**(`kind`가 없다)
+ * 설령 그렸더라도 **제출할 자리가 없다.** 쓰기가 생기는 날 함께 연다.
+ */
 export interface SurfaceCard {
   /** 규격 §3.1의 카드 제목. society가 조각 제목으로 옮긴다. */
   title: string;
-  need?: { hint?: string; name: string };
   text: string;
+}
+
+/**
+ * 고르는 동안만 드는 것.
+ *
+ * **`urgency`는 규격 밖이다.** 길드가 자기 순서를 정하는 데 쓰고 **응답에는
+ * 싣지 않는다** — 받는 쪽이 모르는 칸을 계약에 얹으면, 언젠가 그 칸을 읽는
+ * 코드가 저쪽에 생기고 그때부터 규격에 없는 것이 계약이 된다.
+ */
+export interface PickedCard extends SurfaceCard {
   /** 없으면 `state`다 — 말하지 않은 카드는 급하지 않다. */
   urgency?: Urgency;
 }
@@ -50,7 +67,7 @@ export interface CardProducer {
   produce(
     context: AppContext,
     membership: WorkspaceMembershipView,
-  ): Promise<SurfaceCard | undefined>;
+  ): Promise<PickedCard | undefined>;
 }
 
 const ROLE_PERMISSIONS: Record<string, readonly WorkspacePermission[]> = {

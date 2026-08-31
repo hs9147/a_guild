@@ -73,6 +73,13 @@ export function buildAgentCard(
             // 길이 없다.
             path: "/a2a/channel-surface",
             auth: "delegated",
+            // **말로 고른다**(규격 §3.1 `params.ask`). 선언한 표면에만 society가
+            // `?ask=`를 붙이고, 그 방에서만 「전했습니다」를 적는다 — 안 적으면
+            // society는 아무것도 안 보내고 아무 말도 안 한다.
+            //
+            // 길드는 읽는다: `selectCards`가 그 말로 카드를 좁히고, 좁힌 것이
+            // 비면 **비었다고 말한다**(`routes.ts`).
+            ask: true,
           },
         },
       ],
