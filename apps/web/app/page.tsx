@@ -3,6 +3,7 @@ import { WorkForm } from "./work-form";
 import { OperationsConsole } from "./operations-console";
 import { SubscriptionPanel } from "./subscription-panel";
 import { VaultUploadPanel } from "./vault-upload-panel";
+import { WorkLibrary } from "./work-library";
 
 const workspaceId =
   process.env.DEFAULT_WORKSPACE_ID ??
@@ -10,10 +11,6 @@ const workspaceId =
 
 export default async function HomePage() {
   const data = await getDashboardData(workspaceId);
-  const activeCapabilities =
-    data.capabilities?.capabilities.filter(
-      (capability) => capability.status === "implemented",
-    ).length ?? 0;
   const pendingDetections = data.detections.items.filter(
     (detection) =>
       detection.reviewStatus === "pending" ||
@@ -33,7 +30,7 @@ export default async function HomePage() {
     <main>
       <header className="site-header">
         <div>
-          <p className="eyebrow">Creative Rights Workspace</p>
+          <p className="eyebrow">Independent Media Artists</p>
           <h1>Artist Guild</h1>
         </div>
         <span
@@ -44,30 +41,31 @@ export default async function HomePage() {
       </header>
 
       <section className="hero">
-        <p className="eyebrow">Core Rights Workflow</p>
-        <h2>작품의 기록에서 권리 활동까지, 한 흐름으로 연결합니다.</h2>
+        <p className="eyebrow">Your Work, Your Creative Record</p>
+        <h2>당신의 창작을, 작품의 기록으로 이어갑니다.</h2>
         <p>
-          작품을 활성화하고 탐지 결과를 검토한 뒤, 무단 사용 의심 건을
-          사건으로 전환하는 핵심 업무 규칙이 연결돼 있습니다.
+          디자인·음악·영상, 매체가 달라도 작품이 시작점입니다.
+          의뢰나 계약 없이 작품과 참여 크레딧, 창작·공개 이력을 기록하세요.
+          원본 보관과 사용 허락, 이미지 권리 관리는 필요할 때 이어갑니다.
         </p>
       </section>
 
-      <section aria-label="개발 상태" className="metric-grid">
+      <section aria-label="현재 불러온 작품과 권리 활동" className="metric-grid">
         <article>
-          <span>등록 작품</span>
+          <span>현재 목록의 작품</span>
           <strong>{data.works.items.length}</strong>
         </article>
         <article>
-          <span>검토 대기</span>
-          <strong>{pendingDetections.length}</strong>
+          <span>크레딧 기록 작품</span>
+          <strong>{data.works.items.filter((work) => work.contributors?.length > 0).length}</strong>
         </article>
         <article>
-          <span>진행 사건</span>
-          <strong>{openCases.length}</strong>
+          <span>원본 등록 작품</span>
+          <strong>{new Set(data.vaultFiles.filter((file) => file.fileKind === "source").map((file) => file.workId)).size}</strong>
         </article>
         <article>
-          <span>연결 모듈</span>
-          <strong>{activeCapabilities}</strong>
+          <span>공개 주소 기록 작품</span>
+          <strong>{data.works.items.filter((work) => work.publicationUrls.length > 0).length}</strong>
         </article>
         <article>
           <span>API 상태</span>
@@ -84,7 +82,7 @@ export default async function HomePage() {
               <p className="eyebrow">Work Registry</p>
               <h2>새 작품</h2>
             </div>
-            <span>Draft로 시작</span>
+            <span>의뢰·계약 없이 등록</span>
           </div>
           <WorkForm
             disabled={!data.reachable}
@@ -106,26 +104,7 @@ export default async function HomePage() {
             <span>{data.works.items.length}개</span>
           </div>
 
-          {data.works.items.length === 0 ? (
-            <div className="empty-state">
-              <p>아직 등록된 작품이 없습니다.</p>
-              <span>
-                API를 실행한 뒤 첫 작품을 등록하면 이곳에 표시됩니다.
-              </span>
-            </div>
-          ) : (
-            <ul className="work-list">
-              {data.works.items.map((work) => (
-                <li key={work.id}>
-                  <div>
-                    <strong>{work.title}</strong>
-                    <span>{work.description ?? "설명 없음"}</span>
-                  </div>
-                  <span className="work-status">{work.status}</span>
-                </li>
-              ))}
-            </ul>
-          )}
+          <WorkLibrary works={data.works.items} disabled={!data.reachable} workspaceId={workspaceId} />
         </section>
       </div>
 
@@ -141,7 +120,7 @@ export default async function HomePage() {
           <div className="section-heading">
             <div>
               <p className="eyebrow">Monitoring Review</p>
-              <h2>검토할 탐지 결과</h2>
+              <h2>검토할 이미지 탐지 결과</h2>
             </div>
             <span>{pendingDetections.length}개</span>
           </div>
@@ -201,7 +180,7 @@ export default async function HomePage() {
       <section className="operations-heading">
         <p className="eyebrow">Operations Console</p>
         <h2>권리 운영 작업대</h2>
-        <p>판정과 사건 전환, 계약 상태, 알림, 감사·데이터 이동을 같은 작업공간에서 처리합니다.</p>
+        <p>필요할 때 이미지 탐지와 사건 대응, 작품 사용 허락·알림·기록 다운로드를 이용합니다. 사용 허락은 의뢰나 납품 절차가 아닙니다.</p>
       </section>
       <OperationsConsole
         cases={openCases}
@@ -221,7 +200,7 @@ export default async function HomePage() {
         <div className="section-heading">
           <div>
             <p className="eyebrow">Module Boundaries</p>
-            <h2>확장 순서</h2>
+            <h2>작품에서 이어지는 기능</h2>
           </div>
         </div>
         <ol>

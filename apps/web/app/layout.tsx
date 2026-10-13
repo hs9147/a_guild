@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  description: "창작 이력과 권리 활동을 연결하는 Artist Guild MVP",
+  description: "디자이너·뮤지션 등 미디어 아티스트의 독립 작품, 참여 크레딧과 창작·공개 이력을 연결하는 Artist Guild",
   title: "Artist Guild",
 };
 

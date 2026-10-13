@@ -1208,7 +1208,7 @@ describe("API server", () => {
       status: "draft",
       title: "봄의 초상",
       workspaceId: "workspace-a",
-      monitoringEnabled: true,
+      monitoringEnabled: false,
       monitoringIntervalMinutes: 1440,
     });
     expect(revised.json()).toMatchObject({

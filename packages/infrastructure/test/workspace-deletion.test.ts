@@ -121,6 +121,7 @@ async function setup(deletionPlan: WorkspaceDeletionPlan, fail = false) {
   const workspaceService = new WorkspaceService(workspaces, dependencies);
   const workspace = await workspaceService.create({
     name: "삭제 정책 검증",
+    partyRef: "test-party-deletion",
     subject: "owner-1",
   });
   const requests = new InMemoryWorkspaceDeletionRepository(

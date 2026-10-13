@@ -2,10 +2,10 @@
 
 | 항목 | 내용 |
 | --- | --- |
-| 문서 버전 | v1.1 |
-| 기준일 | 2026-08-02 |
+| 문서 버전 | v1.2 |
+| 기준일 | 2026-10-03 |
 | 구현 상태 | 작가 계정·창작일·최초 공개일·공개 URL·AI 자기신고·추가 전용 리비전 완료 |
-| 마이그레이션 | `030_work_provenance`, `031_work_provenance_revision_guard`, `060_work_ai_disclosure` |
+| 마이그레이션 | `030_work_provenance`, `031_work_provenance_revision_guard`, `060_work_ai_disclosure`, `080_work_media_credits` |
 
 ## 1. 목적
 
@@ -15,6 +15,8 @@
 
 작품은 다음 출처 필드를 가진다.
 
+- `medium`: 매체 구분, 미기재/과거 데이터는 `unspecified`
+- `contributors`: 사용자 기재 표시명·역할 목록, 최대 50개. 등록 주체·권리 귀속·신원 확인과 별개이며 과거 데이터는 빈 배열
 - `createdAt`: 서버 시계로 기록한 변경 불가 등록 시각
 - `createdBySubject`: 인증된 OIDC subject, 변경 불가
 - `authoredAt`: 사용자가 입력한 창작 시각
@@ -30,11 +32,12 @@
 
 ## 3. 리비전 규칙
 
-작품 생성 시 리비전 1을 만든다. 이후 제목·설명·창작일·최초 공개일·공개 URL·AI 자기신고가 실제로 바뀔 때만 번호를 1 올리고 다음 필드의 전체 스냅샷을 추가한다.
+작품 생성 시 리비전 1을 만든다. 이후 매체·참여 크레딧·제목·설명·창작일·최초 공개일·공개 URL·AI 자기신고가 실제로 바뀔 때만 번호를 1 올리고 다음 필드의 전체 스냅샷을 추가한다.
 
 - `revisionNumber`
 - `changedBySubject`
 - `changedAt`
+- 해당 시점의 매체와 참여 크레딧
 - 해당 시점의 제목·설명·창작일·최초 공개일·공개 URL
 - 해당 시점의 `Human|AI-assisted|AI-generated|Mixed|Not declared` 자기신고와 선언 주체·시각, 선택적 도구·과정
 

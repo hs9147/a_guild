@@ -218,6 +218,7 @@ describe("ConfiguredMonitoringProviderBillingFetchTargetExecutor", () => {
       dependencies,
     ).create({
       name: "Configured billing fetch",
+      partyRef: "test-party-billing",
       subject: "owner-1",
     });
     const fetchImplementation = vi.fn(async () =>

@@ -3,6 +3,8 @@ import type {
   WorkMetadataRevisionResponse,
   WorkResponse,
   WorkStatus,
+  WorkMedium,
+  WorkContributor,
 } from "@artist-guild/contracts";
 import type {
   OutboxEvent,
@@ -16,6 +18,8 @@ import { toIsoString } from "./rows.js";
 import { withWorkspaceTransaction } from "./workspace-transaction.js";
 
 interface WorkRow extends QueryResultRow {
+  medium: WorkMedium;
+  contributors: WorkContributor[];
   ai_classification: WorkAiClassification;
   ai_declared_at: Date | string;
   ai_declared_by_subject: string;
@@ -40,6 +44,8 @@ interface WorkRow extends QueryResultRow {
 }
 
 interface RevisionRow extends QueryResultRow {
+  medium: WorkMedium;
+  contributors: WorkContributor[];
   ai_classification: WorkAiClassification;
   ai_declared_at: Date | string;
   ai_declared_by_subject: string;
@@ -132,11 +138,11 @@ export class PostgresWorkRepository implements WorkRepository {
               monitoring_enabled, monitoring_interval_minutes,
               monitoring_configuration_changed_at,
               monitoring_configuration_changed_by_subject,
-              created_at, updated_at
+              created_at, updated_at, medium, contributors
             ) VALUES (
               $1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb,
               $11, $12::jsonb, $13, $14, $15, $16, $17, $18, $19,
-              $20, $21
+              $20, $21, $22, $23::jsonb
             )
           `,
           workValues(item),
@@ -176,7 +182,9 @@ export class PostgresWorkRepository implements WorkRepository {
                 THEN $17 ELSE works.monitoring_configuration_changed_at END,
               monitoring_configuration_changed_by_subject = CASE WHEN $20::boolean
                 THEN $18 ELSE works.monitoring_configuration_changed_by_subject END,
-              updated_at = GREATEST(works.updated_at, $19)
+              updated_at = GREATEST(works.updated_at, $19),
+              medium = $21,
+              contributors = $22::jsonb
             WHERE workspace_id = $1 AND id = $2
             RETURNING id
           `,
@@ -203,6 +211,8 @@ export class PostgresWorkRepository implements WorkRepository {
             events.some(
               (event) => event.type === "work.monitoring.configured",
             ),
+            item.medium,
+            JSON.stringify(item.contributors),
           ],
         );
         if (updated.rowCount !== 1) {
@@ -237,6 +247,8 @@ function workValues(item: WorkResponse): unknown[] {
     item.monitoringConfigurationChangedBySubject,
     item.createdAt,
     item.updatedAt,
+    item.medium,
+    JSON.stringify(item.contributors),
   ];
 }
 
@@ -254,10 +266,10 @@ async function insertRevision(
         authored_at, first_published_at, publication_urls,
         ai_classification, ai_tools, ai_process_note,
         ai_declared_by_subject, ai_declared_at,
-        changed_by_subject, changed_at
+        changed_by_subject, changed_at, medium, contributors
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8::jsonb,
-        $9, $10::jsonb, $11, $12, $13, $14, $15
+        $9, $10::jsonb, $11, $12, $13, $14, $15, $16, $17::jsonb
       )
     `,
     [
@@ -276,6 +288,8 @@ async function insertRevision(
       revision.aiDisclosure.declaredAt,
       revision.changedBySubject,
       revision.changedAt,
+      revision.medium,
+      JSON.stringify(revision.contributors),
     ],
   );
 }
@@ -316,6 +330,8 @@ function mapWork(
   revisions: WorkMetadataRevisionResponse[],
 ): WorkResponse {
   const work: WorkResponse = {
+    medium: row.medium,
+    contributors: structuredClone(row.contributors),
     aiDisclosure: {
       classification: row.ai_classification,
       declaredAt: toIsoString(row.ai_declared_at),
@@ -351,6 +367,8 @@ function mapWork(
 
 function mapRevision(row: RevisionRow): WorkMetadataRevisionResponse {
   const revision: WorkMetadataRevisionResponse = {
+    medium: row.medium,
+    contributors: structuredClone(row.contributors),
     aiDisclosure: {
       classification: row.ai_classification,
       declaredAt: toIsoString(row.ai_declared_at),
