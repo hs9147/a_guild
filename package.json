@@ -27,7 +27,7 @@
     "start:worker": "pnpm --filter @artist-guild/worker start",
     "start:scheduler": "pnpm --filter @artist-guild/scheduler start",
     "test": "pnpm build:packages && pnpm -r --workspace-concurrency=1 --if-present test",
-    "test:postgres": "pnpm --filter @artist-guild/infrastructure exec vitest run test/postgres-core-workflow.test.ts",
+    "test:postgres": "pnpm --filter @artist-guild/infrastructure exec vitest run test/postgres-core-workflow.test.ts test/postgres-media-upgrade.test.ts",
     "typecheck": "pnpm -r --workspace-concurrency=1 --if-present typecheck"
   },
   "devDependencies": {

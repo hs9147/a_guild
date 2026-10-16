@@ -7,6 +7,7 @@ import type {
   WorkResponse,
 } from "@artist-guild/contracts";
 import type { FastifyInstance } from "fastify";
+import { WORK_MEDIA } from "@artist-guild/contracts";
 import { z } from "zod";
 
 import type { AppContext } from "../../app-context.js";
@@ -23,7 +24,14 @@ const aiDisclosureSchema = z.object({
   tools: z.array(z.string().min(1).max(100)).max(20).optional(),
 });
 
+const contributorsSchema = z.array(z.object({
+  displayName: z.string().trim().min(1).max(200),
+  role: z.string().trim().min(1).max(100),
+}).strict()).max(50);
+
 const createWorkSchema = z.object({
+  medium: z.enum(WORK_MEDIA).optional(),
+  contributors: contributorsSchema.optional(),
   aiDisclosure: aiDisclosureSchema.optional(),
   authoredAt: z.iso.datetime().optional(),
   createdAt: z.iso.datetime().optional(),
@@ -50,6 +58,8 @@ const updateWorkMonitoringSchema = z.object({
 });
 const updateWorkMetadataSchema = z
   .object({
+    medium: z.enum(WORK_MEDIA).optional(),
+    contributors: contributorsSchema.optional(),
     aiDisclosure: aiDisclosureSchema.optional(),
     authoredAt: z.iso.datetime().nullable().optional(),
     description: z.string().max(2_000).nullable().optional(),
@@ -104,6 +114,8 @@ export function registerWorkRoutes(
       const input = createWorkSchema.parse(request.body);
       const work = await context.workService.create(
         {
+          ...(input.medium !== undefined ? { medium: input.medium } : {}),
+          ...(input.contributors !== undefined ? { contributors: input.contributors } : {}),
           ...(input.aiDisclosure
             ? {
                 aiDisclosure: {
@@ -168,6 +180,8 @@ export function registerWorkRoutes(
         workId,
         subject,
         {
+          ...(input.medium !== undefined ? { medium: input.medium } : {}),
+          ...(input.contributors !== undefined ? { contributors: input.contributors } : {}),
           ...(input.aiDisclosure !== undefined
             ? {
                 aiDisclosure: {

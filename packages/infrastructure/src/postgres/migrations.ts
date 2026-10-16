@@ -1,4 +1,5 @@
 import type { Pool } from "pg";
+import { WORK_MEDIA_MIGRATION_ID, WORK_MEDIA_SQL } from "./work-media-schema.js";
 
 import {
   WORKSPACE_PARTY_REF_MIGRATION_ID,
@@ -161,7 +162,7 @@ import {
   VAULT_SIGNATURE_SQL,
 } from "./schema.js";
 
-const MIGRATIONS = [
+export const MIGRATIONS = [
   {
     id: CORE_SCHEMA_MIGRATION_ID,
     sql: CORE_SCHEMA_SQL,
@@ -460,6 +461,7 @@ const MIGRATIONS = [
     id: WORKSPACE_PARTY_REF_MIGRATION_ID,
     sql: WORKSPACE_PARTY_REF_SQL,
   },
+  { id: WORK_MEDIA_MIGRATION_ID, sql: WORK_MEDIA_SQL },
 ] as const;
 
 export async function runPostgresMigrations(pool: Pool): Promise<void> {

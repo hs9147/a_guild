@@ -401,6 +401,18 @@ export interface ListWorkspaceDeletionRequestsResponse {
 
 export type WorkStatus = "draft" | "active" | "archived";
 
+export const WORK_MEDIA = [
+  "unspecified", "design", "illustration", "photography",
+  "music", "video", "mixed", "other",
+] as const;
+export type WorkMedium = (typeof WORK_MEDIA)[number];
+
+/** 사용자 기재 크레딧. 신원 확인, 권리 귀속 또는 지분 합의를 뜻하지 않는다. */
+export interface WorkContributor {
+  displayName: string;
+  role: string;
+}
+
 export type WorkAiClassification =
   | "ai_assisted"
   | "ai_generated"
@@ -423,6 +435,8 @@ export interface WorkAiDisclosureInput {
 }
 
 export interface CreateWorkRequest {
+  medium?: WorkMedium;
+  contributors?: WorkContributor[];
   aiDisclosure?: WorkAiDisclosureInput;
   authoredAt?: string;
   /** @deprecated authoredAt을 사용한다. */
@@ -435,6 +449,8 @@ export interface CreateWorkRequest {
 }
 
 export interface UpdateWorkMetadataRequest {
+  medium?: WorkMedium;
+  contributors?: WorkContributor[];
   aiDisclosure?: WorkAiDisclosureInput;
   authoredAt?: null | string;
   description?: null | string;
@@ -444,6 +460,8 @@ export interface UpdateWorkMetadataRequest {
 }
 
 export interface WorkMetadataRevisionResponse {
+  medium: WorkMedium;
+  contributors: WorkContributor[];
   aiDisclosure: WorkAiDisclosureResponse;
   authoredAt?: string;
   changedAt: string;
@@ -456,6 +474,8 @@ export interface WorkMetadataRevisionResponse {
 }
 
 export interface WorkResponse {
+  medium: WorkMedium;
+  contributors: WorkContributor[];
   aiDisclosure: WorkAiDisclosureResponse;
   authoredAt?: string;
   createdAt: string;

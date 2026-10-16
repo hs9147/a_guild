@@ -5,7 +5,10 @@ import type {
   WorkAiDisclosureResponse,
   WorkResponse,
   WorkStatus,
+  WorkMedium,
+  WorkContributor,
 } from "@artist-guild/contracts";
+import { WORK_MEDIA } from "@artist-guild/contracts";
 
 import {
   DomainConflictError,
@@ -82,9 +85,11 @@ export class Work {
       now,
     );
     const monitoring = normalizeMonitoringConfiguration(
-      command.monitoring ?? { enabled: true, intervalMinutes: 24 * 60 },
+      command.monitoring ?? { enabled: false, intervalMinutes: 24 * 60 },
     );
     const state: WorkResponse = {
+      medium: normalizeMedium(command.medium ?? "unspecified"),
+      contributors: normalizeContributors(command.contributors ?? []),
       aiDisclosure,
       createdAt: now,
       createdBySubject,
@@ -114,6 +119,8 @@ export class Work {
 
   static restore(snapshot: WorkResponse): Work {
     const restored = structuredClone(snapshot);
+    restored.medium ??= "unspecified";
+    restored.contributors ??= [];
     restored.monitoringEnabled ??= true;
     restored.monitoringIntervalMinutes ??= 24 * 60;
     restored.monitoringConfigurationChangedAt ??= restored.createdAt;
@@ -126,6 +133,8 @@ export class Work {
     );
     restored.revisions = restored.revisions.map((revision) => ({
       ...revision,
+      medium: revision.medium ?? "unspecified",
+      contributors: revision.contributors ?? [],
       aiDisclosure:
         revision.aiDisclosure ?? structuredClone(restored.aiDisclosure),
     }));
@@ -172,6 +181,10 @@ export class Work {
   ): boolean {
     const now = clock.now().toISOString();
     const next = this.snapshot();
+    if (input.medium !== undefined) next.medium = normalizeMedium(input.medium);
+    if (input.contributors !== undefined) {
+      next.contributors = normalizeContributors(input.contributors);
+    }
     if (input.title !== undefined) {
       next.title = requiredText(input.title, "작품 제목", 200);
     }
@@ -208,6 +221,8 @@ export class Work {
     if (sameMetadata(this.state, next)) return false;
 
     this.state.title = next.title;
+    this.state.medium = next.medium;
+    this.state.contributors = next.contributors;
     this.state.publicationUrls = next.publicationUrls;
     this.state.aiDisclosure = next.aiDisclosure;
     copyOptional(next, this.state, "description");
@@ -284,6 +299,8 @@ function metadataRevision(
 ): WorkResponse["revisions"][number] {
   return {
     aiDisclosure: structuredClone(work.aiDisclosure),
+    medium: work.medium,
+    contributors: structuredClone(work.contributors),
     changedAt,
     changedBySubject,
     publicationUrls: [...work.publicationUrls],
@@ -368,6 +385,8 @@ function requiredText(value: string, field: string, maximum: number): string {
 
 function sameMetadata(left: WorkResponse, right: WorkResponse): boolean {
   return (
+    left.medium === right.medium &&
+    JSON.stringify(left.contributors) === JSON.stringify(right.contributors) &&
     JSON.stringify(left.aiDisclosure) === JSON.stringify(right.aiDisclosure) &&
     left.title === right.title &&
     left.description === right.description &&
@@ -378,6 +397,28 @@ function sameMetadata(left: WorkResponse, right: WorkResponse): boolean {
       (url, index) => url === right.publicationUrls[index],
     )
   );
+}
+
+function normalizeMedium(value: WorkMedium): WorkMedium {
+  if (!WORK_MEDIA.includes(value)) {
+    throw new DomainValidationError("지원하지 않는 작품 매체입니다.");
+  }
+  return value;
+}
+
+function normalizeContributors(values: WorkContributor[]): WorkContributor[] {
+  if (!Array.isArray(values) || values.length > 50) {
+    throw new DomainValidationError("참여 크레딧은 최대 50개까지 기록할 수 있습니다.");
+  }
+  return values.map((value) => {
+    if (!value || typeof value.displayName !== "string" || typeof value.role !== "string") {
+      throw new DomainValidationError("참여자의 표시명과 역할이 필요합니다.");
+    }
+    return {
+      displayName: requiredText(value.displayName, "참여자 표시명", 200),
+      role: requiredText(value.role, "참여 역할", 100),
+    };
+  });
 }
 
 function normalizeAiDisclosure(
