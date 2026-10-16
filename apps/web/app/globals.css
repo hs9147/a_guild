@@ -9,6 +9,24 @@
   --signal-soft: #253019;
 }
 
+.field-help { color: var(--muted); font-size: 13px; line-height: 1.65; }
+.credit-fields { border: 1px solid var(--border); border-radius: 10px; margin: 0; min-width: 0; padding: 12px; }
+.credit-row { display: grid; grid-template-columns: 1fr 1fr auto; gap: 8px; align-items: end; margin-bottom: 12px; }
+.credit-fields button { background: var(--signal-soft); border: 1px solid var(--border); border-radius: 6px; color: var(--foreground); cursor: pointer; padding: 8px; }
+.credit-fields button:disabled { cursor: not-allowed; opacity: 0.5; }
+.work-card { border-bottom: 1px solid var(--border); padding: 16px 0; overflow-wrap: anywhere; }
+.work-card h3 { margin: 0; }
+.work-card p, .work-card li { line-height: 1.65; }
+.work-card a { color: var(--signal); }
+.work-card details { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 12px; }
+.work-card summary { cursor: pointer; padding: 6px 0; }
+.work-card .work-form { margin-top: 16px; }
+.work-facts { font-size: 13px; }
+.work-facts dt { color: var(--muted); margin-top: 8px; }
+.work-facts dd { margin: 4px 0 0; }
+.work-history { padding-left: 20px; font-size: 13px; }
+@media (max-width: 640px) { .credit-row { grid-template-columns: 1fr; } }
+
 * {
   box-sizing: border-box;
 }

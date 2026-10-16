@@ -149,6 +149,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     });
     const workspace = await service.create({
       name: "소유권 이전 PostgreSQL",
+      partyRef: `test-party-${randomUUID()}`,
       subject: "postgres-owner",
     });
     await service.upsertMembership(
@@ -186,7 +187,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     const repositories = createPostgresRepositories(pool);
     let now = new Date("2026-08-20T01:00:00.000Z");
     const dependencies = { clock: { now: () => now }, ids: { next: () => randomUUID() } };
-    const workspace = await new WorkspaceService(repositories.workspaces, dependencies).create({ name: "작품 keyset", subject: "keyset-owner" });
+    const workspace = await new WorkspaceService(repositories.workspaces, dependencies).create({ name: "작품 keyset", subject: "keyset-owner", partyRef: `test-party-${randomUUID()}` });
     const works = new WorkService(repositories.works, dependencies);
     await works.create({ title: "oldest", workspaceId: workspace.id });
     now = new Date("2026-08-20T02:00:00.000Z"); await works.create({ title: "middle", workspaceId: workspace.id });
@@ -208,7 +209,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     const workspace = await new WorkspaceService(
       repositories.workspaces,
       dependencies,
-    ).create({ name: "Free 한도", subject: "free-owner" });
+    ).create({ name: "Free 한도", subject: "free-owner", partyRef: `test-party-${randomUUID()}` });
     const subscriptions = new SubscriptionService(
       repositories.subscriptions,
       dependencies,
@@ -392,7 +393,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     const workspace = await new WorkspaceService(
       repositories.workspaces,
       dependencies,
-    ).create({ name: "핵심 목록 keyset", subject: "core-keyset-owner" });
+    ).create({ name: "핵심 목록 keyset", subject: "core-keyset-owner", partyRef: `test-party-${randomUUID()}` });
     const works = new WorkService(repositories.works, dependencies);
     const work = await works.create({
       title: "핵심 목록 작품",
@@ -595,6 +596,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     const workspaces = new WorkspaceService(repositories.workspaces, dependencies);
     const workspace = await workspaces.create({
       name: "이메일 초대 PostgreSQL",
+      partyRef: `test-party-${randomUUID()}`,
       subject: "email-owner",
     });
     let invitationProviderCalls = 0;
@@ -742,6 +744,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     );
     const workspace = await workspaceService.create({
       name: "감사 PostgreSQL 작업공간",
+      partyRef: `test-party-${randomUUID()}`,
       subject,
     });
     const work = await new WorkService(repositories.works, dependencies).create(
@@ -854,7 +857,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     };
     const subject = `${prefix}-owner`;
     const workspaces = new WorkspaceService(repositories.workspaces, dependencies);
-    const workspace = await workspaces.create({ name: "이동권 작업공간", subject });
+    const workspace = await workspaces.create({ name: "이동권 작업공간", subject, partyRef: `test-party-${randomUUID()}` });
     const work = await new WorkService(repositories.works, dependencies).create({ title: "이동권 작품", workspaceId: workspace.id }, subject);
     const generated = await new WorkspaceDataExportService(repositories.workspaceDataExports, workspaces, dependencies).generate({ subject, workspaceId: workspace.id });
     const text = Buffer.from(generated.bytes).toString("utf8");
@@ -1188,6 +1191,30 @@ describePostgres("PostgreSQL core rights workflow", () => {
       .toHaveLength(11);
   });
 
+  it("persists independent media credits, guards revisions and preserves legacy defaults", async () => {
+    const repositories = createPostgresRepositories(pool);
+    const workspaceId = `test-media-${randomUUID()}`;
+    const dependencies = { clock: { now: () => new Date() }, ids: { next: () => randomUUID() } };
+    const works = new WorkService(repositories.works, dependencies);
+    const created = await works.create({ title: "독립 음원", medium: "music", contributors: [{ displayName: "나래", role: "작곡" }], workspaceId }, "registrar");
+    expect(created.monitoringEnabled).toBe(false);
+    await works.reviseMetadata(workspaceId, created.id, "editor", { medium: "mixed", contributors: [...created.contributors, { displayName: "하늘", role: "커버 디자인" }] });
+    const restored = await works.get(workspaceId, created.id);
+    expect(restored).toMatchObject({ medium: "mixed", createdBySubject: "registrar", contributors: [{ displayName: "나래", role: "작곡" }, { displayName: "하늘", role: "커버 디자인" }] });
+    expect(restored.revisions).toMatchObject([{ medium: "music", contributors: created.contributors }, { medium: "mixed", changedBySubject: "editor" }]);
+    expect(await repositories.works.findById(`other-${workspaceId}`, created.id)).toBeNull();
+    await expect(pool.query("UPDATE works SET medium = 'design' WHERE id = $1", [created.id])).rejects.toThrow(/next revision/u);
+    await expect(pool.query("UPDATE works SET contributors = '[]'::jsonb WHERE id = $1", [created.id])).rejects.toThrow(/next revision/u);
+    await expect(pool.query("UPDATE works SET medium = 'design', current_revision_number = current_revision_number + 1 WHERE id = $1", [created.id])).rejects.toThrow(/snapshot is missing/u);
+    await expect(pool.query("UPDATE work_metadata_revisions SET contributors = '[]'::jsonb WHERE work_id = $1", [created.id])).rejects.toThrow(/immutable/u);
+    const validation = await pool.query("SELECT valid_work_contributors($1::jsonb) AS valid", [JSON.stringify([{ displayName: "나래", role: "작곡", ownershipShare: 100 }])]);
+    expect(validation.rows[0].valid).toBe(false);
+    await works.reviseMetadata(workspaceId, created.id, "editor", { contributors: [] });
+    expect((await works.get(workspaceId, created.id)).revisions[1]!.contributors).toHaveLength(2);
+    const bare = await works.create({ title: "기록만 등록", workspaceId }, "registrar");
+    expect(await works.get(workspaceId, bare.id)).toMatchObject({ medium: "unspecified", contributors: [], monitoringEnabled: false });
+  });
+
   it("persists immutable work provenance revisions and creator identity", async () => {
     const repositories = createPostgresRepositories(pool);
     const workspaceId = `test-work-provenance-${randomUUID()}`;
@@ -1394,6 +1421,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     });
     await workspaceService.create({
       name: "비공개 PostgreSQL 작업공간",
+      partyRef: `test-party-${randomUUID()}`,
       subject: "postgres-disclosure-applicant",
     });
     const work = await workService.create(
@@ -2078,6 +2106,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
       dependencies,
     ).create({
       name: "만료 알림 작업공간",
+      partyRef: `test-party-${randomUUID()}`,
       subject: "notification-artist",
     });
     const works = new WorkService(repositories.works, dependencies);
@@ -2338,6 +2367,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     );
     const workspace = await workspaceService.create({
       name: "탐지 알림 PostgreSQL",
+      partyRef: `test-party-${randomUUID()}`,
       subject: "detection-notification-owner",
     });
     await workspaceService.upsertMembership(
@@ -4375,6 +4405,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     );
     const workspace = await workspaceService.create({
       name: "PostgreSQL 삭제 작업공간",
+      partyRef: `test-party-${randomUUID()}`,
       subject: "deletion-owner",
     });
     await new WorkspaceRetentionPolicyService(
@@ -5107,6 +5138,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
     });
     const workspace = await service.create({
       name: "PostgreSQL 권한 팀",
+      partyRef: `test-party-${randomUUID()}`,
       subject: ownerSubject,
     });
     nextId = randomUUID();
@@ -5151,6 +5183,7 @@ describePostgres("PostgreSQL core rights workflow", () => {
         createdBySubject: "integration-owner",
         id: workspaceId,
         name: "Vault 통합 작업공간",
+        partyRef: `test-party-${randomUUID()}`,
         updatedAt: "2026-07-26T00:00:00.000Z",
       },
       {

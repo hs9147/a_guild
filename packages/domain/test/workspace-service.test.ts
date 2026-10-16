@@ -125,6 +125,7 @@ describe("WorkspaceService", () => {
     const service = new WorkspaceService(repository, dependencies);
     const workspace = await service.create({
       name: "  아티스트 팀  ",
+      partyRef: "test-party-1",
       subject: "owner-subject",
     });
 
@@ -183,6 +184,7 @@ describe("WorkspaceService", () => {
     const service = new WorkspaceService(repository, dependencies);
     const workspace = await service.create({
       name: "권한 테스트",
+      partyRef: "test-party-1",
       subject: "owner-subject",
     });
     await service.upsertMembership(
@@ -215,6 +217,7 @@ describe("WorkspaceService", () => {
     const service = new WorkspaceService(repository, dependencies);
     const workspace = await service.create({
       name: "소유권 이전",
+      partyRef: "test-party-1",
       subject: "owner-subject",
     });
     await service.upsertMembership(

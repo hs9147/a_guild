@@ -39,7 +39,7 @@ export function VaultUploadPanel(props: VaultUploadPanelProps): React.JSX.Elemen
       const form = new FormData(formElement);
       const file = form.get("file");
       const workId = String(form.get("workId") ?? "");
-      const visibility = String(form.get("visibility") ?? "monitoring") as VaultFileVisibility;
+      const visibility = String(form.get("visibility") ?? "private") as VaultFileVisibility;
       if (!(file instanceof File) || file.size === 0) {
         throw new Error("업로드할 파일을 선택해 주세요.");
       }
@@ -112,10 +112,11 @@ export function VaultUploadPanel(props: VaultUploadPanelProps): React.JSX.Elemen
       </div>
       <form className="vault-upload-form" onSubmit={(event) => void onSubmit(event)}>
         <label>작품<select disabled={props.disabled || busy || uploadableWorks.length === 0} name="workId" required>{uploadableWorks.map((work) => <option key={work.id} value={work.id}>{work.title}</option>)}</select></label>
-        <label>공개 범위<select defaultValue="monitoring" disabled={props.disabled || busy} name="visibility"><option value="private">비공개</option><option value="monitoring">모니터링 허용</option><option value="public">공개 파생본 허용</option></select></label>
+        <label>공개 범위<select defaultValue="private" disabled={props.disabled || busy} name="visibility"><option value="private">비공개</option><option value="monitoring">이미지 모니터링 허용</option><option value="public">공개 파생본 허용</option></select></label>
         <label className="vault-file-input">원본 파일<input accept={VAULT_ACCEPTED_CONTENT_TYPES.join(",")} disabled={props.disabled || busy || uploadableWorks.length === 0} name="file" required type="file" /></label>
         <button disabled={props.disabled || busy || uploadableWorks.length === 0} type="submit">{busy ? "처리 중…" : "원본 업로드"}</button>
       </form>
+      <p className="field-help">지원 원본: PDF·JPEG·PNG·WebP·TIFF·제한 PSD. 음원·영상 파일 업로드는 미지원입니다. 음악 작품의 커버 이미지나 악보 PDF는 보관할 수 있지만 음원 원본 보관을 대신하지 않습니다.</p>
       <p className="vault-message" aria-live="polite">{uploadableWorks.length === 0 ? "업로드할 수 있는 작품을 먼저 등록해 주세요." : message}</p>
       <ul className="vault-file-list">
         {props.files.length === 0 ? <li className="empty-row">등록된 원본 파일이 없습니다.</li> : props.files.slice(0, 8).map((file) => <li key={file.id}><div><strong>{file.fileName}</strong><span>{workTitle(props.works, file.workId)} · v{file.versionNumber} · {file.visibility}</span></div><span className={`vault-status vault-${file.status}`}>{formatVaultStatus(file.status)}</span></li>)}

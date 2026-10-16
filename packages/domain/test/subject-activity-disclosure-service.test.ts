@@ -45,6 +45,10 @@ describe("SubjectActivityDisclosureService", () => {
         workspaceId: "workspace-secret-id",
       }],
     };
+    Object.assign(raw.workRegistrations[0]!, {
+      medium: "music",
+      contributors: [{ displayName: "unverified-contributor", role: "composer" }],
+    });
     const repository = {
       collectWorkspaceFacts: async () => raw,
       create: async (record: SubjectActivityDisclosureRecord) => {
@@ -108,6 +112,9 @@ describe("SubjectActivityDisclosureService", () => {
       "authoredAt",
       "firstPublishedAt",
       "publicationUrls",
+      "contributors",
+      "medium",
+      "unverified-contributor",
       "private workspace name",
       "work-secret-id",
       "license-secret-id",

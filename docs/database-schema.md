@@ -1,5 +1,7 @@
 # Artist Guild 데이터베이스 스키마
 
+2026-10-03 추가: `080_work_media_credits`는 `works`·`work_metadata_revisions`에 `medium text`와 `contributors jsonb`를 추가한다. 매체 허용값과 크레딧 구조/길이를 CHECK로 검증하고, 기존 provenance trigger에 두 필드의 리비전 일치 검증을 포함한다. 기존 작품/과거 리비전은 `unspecified`·`[]`로 유지하며 기존 RLS/불변 기록은 변경하지 않는다. SQL 정본은 `packages/infrastructure/src/postgres/work-media-schema.ts`이며 아래 표는 이전 스냅샷이다.
+
 | 항목 | 내용 |
 | --- | --- |
 | 문서 버전 | v1.42 |
