@@ -63,4 +63,4 @@ PoC 착수 전에 canonical 인코딩, envelope 필수 필드, leaf/node 도메�
 ## 7. 상용화 이전 필수 검토
 대한민국 개인정보보호법(삭제·국외 이전), 저작권법과 증거 제출 관행, 전자서명/전자문서, 네트워크 수수료와 회계, 가상자산 관련 규제의 기능별 적용 여부를 법률 전문가가 확인한다. 스마트계약을 쓰더라도 자동으로 권리 이전이나 법적 계약 효력이 생긴다는 표현을 금지한다.
 
-관련: [CHOFAM 전략](https://github.com/hs9147/chofam/blob/main/docs/blockchain-business-strategy.md), [Society 안](https://github.com/hs9147/society-v26/blob/main/docs/blockchain-trust-proposal.md).
+관련: [CHOFAM 전략](https://github.com/hs9147/chofam/blob/main/docs/blockchain-business-strategy.md), [Society 안](https://github.com/hs9147/society/blob/main/docs/blockchain-trust-proposal.md).
